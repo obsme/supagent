@@ -103,6 +103,23 @@ LOCK_WAIT = "15s"   # (0.11.8.3) how long a document's Delete or a page's Remove
 BUSY = "a learning is writing what this document states right now; nothing was {}: try again in a minute"
 
 
+READING_NOW = "this document is being read now: that reading reads its pages as they are now"
+
+
+def _read_after_current(d: Any) -> bool:
+    """(0.11.9) A document another process reads now: a new reading asked for when that one ends (ask_again), True.
+    Looked at again after the ask: a reading that ended in between may not have seen it, then False (dispatch it)."""
+    from superset import db
+
+    from supagent.knowledge.docs import ask_again, reading_now
+
+    if not reading_now(d):
+        return False
+    ask_again(d.id)
+    db.session.refresh(d)
+    return reading_now(d)
+
+
 def _lock_wait() -> None:
     """(0.11.8.3) This transaction's wait for a lock bounded (PostgreSQL): a Delete waited for the whole understanding
     of its document (minutes, hours with the LLM's reading), the browser or a proxy gave up first, nothing was said."""
@@ -2223,14 +2240,17 @@ class AdminView(BaseView):
             db.session.rollback()
             return _json({"error": str(ex)}, 400)
         db.session.commit()
+        after = False
         if d.kind == "url" and (d.url != before or any(k in body for k in ("reader", "auth", "secret", "max_pages")
                                                          + DOC_OPTIONS)):
-            from supagent.tasks import dispatch_doc
+            after = _read_after_current(d)             # (0.11.9) being read now: read again right after that reading
+            if not after:
+                from supagent.tasks import dispatch_doc
 
-            dispatch_doc(d.id)                             # read again with what changed
+                dispatch_doc(d.id)                         # read again with what changed
         else:
             _sync_chunks(f"doc:{d.id}#")                  # (0.10.9.2) this document's pieces only
-        return _json({"doc": self._doc_json(d, self._doc_pieces())})
+        return _json({"doc": self._doc_json(d, self._doc_pieces()), **({"read_after_current": True} if after else {})})
 
     @expose("/api/docs/<int:doc_id>/pages", methods=("GET",))
     @has_access_api
@@ -2331,12 +2351,15 @@ class AdminView(BaseView):
     def refresh_doc(self, doc_id: int) -> Response:
         from superset import db
 
+        from supagent.knowledge.docs import reading_now
         from supagent.models import Doc
         from supagent.tasks import dispatch_doc
 
         d = db.session.get(Doc, doc_id)
         if d is None or d.kind != "url":
             abort(404)
+        if reading_now(d):                             # (0.11.9) a second reading at once: said; nothing changed, so
+            return _json({"error": READING_NOW, "busy": True}, 409)   # no reading asked after that one
         dispatch_doc(d.id)
         return _json({"refreshing": doc_id})
 
@@ -2350,12 +2373,15 @@ class AdminView(BaseView):
         d = db.session.get(Doc, doc_id)
         if d is None:
             abort(404)
-        from supagent.knowledge.docs import READ_LOG_KEY
+        from supagent.knowledge.docs import AGAIN_KEY, READ_LOG_KEY
+        from supagent.knowledge.index import DOC_PIECES
         from supagent.models import Meta
 
         try:
             _lock_wait()
-            db.session.query(Meta).filter(Meta.key == READ_LOG_KEY.format(doc_id)).delete(synchronize_session=False)
+            # (0.11.9) its pieces mark and its read-again mark go with it
+            db.session.query(Meta).filter(Meta.key.in_([READ_LOG_KEY.format(doc_id), DOC_PIECES.format(doc_id),
+                                                        AGAIN_KEY.format(doc_id)])).delete(synchronize_session=False)
             db.session.delete(d)
             db.session.commit()
         except sa.exc.OperationalError as ex:

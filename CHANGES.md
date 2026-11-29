@@ -1,5 +1,46 @@
 # Changes
 
+## 0.11.9 — 2026-11-29
+
+**One refused text no longer stops every embedding; a document is read by one process at a time; the hourly reading
+no longer loads every web document's text; what the documents state is proposed the same whatever the rows' order.**
+Four faults found in a review of 0.11.8.3, each reproduced by a test before it was fixed.
+
+The embeddings
+* **A text the embedding server refuses is skipped, the others get their vectors.** A batch refused for one of its
+  texts (HTTP 400, 413 or 422: too long for the model, for instance) stopped the step; the next pass sent the same
+  batch first, so every piece older than it waited for good (found by its words only). A refused batch is now sent
+  again one text at a time; the text refused alone is skipped for that model (logged) and tried again when its text
+  or the model changes. An outage (no answer, 401, 403, 429, 5xx) skips nothing: the pieces are tried at the next pass,
+  as before. A server that refuses every text (a wrong `embed.model` name) skips them all: correct the setting and
+  they are tried under the new name. The knowledge check no longer counts skipped pieces as missing vectors.
+
+Reading the documents
+* **A document is read by one process at a time.** Its claim was not checked: a Read again, a second click or a saved
+  change during a reading (hours for a big wiki) started a second full reading beside the first, both writing the
+  same document. The claim is now one conditional update: a document being read is not read again.
+* **Read again during a reading says so and starts nothing** ("this document is being read now: that reading reads
+  its pages as they are now"), next to the button. **A saved change of the address, the sign-in or the options
+  during a reading** is read as soon as that reading ends (the document is due at the next hourly tick if the
+  reading ended meanwhile); the page says so. A reading whose process died is taken back after 6 hours, as the
+  hourly tick already did.
+* **The hourly tick no longer loads every web document's text** to see which are due, and a reading no longer loads
+  the other documents' texts to see which pages they already read (only their page addresses): a few wikis of tens of
+  MB each were held in memory every hour. A document's Delete also removes its marks (pieces made, reading asked).
+
+The proposals
+* **The same facts give the same proposals.** What the documents state was read with no order, and kept the last of
+  some facts (a part running on a host): two copies of one database could propose a different link (one in 40,845
+  in a lab run of 0.11.8.3's gate). The facts, the documents' diagrams and the data's objects are now read in a
+  fixed order.
+
+Measured (gate G-0.11.9, the lab, 2026-11-29): each fault reproduced by a test that fails on 0.11.8.3 (26 tests, all
+failing there; three of them only as regression guards) and passes on 0.11.9; unit tests 2,461 passed, 43 skipped; the
+knowledge store's tests 16 passed on PostgreSQL 18.6 with pgvector 0.8.6 + pg_textsearch 1.4.0 and with 0.8.1 + 0.5.0;
+the six learning development sets the same as 0.11.8.3 (mean share 0.9585); browser tests 26 passed on a copy upgraded
+from 0.10.9 (Read again on a document being read checked in the page). Not measured: the order fix on a big wiki (the
+lab's 8,390-page test database is gone): it is measured by a test that reads the facts in two orders.
+
 ## 0.11.8.3 — 2026-10-23
 
 **A document read is in the search at once; a learning no longer holds the search's pieces back for hours; a wiki's

@@ -19,7 +19,9 @@ log = logging.getLogger(__name__)
 
 
 class EmbedError(Exception):
-    pass
+    def __init__(self, message: str, status: int | None = None):
+        super().__init__(message)
+        self.status = status          # (0.11.9) the HTTP status of the answer; None: no answer (connection error, ...)
 
 
 def model() -> str:
@@ -53,7 +55,7 @@ def embed(texts: list[str]) -> list[np.ndarray]:
             if r.status_code == 401 and cfg.auth == "middleware" and attempt == 0:
                 continue
             if r.status_code >= 400:
-                raise EmbedError(f"embeddings {base}: HTTP {r.status_code}: {r.text[:300]}")
+                raise EmbedError(f"embeddings {base}: HTTP {r.status_code}: {r.text[:300]}", status=r.status_code)
             break
         data = sorted(r.json().get("data") or [], key=lambda d: d.get("index", 0))
         if len(data) != len(part):

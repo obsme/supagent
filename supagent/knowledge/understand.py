@@ -333,7 +333,7 @@ def known_names() -> Names:
             n.add_part(f.value, *[str(x) for x in (f.synonyms or [])])
     except Exception:  # pylint: disable=broad-except   (an older map: the names of the data only)
         db.session.rollback()
-    for o in db.session.query(KObject).filter(KObject.gone_at.is_(None)):
+    for o in db.session.query(KObject).filter(KObject.gone_at.is_(None)).order_by(KObject.id):   # (0.11.9) one order
         if o.kind == "index":
             n.indices[norm(o.name)] = o.name
         elif o.kind in ("metric", "family"):
@@ -3986,7 +3986,9 @@ def export() -> dict[str, Any]:
 
     names = known_names()
     alias: dict[str, str] = {}
-    rows = list(db.session.query(KFact, KUnit).join(KUnit, KFact.unit_id == KUnit.id))
+    # (0.11.9) in one order: PostgreSQL returns a join in heap order, which differs between two copies of one
+    # database, and a name's last runs_on is the one kept
+    rows = list(db.session.query(KFact, KUnit).join(KUnit, KFact.unit_id == KUnit.id).order_by(KUnit.id, KFact.id))
     given: dict[str, set[str]] = defaultdict(set)
     for f, _u in rows:
         if f.verb == "alias":
@@ -4135,8 +4137,8 @@ def export() -> dict[str, Any]:
         elif r["kind"] in PART_VERBS:
             relations.append(item)
     wiki_edges, diagram_edges = [], []
-    for d in db.session.query(Doc).filter(Doc.enabled.is_(True)):
-        for p in d.pages or []:
+    for _id, pages in db.session.query(Doc.id, Doc.pages).filter(Doc.enabled.is_(True)).order_by(Doc.id):
+        for p in pages or []:                            # (0.11.9) in the documents' order, their text not loaded
             if isinstance(p, dict) and p.get("id"):
                 for to in p.get("links") or []:
                     if str(to).isdigit():

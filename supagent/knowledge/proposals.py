@@ -226,7 +226,11 @@ def _refile_inside() -> int:
     if not kids:
         return 0
     n = 0
-    links = db.session.query(Link).filter(Link.kind == PART_OF, Link.status.in_(("proposed", "approved"))).all()
+    # (0.11.9) the links are read in id order: the rows' order on disk never changes what is proposed
+    links = (
+        db.session.query(Link).filter(Link.kind == PART_OF, Link.status.in_(("proposed", "approved")))
+        .order_by(Link.id).all()
+    )
     wholes = {x.b_ref for x in links}                     # (0.11.1) the values that have parts of their own
     for x in links:
         if not (x.a_ref.startswith("facet:") and x.b_ref.startswith("facet:")):
@@ -263,7 +267,10 @@ def _refile_wholes() -> int:
     if not parent:
         return 0
     votes: dict[int, Counter] = {}
-    for x in db.session.query(Link).filter(Link.kind == PART_OF, Link.status.in_(("proposed", "approved"))):
+    for x in (
+        db.session.query(Link).filter(Link.kind == PART_OF, Link.status.in_(("proposed", "approved")))
+        .order_by(Link.id)
+    ):
         if not (x.a_ref.startswith("facet:") and x.b_ref.startswith("facet:")):
             continue
         part = db.session.get(Facet, int(x.a_ref[6:]))
@@ -329,7 +336,10 @@ def _refile_structure() -> int:
         return 0
     outer, inner = pair
     kids: dict[int, list[Any]] = {}
-    for x in db.session.query(Link).filter(Link.kind == PART_OF, Link.status.in_(("proposed", "approved"))):
+    for x in (
+        db.session.query(Link).filter(Link.kind == PART_OF, Link.status.in_(("proposed", "approved")))
+        .order_by(Link.id)
+    ):
         if x.a_ref.startswith("facet:") and x.b_ref.startswith("facet:"):
             part = db.session.get(Facet, int(x.a_ref[6:]))
             if part is not None and (part.facet in GENERIC_CATS + (inner,) or _norm(part.value) in _SHAPED):
@@ -716,7 +726,7 @@ def propose(dry_run: bool = False) -> dict[str, Any]:
         return concept_of[cat]
 
     homonyms: dict[str, list[Facet]] = {}                 # (0.10.10) one name, several things (a namespace, a domain)
-    for f in db.session.query(Facet).filter(Facet.facet.in_(list(cats)), Facet.status != "rejected"):
+    for f in db.session.query(Facet).filter(Facet.facet.in_(list(cats)), Facet.status != "rejected").order_by(Facet.id):
         if f.facet in TOPICS:
             continue
         for n in [f.value] + [str(x) for x in (f.synonyms or [])]:
@@ -928,7 +938,8 @@ def propose(dry_run: bool = False) -> dict[str, Any]:
         for a, b, _r in wholes_of:                        # (the map shows it through the group; an inventory's
             up.setdefault(a.id, set()).add(b.id)          # every host was a second link to its environment)
         for x in db.session.query(Link.a_ref, Link.b_ref).filter(Link.kind == "part_of", Link.status != "rejected",
-                                                                 Link.a_ref.like("facet:%"), Link.b_ref.like("facet:%")):
+                                                                 Link.a_ref.like("facet:%"), Link.b_ref.like("facet:%")
+                                                                 ).order_by(Link.id):
             try:
                 up.setdefault(int(x.a_ref[6:]), set()).add(int(x.b_ref[6:]))
             except ValueError:
@@ -958,7 +969,7 @@ def propose(dry_run: bool = False) -> dict[str, Any]:
             texts_at = None
         unstated = []
         for x in db.session.query(Link).filter(Link.source == SOURCE, Link.a_ref.like("facet:%"),
-                                               Link.b_ref.like("facet:%")):
+                                               Link.b_ref.like("facet:%")).order_by(Link.id):
             try:
                 key = (int(x.a_ref.split(":", 1)[1]), int(x.b_ref.split(":", 1)[1]), x.kind)
             except ValueError:
@@ -1001,8 +1012,8 @@ def propose(dry_run: bool = False) -> dict[str, Any]:
                     out["removals"] += 1
     objects: dict[tuple[str, str], int] = {}
     for oid, kind, name in db.session.query(KObject.id, KObject.kind, KObject.name).filter(
-            KObject.kind.in_(("index", "metric", "family")), KObject.gone_at.is_(None)):
-        objects.setdefault((kind, name), oid)
+            KObject.kind.in_(("index", "metric", "family")), KObject.gone_at.is_(None)).order_by(KObject.id):
+        objects.setdefault((kind, name), oid)            # (0.11.9) the first object of a name: the lowest id
     given: set[tuple[str, int]] = set()
     for d in g.get("data_links") or []:
         okind = d.get("object_kind")

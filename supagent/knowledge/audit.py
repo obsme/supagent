@@ -27,7 +27,7 @@ def audit() -> dict[str, Any]:
     from supagent.knowledge.catalog import conflicts
     from supagent.knowledge.catalog import rules as catalog_rules
     from supagent.knowledge.curated import catalog_texts
-    from supagent.knowledge.index import sync
+    from supagent.knowledge.index import pending as pending_vectors, sync
     from supagent.models import Chunk, ContextPage, Doc, Entry, KObject, Memory, Recipe
 
     problems: list[str] = []
@@ -44,7 +44,7 @@ def audit() -> dict[str, Any]:
 
     if E.enabled():
         model = E.model()
-        missing = (db.session.query(Chunk).filter((Chunk.vector.is_(None)) | (Chunk.embed_model != model)).count())
+        missing = (db.session.query(Chunk).filter(pending_vectors(model)).count())
         out["vectors"] = {"missing": missing, "model": model}
         if missing:
             problems.append(f"{missing} pieces have no vector of {model} yet: found by words only until the next "

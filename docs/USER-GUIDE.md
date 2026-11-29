@@ -523,7 +523,10 @@ State (*ok*, *reading* while it is being read, or *error* with the error; *limit
 read: see Pages*), Read (when).
 Actions:
 
-* **Read again** (sites): read it now;
+* **Read again** (sites): read it now. While the document is being read (by the hourly reading or another Read
+  again), it says so next to the button and starts nothing: that reading reads the pages as they are now (0.11.9).
+  Saving a change of its address, sign-in or options during a reading has it read again with the change as soon as
+  that reading ends;
 * **Pages** / **Hide pages**: every page read, with its title and address, its space, its size, its links and
   images; the pages not read and why (not readable, no text, too large, a title matching `docs.skip_titles`, read
   by another document); and a warning when the number of pages was reached ("Raise Pages (Edit) to read more of
@@ -1296,7 +1299,7 @@ everything is also kept in the knowledge store (schema `supagent_store`).
 | `search.chats` | on | The store keeps the chats: each user may search their own |
 | `search.chat_days` | 365 | Days of chats the store keeps |
 | `search.chat_box_similarity` | 0.72 | The chat's search box: a chat found by meaning only must be at least this close |
-| `embed.model` | (empty) | The embedding model (e.g. `bge-m3`, named as the server lists it); empty: search by words only |
+| `embed.model` | (empty) | The embedding model (e.g. `bge-m3`, named as the server lists it); empty: search by words only ; a text the embedding server refuses (HTTP 400, 413 or 422) is skipped for this model and logged, the others get their vectors (0.11.9; a server refusing every text, such as a wrong model name, skips them all: correct the setting, they are tried with the new name) |
 | `embed.base_url` | (empty) | The embedding API base (empty: the LLM's, with the LLM's authentication) |
 | `embed.batch` | 16 | Texts per embedding request |
 | `embed.per_run` | 2000 | Pieces embedded per round: a reading goes round after round until its time (`embed.max_minutes`) is up (0.11.8.3; before: per reading) |

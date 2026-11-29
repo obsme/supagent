@@ -819,6 +819,42 @@ def embed_few(out: dict[str, int]) -> None:
             log.warning("supagent: vectors of the new pieces: %s", ex)
 
 
+SKIPPED = "!"       # (0.11.9) embed_model "!<model>", no vector: the embedding server rejected this text for that model
+REJECTED = (400, 413, 422)      # (0.11.9) the statuses that mean "this text is refused"
+#                                 (not an outage: 401, 403, 429, 5xx)
+
+
+def pending(model: str):
+    """(0.11.9) The pieces that need a vector of `model`: none yet (and not skipped for it), or another model's."""
+    return (((Chunk.vector.is_(None)) & (or_(Chunk.embed_model.is_(None), Chunk.embed_model != SKIPPED + model)))
+            | (Chunk.vector.isnot(None) & (Chunk.embed_model != model)))
+
+
+def _embed_part(E, part: list[Chunk], model: str) -> tuple[list[Chunk], list[Any], int]:
+    """(0.11.9) (pieces, vectors, skipped) of a batch. A batch the server rejects (400, 413, 422) is embedded one piece
+    at a time: a piece rejected alone is marked skipped (it blocked every batch it was in, for good); any other error
+    (an outage) is raised, nothing is marked."""
+    try:
+        return part, E.embed([f"{c.title}\n{c.text}" for c in part]), 0
+    except E.EmbedError as ex:
+        if ex.status not in REJECTED:
+            raise
+    kept: list[Chunk] = []
+    vectors: list[Any] = []
+    skipped = 0
+    for c in part:
+        try:
+            vectors.extend(E.embed([f"{c.title}\n{c.text}"]))
+            kept.append(c)
+        except E.EmbedError as ex:
+            if ex.status not in REJECTED:
+                raise
+            c.vector, c.embed_model = None, SKIPPED + model
+            skipped += 1
+            log.warning("supagent: piece %s not embedded (%s): skipped for %s", c.ref, str(ex)[:200], model)
+    return kept, vectors, skipped
+
+
 def embed_pending(limit: int | None = None, deadline: float | None = None, beat: Callable[..., None] | None = None,
                   yield_to: Callable[[], bool] | None = None) -> dict[str, Any]:
     """Vectors for the pieces that have none (or another model's), the newest first. (0.11.1.1) No batch begun after
@@ -833,16 +869,16 @@ def embed_pending(limit: int | None = None, deadline: float | None = None, beat:
     model = E.model()
     rounds = limit is None and deadline is not None    # (0.11.8.3) a reading: round after round until its time is up
     limit = int(limit or settings.get("embed.per_run"))
-    pending = (Chunk.vector.is_(None)) | (Chunk.embed_model != model)
-    waiting = db.session.query(Chunk.id).filter(pending).count() if rounds else None
-    done, batch = 0, max(1, int(settings.get("embed.batch")))
+    needs = pending(model)
+    waiting = db.session.query(Chunk.id).filter(needs).count() if rounds else None
+    done, skipped, batch = 0, 0, max(1, int(settings.get("embed.batch")))
     qdrant = settings.get("search.vector_store") == "qdrant"
     timed_out = yielded = False
     started = time.time()
     from supagent.knowledge.stopping import check
 
     while True:
-        todo = (db.session.query(Chunk).filter(pending).order_by(Chunk.updated_at.desc(), Chunk.id).limit(limit).all())
+        todo = (db.session.query(Chunk).filter(needs).order_by(Chunk.updated_at.desc(), Chunk.id).limit(limit).all())
         of = waiting or len(todo)
         for i in range(0, len(todo), batch):
             check()                                # an admin stopped the learning run
@@ -850,11 +886,12 @@ def embed_pending(limit: int | None = None, deadline: float | None = None, beat:
                 timed_out = True
                 break
             part = todo[i:i + batch]
-            vectors = E.embed([f"{c.title}\n{c.text}" for c in part])
+            part, vectors, rejected = _embed_part(E, part, model)
+            skipped += rejected
             for c, v in zip(part, vectors):
                 c.vector = E.to_bytes(v)
                 c.embed_model = model
-            if qdrant:
+            if qdrant and part:
                 E.qdrant_upsert([(c.id, v) for c, v in zip(part, vectors)])
             db.session.commit()
             done += len(part)
@@ -865,10 +902,12 @@ def embed_pending(limit: int | None = None, deadline: float | None = None, beat:
                 break
         if not rounds or timed_out or yielded or len(todo) < limit:   # (0.11.8.3) embed.per_run pieces a round
             break                                  # (0.11.1.1: a reading; a wiki of 40,000 pieces took 20 hours)
-    left = db.session.query(Chunk).filter(pending).count()
+    left = db.session.query(Chunk).filter(needs).count()
     if done:
         _store_sync(None)                          # the new vectors into the store
     out: dict[str, Any] = {"embedded": done, "left": left}
+    if skipped:
+        out["skipped"] = skipped
     if timed_out:
         out["note"] = "the reading's time is up (embed.max_minutes): the next reading embeds the pieces left"
     elif yielded:

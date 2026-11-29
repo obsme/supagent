@@ -53,6 +53,8 @@ from typing import Any, Callable
 from urllib.parse import parse_qs, quote, unquote, unquote_plus, urljoin, urlparse, urlunparse
 
 import requests
+import sqlalchemy as sa
+from sqlalchemy.orm import load_only
 from superset import db
 
 from supagent import settings
@@ -1016,9 +1018,14 @@ def configure(doc: Doc, body: dict[str, Any], previous_url: str | None = None) -
         raise DocError("choose how the token is sent: bearer, basic (with a user) or header (with its name)")
 
 
+def _reader(reader: str | None, url: str | None) -> str:
+    """(0.11.9) What reader_of says, from the two values (a query of only these two columns uses it)."""
+    chosen = str(reader or "").strip().lower()
+    return chosen if chosen in READERS else detect_reader(url or "")
+
+
 def reader_of(doc: Doc) -> str:
-    chosen = str(doc.reader or "").strip().lower()
-    return chosen if chosen in READERS else detect_reader(doc.url or "")
+    return _reader(doc.reader, doc.url)
 
 
 def detect_reader(url: str) -> str:
@@ -2020,34 +2027,114 @@ def _read_by_another(doc: Doc, reader: str, found: list) -> tuple[list, int]:
     if reader not in ("confluence", "web") or doc.id is None:
         return found, 0
     held: set[str] = set()
-    for other in db.session.query(Doc).filter(Doc.enabled.is_(True), Doc.kind == "url", Doc.id < doc.id):
-        if reader_of(other) not in ("confluence", "web"):
+    # (0.11.9) only the four columns it reads (not each document's text), and a set for the membership test below
+    for _id, other_reader, other_url, other_pages in db.session.query(Doc.id, Doc.reader, Doc.url, Doc.pages).filter(
+            Doc.enabled.is_(True), Doc.kind == "url", Doc.id < doc.id):
+        if _reader(other_reader, other_url) not in ("confluence", "web"):
             continue
-        held.update(str(p["url"]) for p in other.pages or [] if isinstance(p, dict) and p.get("url"))
+        held.update(str(p["url"]) for p in other_pages or [] if isinstance(p, dict) and p.get("url"))
     kept = [f for f in found if not (f[0] and f[0] in held)]
     if found and not kept:
         kept = found[:1]
+    kept_ids = {id(f) for f in kept}                    # (0.11.9) not `f not in kept`: quadratic on a large site
     for f in found:
-        if f not in kept:
+        if id(f) not in kept_ids:
             _not_read(f[0], f[1], "read by another document of the same site (the first one added)")
     return kept, len(found) - len(kept)
 
 
 READING = "reading"          # (0.11.0) a document's status while one process reads it (the others leave it)
 READING_HOURS = 6           # a "reading" older than this: its process died; read again
+AGAIN_KEY = "doc_again:{}"  # (0.11.9) a supagent_meta row: a change asked a new reading while one ran
+
+
+def reading_now(doc: Doc) -> bool:
+    """(0.11.9) Whether a process reads the document now: status "reading" younger than READING_HOURS."""
+    return doc.status == READING and doc.fetched_at is not None and \
+        dt.datetime.utcnow() - doc.fetched_at < dt.timedelta(hours=READING_HOURS)
+
+
+def claim(doc_id: int) -> bool:
+    """(0.11.9) The document claimed for one reading: one conditional UPDATE, committed, that a reading under way
+    refuses (two processes that both looked at the status before either wrote it no longer both read it). The
+    cutoff is computed here and bound (no date function of the database: SQLite and PostgreSQL alike)."""
+    now = dt.datetime.utcnow()
+    cutoff = now - dt.timedelta(hours=READING_HOURS)
+    t = Doc.__table__
+    done = db.session.execute(
+        t.update()
+        .where(t.c.id == doc_id,
+               sa.or_(t.c.status.is_(None), t.c.status != READING, t.c.fetched_at.is_(None), t.c.fetched_at < cutoff))
+        .values(status=READING, fetched_at=now))
+    db.session.commit()
+    return done.rowcount == 1
+
+
+def ask_again(doc_id: int) -> None:
+    """(0.11.9) A change made during a reading (a new address, a sign-in): read again when that reading ends."""
+    from supagent.models import Meta
+
+    key = AGAIN_KEY.format(doc_id)
+    row = db.session.get(Meta, key)
+    if row is None:
+        db.session.add(Meta(key=key, value=dt.datetime.utcnow().isoformat()))
+    else:
+        row.value = dt.datetime.utcnow().isoformat()
+    try:
+        db.session.commit()
+    except sa.exc.IntegrityError:                      # (0.11.9) another request inserted its row at the same moment:
+        db.session.rollback()                          # asked already (one ask is one reading after the running one)
+
+
+def _take_again(doc_id: int) -> bool:
+    """(0.11.9) Whether a new reading was asked for the document; the ask taken (its row deleted, committed)."""
+    from supagent.models import Meta
+
+    try:
+        row = db.session.get(Meta, AGAIN_KEY.format(doc_id))
+        if row is None:
+            return False
+        db.session.delete(row)
+        db.session.commit()
+        return True
+    except Exception as ex:  # pylint: disable=broad-except   (the database cannot say: the next reading reads it)
+        log.warning("supagent: document %s: its asked reading not looked at: %s", doc_id, ex)
+        db.session.rollback()
+        return False
 
 
 def refresh(doc: Doc) -> dict[str, Any]:
     """Read a document's address again with its reader (and its sign-in, if it has one). (0.11.0) Claimed first
-    (status "reading", committed): the hourly tick and a person's Read again never read it twice at once."""
+    (status "reading", committed): the hourly tick and a person's Read again never read it twice at once. (0.11.9)
+    The claim is one conditional UPDATE (claim): a document another process reads now is not read ("busy"); a
+    change asked during the reading (ask_again) is read once more right after it."""
+    saved = doc.id is not None and doc in db.session  # (a document of this session; a dry reading is not claimed)
+    if saved:
+        doc_id, reader = doc.id, reader_of(doc)
+        if not claim(doc_id):
+            if _gone(doc_id):                          # (0.11.9) no row claimed because the document was deleted
+                return _deleted(doc_id, reader, 0)
+            db.session.refresh(doc)
+            return {"id": doc.id, "status": "busy", "reader": reader_of(doc), "pages": len(doc.pages or []),
+                    "skipped": 0, "changed": False, "error": None}
+        db.session.refresh(doc)
+        _take_again(doc.id)                            # (0.11.9) an ask made before this reading: this one reads it
+    out = _read_doc(doc)
+    if saved and out["status"] != "deleted" and _take_again(out["id"]):   # (0.11.9) a change during the reading
+        d = db.session.get(Doc, out["id"])
+        if d is not None and claim(d.id):
+            db.session.refresh(d)
+            out = _read_doc(d)
+    return out
+
+
+def _read_doc(doc: Doc) -> dict[str, Any]:
+    """One reading of a document (claimed by refresh when it is saved)."""
     reader = reader_of(doc)
     skipped, changed, shared = 0, False, 0
     token = None
     got: dict[str, Any] = {"skipped": [], "not_read": 0, "left": 0}
     doc_id = doc.id
-    if doc.id is not None and doc in db.session:       # (a document of this session: claimed, saved now)
-        doc.status, doc.fetched_at = READING, dt.datetime.utcnow()
-        db.session.commit()
     log_token = _READ_LOG.set(got)                   # (0.10.7) what the reading leaves out, said on the page
     found: list = []
     try:
@@ -2150,13 +2237,34 @@ def _keep_read_log(doc: Doc, reader: str, got: dict[str, Any]) -> None:
         row.value = value
 
 
+def _asked_again() -> set[int]:
+    """(0.11.9) The documents a change asked to read again (their AGAIN_KEY rows): one query of the meta keys."""
+    from supagent.models import Meta
+
+    prefix = AGAIN_KEY.format("")
+    out = set()
+    for (key,) in db.session.query(Meta.key).filter(Meta.key.like(prefix.replace("_", "\\_") + "%", escape="\\")):
+        try:
+            out.add(int(key[len(prefix):]))
+        except ValueError:
+            continue
+    return out
+
+
 def due_docs() -> list[Doc]:
     now = dt.datetime.utcnow()
     out = []
-    for d in db.session.query(Doc).filter(Doc.kind == "url", Doc.enabled.is_(True)):
-        if d.status == READING and d.fetched_at is not None and now - d.fetched_at < dt.timedelta(hours=READING_HOURS):
+    asked = _asked_again()
+    # (0.11.9) only the columns the choice reads; a reading loads the others when it touches them (the text of every
+    # web document was loaded each hour)
+    for d in db.session.query(Doc).options(
+            load_only(Doc.id, Doc.kind, Doc.enabled, Doc.status, Doc.fetched_at, Doc.refresh_days)
+    ).filter(Doc.kind == "url", Doc.enabled.is_(True)):
+        if reading_now(d):
             continue                                    # (0.11.0) another process reads it now
-        if d.fetched_at is None or d.status == READING or \
+        if d.id in asked:                               # (0.11.9) an ask left after a reading: read at the next tick
+            out.append(d)
+        elif d.fetched_at is None or d.status == READING or \
                 now - d.fetched_at > dt.timedelta(days=max(1, d.refresh_days or 7)):
             out.append(d)
     return out

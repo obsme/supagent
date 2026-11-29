@@ -13,6 +13,7 @@
                     ["monitors", "monitors"], ["triggers", "triggers, starts"], ["about", "is related to"]];
   if (!D) return;
 
+  var READ_AFTER = "This document is being read now: it is read again with your change when that reading ends.";
   function result(node, r, good) {
     node.textContent = r && r.error ? r.error : good;
     node.className = "result " + (r && r.error ? "bad" : "good");
@@ -1315,8 +1316,12 @@
       save.disabled = true;
       S.admin("POST", "docs/" + x.id, body).then(function (r) {
         save.disabled = false;
-        result(res, r, x.kind === "url" ? "saved: reading it again" : "saved");
-        if (!r.error) { saved(); setTimeout(docsLoad, x.kind === "url" ? 2500 : 300); }
+        // (0.11.9) being read now: the change is read right after that reading (the answer says so)
+        result(res, r, r.read_after_current ? READ_AFTER : x.kind === "url" ? "saved: reading it again" : "saved");
+        if (r.error) return;
+        saved();
+        // (0.11.9) read after the current reading: the list not reloaded, so the notice stays (reloaded when wanted)
+        if (!r.read_after_current) setTimeout(docsLoad, x.kind === "url" ? 2500 : 300);
       });
     } });
     cell.appendChild(el("div", { class: "doc-edit" }, [
@@ -1576,10 +1581,20 @@
       (d.docs || []).forEach(function (x) {
         var acts = el("td", { class: "row-actions" });
         var row = el("tr", {});
-        if (x.kind === "url") acts.appendChild(el("button", { type: "button", class: "linkish", text: "Read again", onclick: function () {
-          this.disabled = true;
-          S.admin("POST", "docs/" + x.id + "/refresh", {}).then(function () { setTimeout(docsLoad, 3000); });
-        } }));
+        if (x.kind === "url") {
+          var again = el("span", { class: "result", role: "status" });   // (0.11.9) a Read again refused (409) said
+          acts.appendChild(el("button", { type: "button", class: "linkish", text: "Read again", onclick: function () {
+            var b = this;
+            b.disabled = true; again.textContent = ""; again.className = "result";
+            S.admin("POST", "docs/" + x.id + "/refresh", {}).then(function (r) {
+              // (0.11.9) being read now (409, busy): information, in the page's plain notice style; errors in red
+              if (r && r.busy) { b.disabled = false; again.textContent = r.error; again.className = "result"; return; }
+              if (r && r.error) { b.disabled = false; result(again, r, ""); return; }
+              setTimeout(docsLoad, 3000);
+            });
+          } }));
+          acts.appendChild(again);
+        }
         if (x.kind === "url") acts.appendChild(el("button", { type: "button", class: "linkish doc-pages-btn", text: "Pages",
           title: "Every page read, with its details, and the pages not read and why", "aria-label": "Pages read: details",
           onclick: function () { docPages(x, row, this); } }));

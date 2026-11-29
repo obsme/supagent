@@ -110,7 +110,7 @@ Content-Security-Policy (Talisman nonces).
 ```bash
 # the Python of Superset's virtualenv
 PY=$(head -1 "$(command -v superset)" | sed 's/^#!//')
-$PY -m pip install supagent-0.11.8.3-py3-none-any.whl         # Superset 6.1: nothing else to install
+$PY -m pip install supagent-0.11.9-py3-none-any.whl           # Superset 6.1: nothing else to install
 ```
 
 One line in `superset_config.py` registers it. It holds no logic:
@@ -152,6 +152,15 @@ row level security filters and dashboards keep them), the AI roles' users moved 
 then on `superset init` makes Editor (Alpha and SQL Lab without deleting, with the knowledge written) and Viewer
 (Gamma without anything that changes something, with the chat) where it made Alpha and Gamma. `--undo` gives Alpha,
 Gamma and the AI roles back, every user's roles as they were. INSTALL.txt, *From 0.9.6.5 to 0.9.6.6*.
+
+## Upgrade from 0.11.8.3 to 0.11.9
+
+pip install the wheel on every host and restart (tables unchanged, v20). A text the embedding server refuses is
+skipped and the others get their vectors; a document is read by one process at a time (Read again during a reading
+says so; a change saved meanwhile is read right after it); the hourly reading no longer loads every web document's
+text; what the documents state is proposed the same whatever the rows' order on disk. Measured: 26 tests reproducing
+the four faults fail on 0.11.8.3 and pass; unit tests 2,461 passed; store tests 16 passed on both extension pairs; the
+six learning sets the same as 0.11.8.3 (0.9585); browser tests 26 passed on a copy upgraded from 0.10.9.
 
 ## Upgrade from 0.11.8.2 to 0.11.8.3
 
