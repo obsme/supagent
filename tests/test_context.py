@@ -330,3 +330,35 @@ def test_links_to_another_database_are_on_a_page_of_both(shared, app):
     finally:
         db.session.delete(db.session.merge(rel))
         db.session.commit()
+
+
+def test_the_context_build_names_the_run_in_the_way(app):
+    """(0.12.0) A run already running: the build is refused with that run's name (RUN_NAMES, with its article)."""
+    from conftest import login
+    from superset.extensions import db
+
+    from supagent.models import Run
+
+    with app.app_context():
+        db.session.query(Run).filter(Run.status.in_(("running", "stopping"))).update({"status": "done"})
+        db.session.commit()
+    c = app.test_client()
+    login(c, "admin")
+    try:
+        for kind, name in (("classify", "a classification"), ("triage", "a sort of To review"),
+                           ("context", "a context build"), ("learn", "a learning run")):
+            with app.app_context():
+                run = Run(kind=kind, reason="manual", status="running", stats={})
+                db.session.add(run)
+                db.session.commit()
+                rid = run.id
+            r = c.post("/supagent/dictionary/api/context/build", json={})
+            assert r.status_code == 409
+            assert r.get_json()["error"] == f"{name} is running (run {rid}): the Context is built after it"
+            with app.app_context():
+                db.session.query(Run).filter(Run.id == rid).update({"status": "done"})
+                db.session.commit()
+    finally:
+        with app.app_context():
+            db.session.query(Run).filter(Run.status == "running").update({"status": "done"})
+            db.session.commit()

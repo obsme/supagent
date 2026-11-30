@@ -169,6 +169,10 @@ MAX_DOC_PAGES = 50000   # pages or files of one document at most (0.10.12: a wik
 DOC_PAGES_LISTED = 300  # a document's pages sent with the list of documents at most (more: their number)
 DOC_OPTIONS = ("verify_tls", "ca_bundle", "files")      # a document's certificate check, CA file, repository files
 
+# what a running run is called in a 409 (another run cannot start beside it)
+RUN_NAMES = {"context": "context build", "classify": "classification", "triage": "sort of To review"}  # (0.12.0)
+
+
 def _ref_titles(refs: Any) -> dict[str, str]:
     """What knowledge refs are, in words (entry:3 -> the entry's title), one query per kind of ref."""
     from superset import db
@@ -1721,7 +1725,7 @@ class KnowledgeView(_RecipesMixin, BaseView):
             return _json({"error": "only admins build the Context (AI Admin)"}, 403)
         busy = running_run()
         if busy is not None:
-            name = {"context": "a context build", "classify": "a classification"}.get(busy.kind, "a learning run")
+            name = "a " + RUN_NAMES.get(busy.kind, "learning run")   # (0.12.0) the names of the runs, once
             return _json({"error": f"{name} is running (run {busy.id}): the Context is built after it"}, 409)
         return _json({"started": dispatch_context("manual")})
 
@@ -2035,7 +2039,10 @@ class AdminView(BaseView):
         "stop_learning": "write", "runs": "write", "status": "write", "usage": "write", "usage_data": "write",
         "entries": "read", "entry_history": "read", "export_catalog": "read", "team_memory": "read", "docs": "read",
         "doc_pages": "read", "doc_page_remove": "delete", "doc_page_restore": "edit",
-        "review": "read", "review_refused": "read", "facets": "read", "facet_map": "read", "facet_categories": "read", "apply_status": "read",
+        "review": "read", "review_refused": "read", "overview": "read", "save_overview": "read",
+        "draft_overview": "read", "triage_sort": "read", "triage_piles": "read", "triage_decide": "read",
+        # (0.12.0) the overview and the triage: admins only, _is_admin() in each
+        "facets": "read", "facet_map": "read", "facet_categories": "read", "apply_status": "read",
         "create_entry": "edit", "update_entry": "edit", "restore_entry": "edit", "put_catalog": "edit",
         "set_memory": "edit", "add_doc": "edit", "edit_doc": "edit", "refresh_doc": "edit", "add_facet": "edit",
         "approve_found": "edit", "merge_same": "delete", "set_facet": "edit", "set_tag": "edit", "set_link": "edit", "set_route": "edit",
@@ -2620,7 +2627,7 @@ class AdminView(BaseView):
         busy = running_run()
         if busy is not None:
             what = "is stopping: try again in a moment" if busy.status == "stopping" else "is still running"
-            name = {"context": "context build", "classify": "classification"}.get(busy.kind, "learning run")
+            name = RUN_NAMES.get(busy.kind, "learning run")
             return _json({"error": f"{name} {busy.id} {what}", "running": busy.id}, 409)
         databases = _body().get("databases") or None
         return _json({"started": dispatch_learning("manual", databases)})
@@ -2637,7 +2644,7 @@ class AdminView(BaseView):
         busy = running_run()
         if busy is not None:
             what = "is stopping: try again in a moment" if busy.status == "stopping" else "is still running"
-            name = {"context": "context build", "classify": "classification"}.get(busy.kind, "learning run")
+            name = RUN_NAMES.get(busy.kind, "learning run")
             return _json({"error": f"{name} {busy.id} {what}", "running": busy.id}, 409)
         minutes = _body().get("minutes")
         minutes = max(1, min(int(minutes), 240)) if str(minutes or "").isdigit() else None
@@ -2885,6 +2892,97 @@ class AdminView(BaseView):
         except CatalogError as ex:
             return _json({"error": str(ex)}, 400)
         return _json({"imported": counts, "applied": _catalog_changed(before)})
+
+    # ---- (0.12.0) the overview: the system as its admin describes it (drafted by the AI, corrected and saved by the
+    # admin); an admin's only (_is_admin): never shown to another person, drafting and saving change nothing on the map
+    @expose("/api/overview", methods=("GET",))
+    @has_access_api
+    def overview(self) -> Response:
+        from supagent.knowledge import overview as O
+
+        if not _is_admin():
+            return _json({"error": "admins only"}, 403)
+        return _json({"overview": O.get()})
+
+    @expose("/api/overview", methods=("POST",))
+    @has_access_api
+    def save_overview(self) -> Response:
+        from supagent.knowledge import overview as O
+
+        if not _is_admin():
+            return _json({"error": "admins only"}, 403)
+        try:
+            got = O.save(_body().get("structure"), g.user.username)
+        except ValueError as ex:
+            return _json({"error": str(ex)}, 400)
+        return _json({"overview": got})
+
+    @expose("/api/overview/draft", methods=("POST",))
+    @has_access_api
+    def draft_overview(self) -> Response:
+        from supagent import tasks
+
+        if not _is_admin():
+            return _json({"error": "admins only"}, 403)
+        tasks.dispatch_overview()
+        return _json({"drafting": True})
+
+    @expose("/api/triage/sort", methods=("POST",))
+    @has_access_api
+    def triage_sort(self) -> Response:
+        """(0.12.0) Sort again: To review sorted against the saved overview, a run of its own in the background
+        (never beside another run); it writes the triage rows only."""
+        from supagent import tasks
+        from supagent.knowledge.learner import running_run
+
+        if not _is_admin():
+            return _json({"error": "admins only"}, 403)
+        from supagent.knowledge import overview
+
+        if not overview.saved_hash():                   # nothing to sort against: no run
+            return _json({"sorting": False, "skipped": "no overview saved"})
+        busy = running_run()
+        if busy is not None:
+            what = "is stopping: try again in a moment" if busy.status == "stopping" else "is still running"
+            name = RUN_NAMES.get(busy.kind, "learning run")
+            return _json({"error": f"{name} {busy.id} {what}", "running": busy.id}, 409)
+        tasks.dispatch_triage("manual")
+        return _json({"sorting": True})
+
+    @expose("/api/triage", methods=("GET",))
+    @has_access_api
+    def triage_piles(self) -> Response:
+        """(0.12.0) To review sorted: the piles (fits, contradicts, can't tell) of groups, the most used first."""
+        from supagent.knowledge import overview, triage
+
+        from supagent.knowledge.learner import running_run
+
+        if not _is_admin():
+            return _json({"error": "admins only"}, 403)
+        busy = running_run()                             # (0.12.0) a sort running: the page waits for its piles
+        saved = overview.saved_hash() is not None        # (a classify run sorts at its end when one is saved)
+        return _json({**triage.piles(), "has_overview": saved,
+                      "sorting": busy is not None and (busy.kind == "triage" or (busy.kind == "classify" and saved))})
+
+    @expose("/api/triage/decide", methods=("POST",))
+    @has_access_api
+    def triage_decide(self) -> Response:
+        """(0.12.0) A whole group approved or rejected ({"group", "verdict", "approve", "preview"}): with preview,
+        what it would change, counted, nothing changed."""
+        from supagent.knowledge import triage
+
+        if not _is_admin():
+            return _json({"error": "admins only"}, 403)
+        body = _body()
+        key, verdict, approve = body.get("group"), body.get("verdict"), body.get("approve")
+        preview = body.get("preview", False)
+        if (not isinstance(key, str) or not key.strip() or verdict not in triage.VERDICTS
+                or not isinstance(approve, bool) or not isinstance(preview, bool)):
+            said = ", ".join(triage.VERDICTS)
+            return _json({"error": f"group, verdict ({said}), approve and preview (true or false)"}, 400)
+        if preview is True:
+            return _json({"preview": True, **triage.preview(key, verdict, approve)})
+        return _json({"preview": False, **triage.decide(key, verdict, approve, g.user.username)})
 
     # ---- the review (the Data dictionary's first tab): what waits for an admin, in one place. Every action on an
     # item takes it out: approved, corrected, rejected or removed.
@@ -3431,9 +3529,9 @@ class AdminView(BaseView):
 
         from superset import db
 
-        from supagent.knowledge.facets import CONFIDENT, editable, merge_value
+        from supagent.knowledge.facets import approve_value, editable, merge_value, reject_value
         from supagent.knowledge.freshness import touch
-        from supagent.models import Facet, Tag
+        from supagent.models import Facet
 
         f = db.session.get(Facet, fid)
         if f is None:
@@ -3459,16 +3557,6 @@ class AdminView(BaseView):
             touch()
             db.session.commit()
             return _json({"merged_into": to.id})
-        def approve(v: Any) -> None:
-            from supagent.knowledge.facets import approve_parts, review_all
-
-            v.status = "approved"
-            approve_parts(v.id, g.user.username)       # what it was proposed to be part of comes with it
-            if not review_all():                      # its confident tags are used at once
-                for t in db.session.query(Tag).filter(Tag.facet_id == v.id, Tag.status == "proposed"):
-                    if (t.confidence or 0) >= CONFIDENT:
-                        t.status = "approved"
-
         if f.status == "rejected" and body.get("status") in ("approved", "proposed"):   # (0.11.4) added again
             same = (db.session.query(Facet).filter(Facet.facet == f.facet, Facet.id != f.id, Facet.status != "rejected",
                                                    sa.func.lower(Facet.value) == sa.func.lower(f.value)).first())
@@ -3496,7 +3584,7 @@ class AdminView(BaseView):
                               g.user.username)
                 merge_value(f, there)
                 if body.get("status") == "approved" and there.status != "approved":
-                    approve(there)                    # "Save and approve" on a value that names an existing proposal
+                    approve_value(there, g.user.username)   # "Save and approve" on a value that names an existing proposal
                 if str(body.get("description") or "").strip() and not there.description:
                     there.description = str(body["description"]).strip()
                 syn = body.get("synonyms")
@@ -3512,12 +3600,10 @@ class AdminView(BaseView):
         f.facet = new_facet
         if body.get("status") in ("approved", "proposed", "rejected"):
             if body["status"] == "approved":
-                approve(f)
+                approve_value(f, g.user.username)
+            elif body["status"] == "rejected":
+                reject_value(f, g.user.username)      # (0.10.7) its links and items, waiting in To review too
             else:
-                if body["status"] == "rejected" and f.status != "rejected":
-                    from supagent.knowledge.facets import drop_with_value
-
-                    drop_with_value(f)                # (0.10.7) its links and items, waiting in To review too
                 f.status = body["status"]
         if str(body.get("value") or "").strip():
             f.value = name
@@ -3573,10 +3659,10 @@ class AdminView(BaseView):
             db.session.commit()
             return _json({"id": t.id, "status": t.status, "facet_id": to.id})
         if _body().get("status") in ("approved", "rejected"):
-            t.status, t.reviewed_by = _body()["status"], g.user.username
-            db.session.commit()
-            touch()
-            db.session.commit()
+            from supagent.knowledge.facets import after_decisions, decide_tag
+
+            decide_tag(t, _body()["status"] == "approved", g.user.username)
+            after_decisions()
         return _json({"id": t.id, "status": t.status})
 
     @expose("/api/links/<int:lid>", methods=("POST",))
@@ -3584,6 +3670,7 @@ class AdminView(BaseView):
     def set_link(self, lid: int) -> Response:
         from superset import db
 
+        from supagent.knowledge.facets import after_decisions, decide_link
         from supagent.models import Link
 
         x = db.session.get(Link, lid)
@@ -3622,13 +3709,13 @@ class AdminView(BaseView):
             x.explained_by = g.user.username
         wanted = ("approved", "rejected", "proposed") if x.status == "rejected" else ("approved", "rejected")
         if body.get("status") in wanted or "note" in body or "detail" in body or edited:
-            if body.get("status") in wanted:          # (0.11.4) a refused one proposed again: back in To review
+            if body.get("status") in ("approved", "rejected"):
+                decide_link(x, body["status"] == "approved", g.user.username)
+            elif body.get("status") in wanted:        # (0.11.4) a refused one proposed again: back in To review
                 x.status, x.reviewed_by = body["status"], g.user.username
-            db.session.commit()
             if x.a_ref.startswith("facet:"):           # an interaction of the System map: the map and the agent follow
-                from supagent.knowledge.freshness import touch
-
-                touch()
+                after_decisions()
+            else:
                 db.session.commit()
         return _json({"id": x.id, "status": x.status, "note": x.note or "", "detail": x.detail or "", "kind": x.kind,
                       "a": x.a_ref, "b": x.b_ref})

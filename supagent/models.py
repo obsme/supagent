@@ -16,7 +16,7 @@ from superset.extensions import encrypted_field_factory
 
 from supagent.textsafe import SafeString, SafeText
 
-SCHEMA_VERSION = 20
+SCHEMA_VERSION = 21
 
 
 def _now() -> dt.datetime:
@@ -599,6 +599,9 @@ class Link(db.Model):  # type: ignore[name-defined]
     proposed_drop_at = sa.Column(sa.DateTime)
     seen_at = sa.Column(sa.DateTime)            # 17: a link read from the data: when the data showed it last
     both_ways = sa.Column(sa.Boolean)           # 17: the link goes both ways (else from a to b)
+    # 21: a link read from the data: "data|<object name>|<field or label A>|<field or label B>|<kind>" (the links
+    # one pair of fields proposes are one group of To review)
+    pattern = sa.Column(SafeString(255))
 
 
 class Classified(db.Model):  # type: ignore[name-defined]
@@ -721,9 +724,43 @@ class DashItem(db.Model):  # type: ignore[name-defined]
     gone_at = sa.Column(sa.DateTime)                          # no longer in its source
 
 
+class Overview(db.Model):  # type: ignore[name-defined]
+    """(0.12.0) The overview: the system as its admin describes it (its projects, their parts, repositories, wiki
+    spaces and links), drafted by the AI from what was learned, the admin's once saved. One row at most; an admin's
+    only (never a search piece nor a Context page)."""
+
+    __tablename__ = "supagent_overview"
+    id = sa.Column(sa.Integer, primary_key=True)
+    structure = sa.Column(sa.JSON)                           # {"projects": [...], "links", "apart", "rules", "notes"}
+    content = sa.Column(SafeText)                            # the structure in Markdown
+    author = sa.Column(SafeString(255))                      # "agent" for a draft never saved, else who saved it
+    structure_hash = sa.Column(SafeString(64))
+    draft = sa.Column(sa.JSON)                               # a newer draft of the AI beside the saved one
+    draft_at = sa.Column(sa.DateTime)
+    saved_at = sa.Column(sa.DateTime)
+    saved_by = sa.Column(SafeString(255))
+    llm_calls = sa.Column(sa.Integer)                        # of the last draft
+
+
+class Triage(db.Model):  # type: ignore[name-defined]
+    """(0.12.0) Where an item waiting in To review stands against the saved overview: fits, contradicts or unknown,
+    with its group (the items decided together) and why; rows only, never a decision."""
+
+    __tablename__ = "supagent_triage"
+    id = sa.Column(sa.Integer, primary_key=True)
+    item_ref = sa.Column(SafeString(64), unique=True, nullable=False)   # link:<id> | facet:<id> | tag:<id>
+    verdict = sa.Column(SafeString(16))                                 # fits | contradicts | unknown
+    group_key = sa.Column(SafeString(255), index=True)
+    reason = sa.Column(SafeText)
+    overview_hash = sa.Column(SafeString(64))                           # of the overview it was sorted against
+    by = sa.Column(SafeString(8))                                       # rules | llm | none
+    at = sa.Column(sa.DateTime, default=_now)
+
+
 TABLES = [Meta, Setting, Source, KObject, Relation, Run, Change, Conversation, Message, File, Example, Document,
           Entry, EntryVersion, Recipe, QueryStat, Memory, Doc, Chunk, Association, Usage, ContextPage, LLMCall,
-          Route, Facet, Tag, Link, Classified, ItemUse, Note, ChartScan, KUnit, KFact, GrafanaAction, DashItem]
+          Route, Facet, Tag, Link, Classified, ItemUse, Note, ChartScan, KUnit, KFact, GrafanaAction, DashItem,
+          Overview, Triage]
 
 
 def _add_missing_columns(engine: sa.engine.Engine) -> list[str]:

@@ -24,6 +24,7 @@ from superset import db
 log = logging.getLogger(__name__)
 
 RANKED = ("recipe:", "entry:", "memory:", "doc:", "context:")    # the items ranked (the tables: data:, as used)
+MAP_GIVEN = "map:"      # (0.12.0) a value's System map piece given (map:<facet id>): To review's groups used first
 RATED_FULL = 5          # rated answers at which the score counts in full
 UNUSED_DAYS = 90
 DEMOTE = 0.25           # a score this low with RATED_FULL ratings: no longer proposed
@@ -38,8 +39,8 @@ def record(message_id: int, user_id: int | None, given: set[str] | None, trace: 
     rows: dict[tuple[str, str], None] = {}
     for ref in sorted(given or ()):
         base = ref.split("#", 1)[0]
-        if base.startswith(RANKED):
-            rows[(base, "given")] = None
+        if base.startswith(RANKED) or (base.startswith(MAP_GIVEN) and base[len(MAP_GIVEN):].isdigit()):
+            rows[(base, "given")] = None          # (0.12.0) map:<id> recorded, not ranked (map:category:... not)
     try:
         from supagent.knowledge.experience import _tables_read
 

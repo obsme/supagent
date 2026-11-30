@@ -135,6 +135,34 @@ def doc_task(doc_id: int) -> None:
         db.session.remove()
 
 
+@celery_app.task(name="supagent.overview", ignore_result=True, soft_time_limit=1800, time_limit=1900)
+def overview_task() -> None:
+    """(0.12.0) The AI's draft of the overview (an admin's Draft), in a worker."""
+    from superset import db
+
+    from supagent.knowledge.overview import draft
+    from supagent.llm import background
+
+    try:
+        with background():
+            draft()
+    finally:
+        db.session.remove()
+
+
+@celery_app.task(name="supagent.triage", ignore_result=True, soft_time_limit=1800, time_limit=1900)
+def triage_task(reason: str = "manual") -> None:
+    """(0.12.0) To review sorted against the overview (an admin's Sort again), a run in a worker."""
+    from superset import db
+
+    from supagent.knowledge.triage import run_sort
+
+    try:
+        run_sort(reason)
+    finally:
+        db.session.remove()
+
+
 @celery_app.task(name="supagent.dash", ignore_result=True, soft_time_limit=1800, time_limit=1900)
 def dash_task(source: str, what: str, refs: list[str] | None = None) -> None:
     """(0.10.10) The list of Grafana's or OpenSearch Dashboards' dashboards read now, or pages written again."""
@@ -416,6 +444,27 @@ def dispatch_dash(source: str, what: str, refs: list[str] | None = None) -> str:
     from supagent import dashlist
 
     return _dispatch(dash_task, dashlist.run_job, source, what, list(refs or []))
+
+
+def dispatch_overview() -> str:
+    """(0.12.0) The AI's draft of the overview in a worker (or a thread of this process): drafting changes nothing on
+    the map; the draft waits beside a saved overview."""
+    def run() -> None:
+        from supagent.knowledge.overview import draft
+        from supagent.llm import background
+
+        with background():                       # as in the worker: answers are served first
+            draft()
+
+    return _dispatch(overview_task, run)
+
+
+def dispatch_triage(reason: str = "manual") -> str:
+    """(0.12.0) The sort of To review against the saved overview, a run of its own in a worker (or a thread of this
+    process): it writes the triage rows only, never a value, a link or a tag."""
+    from supagent.knowledge.triage import run_sort
+
+    return _dispatch(triage_task, run_sort, reason)
 
 
 def dispatch_doc(doc_id: int) -> str:

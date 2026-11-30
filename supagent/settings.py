@@ -193,6 +193,11 @@ SPECS: list[Spec] = [
          "refused at once with the reason instead of running for minutes. 0: the connection's cap"),
     Spec("agent.now", "", "str", "A fixed 'now' (YYYY-MM-DD HH:MM) for demos on old data; empty: the clock"),
     Spec("agent.extra_instructions", "", "str", "More instructions added to the agent's prompt"),
+    Spec("agent.overview_block", False, "bool", "(0.12.0, to measure) An admin's question goes with the overview the "
+         "admin saved (Data dictionary, Overview): the system as the admin describes it; off: as before (never given "
+         "for another person's question)"),
+    Spec("agent.overview_chars", 4000, "int", "(0.12.0) Characters of the overview given with agent.overview_block at "
+         "most"),
     Spec("agent.disabled_tools", [], "list", "Tools the agent must not use (e.g. send_email)"),
     Spec("usage.keep_days", 90, "int", "Days the record of every LLM call is kept (the LLM usage page); 0: kept"),
     Spec("agent.check_numbers", True, "bool", "Every number of an answer must come from what the agent was given "
@@ -348,6 +353,10 @@ SPECS: list[Spec] = [
     Spec("context.max_llm_calls", 60, "int", "LLM calls of a Context build at most (its summary pages: only the ones "
          "whose sources changed are written again; the facts pages need no LLM). (0.11.7: was 12) A wiki of 30 "
          "spaces: a page each, the links page and the overviews in the first build (the space pages leave 3 calls)"),
+    Spec("overview.max_llm_calls", 20, "int", "(0.12.0) LLM calls of a draft of the overview at most: one per project "
+         "without a description, to say what it is (the others: their values' descriptions)"),
+    Spec("triage.max_llm_calls", 40, "int", "(0.12.0) LLM calls of a sort of To review at most: one per group of items "
+         "the overview's rules cannot place (the others: can't tell)"),
     Spec("context.space_min_pages", 20, "int", "(0.11.6.1) A space of a Confluence wiki with this many pages or more "
          "gets a Context page of its own (\"Wiki space ...\": its subjects, its applications, components and services "
          "with their own space, what holds now, the most recent page followed); (0.11.7: was 200) only in a wiki "

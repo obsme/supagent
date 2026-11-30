@@ -300,13 +300,16 @@ def drop_with_value(f: Any) -> dict[str, int]:
     item is what keeps it from being proposed again. What went, counted."""
     from sqlalchemy import or_
 
-    from supagent.models import Facet, Link, Tag
+    from supagent.models import Facet, Link, Tag, Triage
 
     ref = f"facet:{f.id}"
-    out = {"links": db.session.query(Link).filter(or_(Link.a_ref == ref, Link.b_ref == ref),
-                                                  Link.status != "rejected").delete(synchronize_session=False),
-           "tags": db.session.query(Tag).filter(Tag.facet_id == f.id, Tag.status != "rejected")
-                                        .delete(synchronize_session=False), "same_as": 0}
+    links = db.session.query(Link).filter(or_(Link.a_ref == ref, Link.b_ref == ref), Link.status != "rejected")
+    tags = db.session.query(Tag).filter(Tag.facet_id == f.id, Tag.status != "rejected")
+    gone = [f"link:{i}" for (i,) in links.with_entities(Link.id)] + [f"tag:{i}" for (i,) in tags.with_entities(Tag.id)]
+    for at in range(0, len(gone), 500):                # (0.12.0) the items going leave To review's sorted groups
+        db.session.query(Triage).filter(Triage.item_ref.in_(gone[at:at + 500])).delete(synchronize_session=False)
+    out = {"links": links.delete(synchronize_session=False), "tags": tags.delete(synchronize_session=False),
+           "same_as": 0}
     for o in db.session.query(Facet).filter(Facet.suggested.isnot(None), Facet.id != f.id):
         sug = dict(o.suggested or {})
         if sug.get("same_as") == f.id:
@@ -1457,6 +1460,60 @@ def approve_parts(fid: int, by: str) -> int:
             x.status, x.reviewed_by = "approved", by
             n += 1
     return n
+
+
+# (0.12.0) One code path for deciding a value, a link and a tag: the endpoints and the group decisions of To review
+# call these. They check no rights (the caller does) and commit nothing (`after_decisions` does).
+def _decided(ref: str) -> None:
+    """(0.12.0) A decided item leaves To review's sorted groups at once: its triage row goes (no commit)."""
+    from supagent.models import Triage
+
+    db.session.query(Triage).filter(Triage.item_ref == ref).delete(synchronize_session=False)
+
+
+def approve_value(f: Any, by: str, cascade: bool = True) -> None:
+    """A value approved: what it was proposed to be part of comes with it, and (when `categories.review_all` is off)
+    its confident proposed tags are used at once. (0.12.0) cascade=False: the value alone (a group decision of To
+    review changes only what its preview counted; those parts and tags wait in their own groups)."""
+    from supagent.models import Tag
+
+    f.status = "approved"
+    if cascade:
+        approve_parts(f.id, by)
+    if cascade and not review_all():
+        for t in db.session.query(Tag).filter(Tag.facet_id == f.id, Tag.status == "proposed"):
+            if (t.confidence or 0) >= CONFIDENT:
+                t.status = "approved"
+    f.reviewed_by, f.reviewed_at = by, dt.datetime.utcnow()
+    _decided(f"facet:{f.id}")
+
+
+def reject_value(f: Any, by: str) -> None:
+    """A value rejected: its links and items go with it (those waiting in To review too)."""
+    if f.status != "rejected":
+        drop_with_value(f)                            # (0.10.7)
+    f.status = "rejected"
+    f.reviewed_by, f.reviewed_at = by, dt.datetime.utcnow()
+    _decided(f"facet:{f.id}")
+
+
+def decide_link(x: Any, approve: bool, by: str) -> None:
+    x.status, x.reviewed_by = ("approved" if approve else "rejected"), by
+    _decided(f"link:{x.id}")
+
+
+def decide_tag(t: Any, approve: bool, by: str) -> None:
+    t.status, t.reviewed_by = ("approved" if approve else "rejected"), by
+    _decided(f"tag:{t.id}")
+
+
+def after_decisions() -> None:
+    """The decisions are made: save them, and tell the map and the agent."""
+    from supagent.knowledge.freshness import touch
+
+    db.session.commit()
+    touch()
+    db.session.commit()
 
 
 # --------------------------------------------------------------------------------------------- #

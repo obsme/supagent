@@ -2174,13 +2174,7 @@
     } });
     // the same link from each one to one other value (or from it to each, or both ways)
     var other = S.picker({ single: true, placeholder: "The other value: type to search", label: "The value to link them to",
-      load: function (words) {
-        return S.admin("GET", "facets?status=approved&brief=1&limit=60" + (words ? "&q=" + encodeURIComponent(words) : "")).then(function (d) {
-          var rows = d.facets || [];
-          return { items: rows.map(function (f) { return { id: f.id, label: f.value, group: f.facet, data: f }; }),
-                   more: Math.max(0, (d.total || 0) - rows.length) };
-        });
-      } });
+      load: valueLoad });
     var desc = el("input", { type: "text", maxlength: "500", class: "fac-sel-desc", "aria-label": "What the link is",
                              placeholder: "What the link is (is scraped by, runs on, sends data to…)" });
     var work = el("textarea", { rows: "2", maxlength: "2000", "aria-label": "What the link does",
@@ -2416,6 +2410,458 @@
   });
   $("note-who").addEventListener("change", function () { notePage.page = 0; notesLoad(); });
 
+  // ------------------------------------------------------------------ (0.12.0) the overview (admins only)
+  /* The system as its admin describes it: the AI drafts it from the map, the admin corrects it and saves it (then it
+     is theirs: a newer draft waits beside it, "Use this draft" copies it into the form, nothing is saved until Save).
+     Drafting is no run: the tab says "Drafting…" and reads the overview every 5 s (10 minutes at most) until the
+     time of its last draft (drafted_at) changes. Nothing here changes the map. */
+  var OV = { data: null, form: null, from: null, until: 0, timer: null, line: null, beside: null };
+  var OV_POLL = 5000, OV_WAIT = 600000;
+  /* (0.12.0) a promise of the new code that failed: its button usable again, the error said where it acts */
+  function failed(btn, node) {
+    return function (e) {
+      if (btn) btn.disabled = false;
+      if (node) { node.className = "result bad"; node.textContent = "This page failed: " + String((e && e.message) || e); }
+    };
+  }
+  function ovSig(o) { return o ? [o.drafted_at, o.saved_at, o.hash].join("|") : ""; }
+  /* the approved values found by typing (the "Part of" box of Categories' chosen values, and a project's parts) */
+  function valueLoad(words) {
+    return S.admin("GET", "facets?status=approved&brief=1&limit=60" + (words ? "&q=" + encodeURIComponent(words) : "")).then(function (d) {
+      var rows = d.facets || [];
+      return { items: rows.map(function (f) { return { id: f.id, label: f.value, group: f.facet, data: f }; }),
+               more: Math.max(0, (d.total || 0) - rows.length) };
+    });
+  }
+  function ovValue(p, i) {                     // one of a project's values as the page has it ({id, label, group})
+    var v = (p.values || []).filter(function (x) { return x.id === i; })[0] || { id: i, gone: true };
+    var name = v.value || "value " + i;
+    return { id: i, label: v.gone ? name + " (no longer on the map)" : name, group: v.facet || "" };
+  }
+  function ovSay(text, cls) {
+    if (!OV.line) return;
+    OV.line.textContent = text || "";
+    OV.line.className = "result" + (cls ? " " + cls : "");
+  }
+  function ovWaiting() { return OV.until > Date.now(); }
+
+  function overviewLoad() {
+    var box = $("overview");
+    if (!OV.data) { box.innerHTML = ""; box.appendChild(el("p", { class: "muted", text: "Loading…" })); }
+    return S.admin("GET", "overview").then(function (d) {
+      if (d.error) { box.innerHTML = ""; box.appendChild(el("p", { class: "result bad", text: d.error })); return; }
+      var o = d.overview || null;
+      // back on the tab: what the admin typed stays, unless the overview changed meanwhile (saved, drafted)
+      var kept = OV.form && (ovWaiting() || ovSig(o) === ovSig(OV.data)) ? OV.form.value() : null;
+      if (!kept) OV.beside = null;
+      OV.data = o;
+      ovDraw(kept);
+      if (ovWaiting()) ovPoll();                // back on the tab while a draft is being written
+    }).catch(function (e) { box.innerHTML = ""; var p = el("p"); box.appendChild(p); failed(null, p)(e); });
+  }
+  function ovDraft(btn) {
+    btn.disabled = true;
+    S.admin("POST", "overview/draft", {}).then(function (r) {
+      if (r.error) { btn.disabled = false; ovSay(r.error, "bad"); return; }
+      OV.from = OV.data ? OV.data.drafted_at || null : null;
+      OV.until = Date.now() + OV_WAIT;
+      ovDraw(OV.form ? OV.form.value() : null);  // what the admin typed stays while the AI drafts
+      ovPoll();
+    }).catch(failed(btn, OV.line));
+  }
+  function ovPoll() {
+    clearTimeout(OV.timer);
+    OV.timer = setTimeout(function () {
+      if (!D.isActive("overview") || !ovWaiting()) {
+        if (D.isActive("overview") && OV.until) { OV.until = 0; ovDraw(); ovSay("The draft is not written after 10 minutes: open this tab again later.", "bad"); }
+        return;                                 // another tab: read again when this one is shown
+      }
+      S.admin("GET", "overview").then(function (d) {
+        if (!D.isActive("overview")) return;
+        var o = d.overview;
+        if (!d.error && o && o.drafted_at && o.drafted_at !== OV.from) {
+          // the admin's form stays as it is, the new draft beside it (saved or not: a draft never saved was
+          // replaced on the server; Use this draft copies it into the form, nothing is saved until Save)
+          var kept = OV.form ? OV.form.value() : null;
+          OV.until = 0;
+          OV.data = o;
+          OV.beside = kept && !o.saved_at ? { s: o.structure, at: o.drafted_at } : null;
+          ovDraw(kept);
+          ovSay(kept ? "Drafted: the new draft is beside your form. Nothing is saved until Save." :
+                "Drafted: correct it, then Save.", "good");
+          return;
+        }
+        ovPoll();
+      }).catch(function () { ovPoll(); });        // read again at the next turn
+    }, OV_POLL);
+  }
+
+  /* the draw: no overview, a paragraph and Draft my overview; else the form, with the newer draft beside */
+  function ovDraw(kept) {
+    var box = $("overview"), o = OV.data;
+    box.innerHTML = "";
+    OV.line = el("span", { class: "result", role: "status", "aria-live": "polite" });
+    var drafting = ovWaiting();
+    if (!o) {
+      box.appendChild(el("p", { class: "lead", text: "Describe your system once: its projects, what each is, the parts " +
+        "of the map each is made of, how they are linked and what is kept apart. The AI drafts it from the map; you " +
+        "correct it and save it. Saved, it sorts To review for you. Drafting it changes nothing on the map." }));
+      var first = el("button", { type: "button", class: "btn primary", text: "Draft my overview", onclick: function (ev) { ovDraft(ev.currentTarget); } });
+      first.disabled = drafting;
+      box.appendChild(el("div", { class: "actions" }, [first, OV.line]));
+      if (drafting) ovSay("Drafting…");
+      return;
+    }
+    box.appendChild(el("p", { class: "muted", text: o.saved_at ?
+      "Saved by " + (o.saved_by || "?") + " · " + S.when(o.saved_at) + ". Nothing here changes the map." :
+      "A draft of the AI (" + S.when(o.drafted_at) + "), not saved yet: correct it, then Save. Nothing here changes the map." }));
+    OV.form = ovForm(kept || o.structure || {});
+    var save = el("button", { type: "button", class: "btn primary", text: "Save", onclick: function () {
+      var wrong = OV.form.problem(), s = OV.form.value();
+      if (wrong) { ovSay(wrong, "bad"); return; }
+      save.disabled = true;
+      S.admin("POST", "overview", { structure: s }).then(function (r) {
+        save.disabled = false;
+        if (r.error) { result(OV.line, r, ""); return; }
+        OV.data = r.overview || OV.data;
+        OV.beside = null;
+        ovDraw();
+        ovSay("Saved. Nothing changed on the map; To review is being sorted against it…", "good");
+        // (0.12.0) a save sorts To review at once (Draft, Save, To review sorted); another run: said, no sort
+        return triSort().then(function (t) {
+          if (t.error) { OV.line.className = "result bad"; OV.line.textContent = "Saved, but To review is not sorted now: " + t.error; }
+          else if (!t.sorting) ovSay("Saved. Nothing changed on the map" + (t.skipped ? " (" + t.skipped + ")." : "."), "good");
+        });
+      }).catch(failed(save, OV.line));
+    } });
+    var again = el("button", { type: "button", class: "btn", text: "Draft again", onclick: function (ev) { ovDraft(ev.currentTarget); } });
+    again.disabled = drafting;
+    var acts = el("div", { class: "actions" }, [save, again, OV.line]);
+    var beside = OV.beside ? ovBeside(OV.beside.s, OV.beside.at) :
+      o.draft && o.saved_at ? ovBeside(o.draft, o.draft_at) : null;
+    box.appendChild(beside ? el("div", { class: "ov-two" }, [OV.form.el, beside]) : OV.form.el);
+    box.appendChild(acts);
+    if (drafting) ovSay("Drafting…");
+  }
+
+  /* the newer draft of the AI beside the form (the saved overview, or what was typed), read only; Use this draft
+     copies it into the form */
+  function ovBeside(s, at) {
+    s = s || {};
+    var names = {};
+    (s.projects || []).forEach(function (p) { names[p.key] = p.name || p.key; });
+    var list = el("div", { class: "ov-beside-list" }, (s.projects || []).map(function (p) {
+      var vals = function (ids) { return (ids || []).map(function (i) { return ovValue(p, i).label; }).join(", "); };
+      return el("div", { class: "rcard" }, [el("div", { class: "rbody" }, [
+        el("div", { class: "rtext" }, [el("strong", { text: p.name || p.key })]),
+        p.what ? el("div", { class: "muted", text: p.what }) : null,
+        (p.parts || []).length ? el("div", { class: "small", text: "Parts: " + vals(p.parts) }) : null,
+        (p.suggested || []).length ? el("div", { class: "small muted", text: "Suggested: " + vals(p.suggested) }) : null])]);
+    }));
+    var links = (s.links || []).map(function (x) {
+      return el("li", { text: (names[x.from] || x.from) + (x.both_ways ? " ↔ " : " → ") + (names[x.to] || x.to) + (x.what ? ": " + x.what : "") });
+    });
+    var use = el("button", { type: "button", class: "btn small", text: "Use this draft", onclick: function () {
+      ovDraw(s);
+      ovSay("The draft is in the form: nothing is saved until Save.", "good");
+    } });
+    return el("section", { class: "ov-beside", "aria-label": "The newer draft" }, [
+      el("div", { class: "rgroup-head" }, [el("h2", { text: "A newer draft of the AI" }), el("span", { class: "muted", text: S.when(at) }), use]),
+      list, links.length ? el("ul", { class: "small" }, links) : null]);
+  }
+
+  /* the form of a structure: a card per project, then the links, the pairs kept apart, the rules, the notes.
+     value() gives the structure as save() takes it, problem() what save() would refuse (two ends one project). */
+  function ovForm(s) {
+    var projects = (s.projects || []).map(function (p) { return Object.assign({}, p); });
+    var rows = [];
+    var cards = projects.map(function (p) {
+      var nm = el("input", { type: "text", maxlength: "255", "aria-label": "Name of the project", value: p.name || p.key });
+      var what = el("textarea", { rows: "3", "aria-label": "What " + (p.name || p.key) + " is", placeholder: "What it is, what it does" });
+      what.value = p.what || "";
+      var parts = S.picker({ chosen: (p.parts || []).map(function (i) { return ovValue(p, i); }), load: valueLoad,
+        placeholder: "Its parts: type to search the values", label: "Parts of " + (p.name || p.key) });
+      var waiting = (p.suggested || []).slice();
+      var sug = el("div", { class: "rchips" });
+      var paintSug = function () {
+        sug.innerHTML = "";
+        waiting.forEach(function (i) {
+          var v = ovValue(p, i);
+          sug.appendChild(el("span", { class: "pick-chip" }, [el("span", { class: "pick-chip-text", text: v.label }),
+            el("button", { type: "button", class: "pick-x", text: "✓", "aria-label": "Move " + v.label + " into the parts", onclick: function () {
+              waiting = waiting.filter(function (x) { return x !== i; });
+              if (parts.ids().map(Number).indexOf(i) < 0) parts.set(parts.chosen().concat([v]));
+              paintSug();
+            } })]));
+        });
+        sugRow.hidden = !waiting.length;
+      };
+      var sugRow = el("div", { class: "field" }, [el("span", { text: "Suggested (✓ moves one into the parts)" }), sug]);
+      paintSug();
+      var docs = (p.docs || []).map(function (x) { return x.gone ? "document " + x.id + " (gone)" : x.title; });
+      rows.push({ p: p, value: function () {
+        // the page's own fields (values, docs, gone) kept for a draw again of the form; save() leaves them out
+        var known = (p.values || []).map(function (v) { return v.id; });
+        var values = (p.values || []).concat(parts.chosen().filter(function (c) { return known.indexOf(Number(c.id)) < 0; }).map(function (c) {
+          return { id: Number(c.id), value: c.label, facet: c.group || "", gone: false };
+        }));
+        return { key: p.key, name: nm.value.trim() || p.key, what: what.value, value_id: p.value_id === undefined ? null : p.value_id,
+                 parts: parts.ids().map(Number), suggested: waiting.slice(), repos: (p.repos || []).slice(), spaces: (p.spaces || []).slice(),
+                 values: values, docs: p.docs || [], gone: !!p.gone };
+      } });
+      return el("div", { class: "rcard ov-project" }, [el("div", { class: "rbody" }, [
+        el("label", { class: "field" }, [el("span", { text: "Project" }), nm]),
+        p.gone ? el("div", { class: "muted", text: "Its value is no longer on the map." }) : null,
+        el("label", { class: "field" }, [el("span", { text: "What it is" }), what]),
+        el("div", { class: "field" }, [el("span", { text: "Parts" }), parts.el]),
+        sugRow,
+        docs.length ? el("div", { class: "small", text: "Repositories: " + docs.join(", ") }) : null,
+        (p.spaces || []).length ? el("div", { class: "small", text: "Wiki spaces: " + p.spaces.join(", ") }) : null])]);
+    });
+    if (!projects.length) cards.push(el("p", { class: "muted", text: "No project: the map has no application or component approved yet." }));
+
+    function pick(label, now) {                 // a select of the projects
+      var sel = el("select", { "aria-label": label }, projects.map(function (p) {
+        return el("option", { value: p.key, text: p.name || p.key });
+      }));
+      if (now) sel.value = now;
+      return sel;
+    }
+    var remove = function (row, list) {
+      return el("button", { type: "button", class: "pick-x", text: "×", "aria-label": "Remove", onclick: function () {
+        list.splice(list.indexOf(row), 1); row.el.remove();
+      } });
+    };
+    var links = [], linkBox = el("div", { class: "ov-rows" });
+    var addLink = function (x) {
+      x = x || {};
+      var a = pick("From", x.from), b = pick("To", x.to);
+      if (!x.to && projects.length > 1) b.selectedIndex = 1;
+      var w = el("input", { type: "text", maxlength: "2000", "aria-label": "What the link is", placeholder: "What the link is", value: x.what || "" });
+      var both = el("input", { type: "checkbox", "aria-label": "Both ways" });
+      both.checked = !!x.both_ways;
+      var row = { value: function () { return { from: a.value, to: b.value, what: w.value.trim(), both_ways: both.checked }; } };
+      row.el = el("div", { class: "filters" }, [a, el("span", { text: "→" }), b, w, el("label", {}, [both, " both ways"]), remove(row, links)]);
+      links.push(row);
+      linkBox.appendChild(row.el);
+    };
+    (s.links || []).forEach(addLink);
+    var apart = [], apartBox = el("div", { class: "ov-rows" });
+    var addApart = function (x) {
+      x = x || [];
+      var a = pick("One project", x[0]), b = pick("The other", x[1]);
+      if (!x[1] && projects.length > 1) b.selectedIndex = 1;
+      var row = { value: function () { return [a.value, b.value]; } };
+      row.el = el("div", { class: "filters" }, [a, el("span", { text: "and" }), b, remove(row, apart)]);
+      apart.push(row);
+      apartBox.appendChild(row.el);
+    };
+    (s.apart || []).forEach(addApart);
+    var two = projects.length > 1;
+    var rules = el("textarea", { rows: "4", "aria-label": "Rules, one per line", placeholder: "Your rules, one per line (e.g. a test environment never talks to production)" });
+    rules.value = (s.rules || []).join("\n");
+    var notes = el("textarea", { rows: "4", "aria-label": "Notes", placeholder: "Anything else the review should know" });
+    notes.value = s.notes || "";
+    var form = el("div", { class: "ov-form" }, [
+      el("div", { class: "rlist" }, cards),
+      el("h3", { text: "Links between the projects" }), linkBox,
+      two ? el("button", { type: "button", class: "btn small", text: "Add a link", onclick: function () { addLink(); } }) : null,
+      el("h3", { text: "Kept apart" }), apartBox,
+      two ? el("button", { type: "button", class: "btn small", text: "Add a pair", onclick: function () { addApart(); } }) : null,
+      el("label", { class: "field" }, [el("span", { text: "Rules" }), rules]),
+      el("label", { class: "field" }, [el("span", { text: "Notes" }), notes])]);
+    return { el: form, value: function () {
+      return { projects: rows.map(function (r) { return r.value(); }), links: links.map(function (r) { return r.value(); }),
+               apart: apart.map(function (r) { return r.value(); }),
+               rules: rules.value.split("\n").map(function (x) { return x.trim(); }).filter(Boolean), notes: notes.value };
+    }, problem: function () {
+      if (links.some(function (r) { var x = r.value(); return x.from === x.to; })) return "A link joins two different projects.";
+      if (apart.some(function (r) { var x = r.value(); return x[0] === x[1]; })) return "Kept apart: two different projects.";
+      return "";
+    } };
+  }
+
+  // ------------------------------------------------------------------ (0.12.0) To review sorted by the overview
+  /* With a saved overview (an admin's): a switch Sorted by your overview / The list (sorted first, remembered in
+     this browser). Sorted: three piles of groups (Fits, Contradicts, Can't tell), each approved or rejected at once
+     after a confirmation that says what it changes, or opened in the list (filtered by its first example). No
+     overview: the list as always, and one line to draft one. An editor who is no admin: the list as always. */
+  var TRI = { got: null, until: 0, timer: null, seen: false, start: 0 }, TRI_KEY = "supagent.review.mode";
+  var SORT_GRACE = 30000;                       // a sort asked for but not seen running after it: over (or skipped)
+  /* (0.12.0) Sort again (also after a Save): the sort is a run; the piles say "Sorting…" while the server says a
+     sort runs (GET triage's sorting), read every 5 s for 10 minutes at most, and are read again when it ends. */
+  function triSort() {
+    return S.admin("POST", "triage/sort", {}).then(function (r) {
+      if (!r.error && r.sorting) triWait(true);
+      return r;
+    });
+  }
+  function triSorting() { return TRI.until > Date.now() || !!(TRI.got && TRI.got.sorting); }
+  function triWait(asked) {
+    TRI.until = Date.now() + OV_WAIT;
+    TRI.start = Date.now();
+    TRI.seen = !asked;                           // a sort seen running already: its end is the end
+    triPoll();
+    if (D.isActive("review") && TRI.got) reviewMode();
+  }
+  function triPoll() {
+    clearTimeout(TRI.timer);
+    TRI.timer = setTimeout(function () {
+      if (!(TRI.until > Date.now())) {           // 10 minutes: no longer waited for (the tab reads it when shown)
+        TRI.until = 0;
+        if (TRI.got) TRI.got.sorting = false;
+        if (D.isActive("review")) reviewStart();
+        return;
+      }
+      S.admin("GET", "triage").then(function (t) {
+        if (t.error) { triPoll(); return; }
+        if (t.sorting) TRI.seen = true;
+        if (!t.sorting && (TRI.seen || Date.now() - TRI.start > SORT_GRACE)) {
+          TRI.until = 0;
+          TRI.got = t;
+          if (D.isActive("review")) reviewMode();
+          return;
+        }
+        triPoll();
+      }).catch(function () { triPoll(); });
+    }, OV_POLL);
+  }
+  var PILES = [["fits", "Fits"], ["contradicts", "Contradicts"], ["unknown", "Can’t tell"]];
+  function triMode(set) {
+    try {
+      if (set) window.localStorage.setItem(TRI_KEY, set);
+      return window.localStorage.getItem(TRI_KEY) === "list" ? "list" : "sorted";
+    } catch (e) { return set || "sorted"; }     // no storage (a private window): sorted, as the default
+  }
+  function reviewStart() {
+    var top = $("review-sorted");
+    top.innerHTML = "";
+    if (!S.isAdmin) return reviewLoad();
+    var said = function (text) {                 // the piles could not be read: said, and the list as always
+      TRI.got = null;
+      reviewMode();
+      top.insertBefore(el("p", { class: "result bad", text: "To review sorted by your overview: " + text }), top.firstChild);
+    };
+    return S.admin("GET", "triage").then(function (t) {
+      if (t.error) { said(t.error); return; }
+      TRI.got = t;
+      if (t.sorting && !(TRI.until > Date.now())) triWait(false);   // a sort running (started elsewhere): waited for
+      return reviewMode();
+    }).catch(function (e) { said(String((e && e.message) || e)); });
+  }
+  function reviewMode(mode) {
+    var top = $("review-sorted"), t = TRI.got;
+    top.innerHTML = "";
+    var sorted = !!(t && t.has_overview) && (mode || triMode()) === "sorted";
+    $("review-summary").hidden = sorted;
+    $("review").hidden = sorted;
+    if (!t) return reviewLoad();
+    if (!t.has_overview) {
+      top.appendChild(el("p", { class: "muted" }, ["Describe your system once and To review is sorted for you: ",
+        el("button", { type: "button", class: "linkish", text: "Draft my overview", onclick: function () { D.show("overview"); } })]));
+      return reviewLoad();
+    }
+    var seg = el("div", { class: "seg", role: "group", "aria-label": "How To review is shown" }, [["sorted", "Sorted by your overview"], ["list", "The list"]].map(function (m) {
+      var on = (sorted ? "sorted" : "list") === m[0];
+      return el("button", { type: "button", class: on ? "on" : "", "aria-pressed": on ? "true" : "false", text: m[1], onclick: function () {
+        if (on) return;
+        triMode(m[0]);
+        if (m[0] === "sorted") reviewStart(); else reviewMode("list");
+      } });
+    }));
+    top.appendChild(el("div", { class: "actions" }, [seg]));
+    if (!sorted) return reviewLoad();
+    var piles = t.piles || {}, any = PILES.some(function (p) { return (piles[p[0]] || []).length; });
+    var res = el("span", { class: "result", role: "status", "aria-live": "polite" });
+    var sortBtn = function (label, out) {       // out: where it says what happened (the line's own, else res)
+      var said = out || res;
+      return el("button", { type: "button", class: "btn small", text: label, onclick: function (ev) {
+        var b = ev.currentTarget;
+        b.disabled = true;
+        triSort().then(function (r) {
+          b.disabled = false;
+          if (r.error) { result(said, r, ""); return; }
+          if (!r.sorting) { said.className = "result good"; said.textContent = r.skipped || ""; }
+        }).catch(failed(b, said));
+      } });
+    };
+    if (triSorting()) top.appendChild(el("p", { class: "muted", text: "Sorting… the piles are read again when the sort ends." }));
+    else if (t.stale) top.appendChild(el("p", { class: "muted" }, ["Sorted against an older overview: ", sortBtn("Sort again"),
+      " first (the groups are decided after it). ", res]));                // (0.12.0) the group buttons wait for it
+    else if (!any) top.appendChild(el("p", { class: "muted" }, ["Nothing is sorted yet: what waits is sorted against your overview with ", sortBtn("Sort again"), " ", res]));
+    else top.appendChild(el("div", { class: "actions" }, [sortBtn("Sort again"), res]));
+    if (!triSorting() && any && t.unsorted > 0) {   // (0.12.0) proposed after the last sort: in no pile, said
+      var res2 = el("span", { class: "result", role: "status", "aria-live": "polite" });
+      top.appendChild(el("p", { class: "muted" }, [S.num(t.unsorted) + " waiting item" + (t.unsorted === 1 ? " is" : "s are") +
+        " not sorted yet: ", sortBtn("Sort again", res2), " ",
+        el("button", { type: "button", class: "linkish", text: "Open the list", onclick: function () {
+          triMode("list");
+          reviewMode("list");
+        } }), " ", res2]));
+    }
+    PILES.forEach(function (p) {
+      var gs = piles[p[0]] || [];
+      var total = gs.reduce(function (n, g) { return n + (g.count || 0); }, 0);
+      top.appendChild(el("section", { class: "rgroup", id: "pile-" + p[0] }, [
+        el("div", { class: "rgroup-head" }, [el("h2", { text: p[1] }), el("span", { class: "count", text: S.num(total) })]),
+        gs.length ? el("div", { class: "rlist" }, gs.map(function (g) { return triGroup(g, p[0], !!t.stale); })) :
+          el("p", { class: "muted", text: "No group." })]));
+    });
+  }
+  function triWords(g) {                       // the words of a group's first example, for the list's filter box
+    var ex = String((g.examples || [])[0] || "");
+    if (/^tag\|/.test(g.key) && ex.indexOf(" → ") >= 0) return ex.split(" → ").pop().trim();
+    return ex.split(" → ")[0].replace(/\s*\([^)]*\)\s*$/, "").trim();
+  }
+  function triGroup(g, verdict, stale) {        // stale (sorted against an older overview): no group decision
+    var err = el("div", { class: "rerr" });
+    var decide = function (approve) {
+      var label = approve ? "Approve group" : "Reject group";
+      return el("button", { type: "button", class: "btn small" + (approve ? " primary" : ""), text: label, disabled: stale,
+        title: stale ? "Sort again first: sorted against an older overview" : null, onclick: function (ev) {
+        var b = ev.currentTarget, c = b.closest(".rcard");
+        var body = { group: g.key, verdict: verdict, approve: approve };
+        c.querySelectorAll("button").forEach(function (x) { x.disabled = true; });
+        var again = function (e) { c.querySelectorAll("button").forEach(function (x) { x.disabled = false; }); failed(null, err)(e); };
+        S.admin("POST", "triage/decide", Object.assign({ preview: true }, body)).then(function (n) {
+          c.querySelectorAll("button").forEach(function (x) { x.disabled = false; });
+          if (n.error) { result(err, n, ""); return; }
+          var said = [["links", "link", "links"], ["values", "value", "values"],
+                      ["tags", "item put under a value", "items put under a value"]].filter(function (k) { return n[k[0]]; }).map(function (k) {
+            return S.num(n[k[0]]) + " " + (n[k[0]] === 1 ? k[1] : k[2]);
+          });
+          if (!said.length) { err.className = "rerr result"; err.textContent = "Nothing of it waits any more."; return; }
+          var gone = [["links_removed", "link", "links"], ["tags_removed", "tag", "tags"]].filter(function (k) { return n[k[0]] > 0; }).map(function (k) {
+            return S.num(n[k[0]]) + " " + (n[k[0]] === 1 ? k[1] : k[2]);
+          });                                    // (0.12.0) rejected values take their links and tags with them
+          S.confirm(b, label + "?", { yes: label, no: "Cancel", detail: (approve ? "Approves " : "Rejects ") + said.join(", ") +
+            (!approve && gone.length ? " and removes " + gone.join(" and ") + " with them" : "") +
+            (approve ? ": used by the agent at once." : ": set aside, not proposed again.") + " Only what still waits." }).then(function (ok) {
+            if (!ok) return;
+            c.querySelectorAll("button").forEach(function (x) { x.disabled = true; });
+            S.admin("POST", "triage/decide", Object.assign({ preview: false }, body)).then(function (r) {
+              if (r.error) { c.querySelectorAll("button").forEach(function (x) { x.disabled = false; }); result(err, r, ""); return; }
+              saved();
+              if (D.reviewWaiting) D.reviewWaiting();
+              reviewStart();                     // the piles read again
+            }).catch(again);
+          });
+        }).catch(again);
+      } });
+    };
+    return el("div", { class: "rcard" }, [el("div", { class: "rbody" }, [
+      el("div", { class: "rtext" }, [el("strong", { text: g.words || g.key })]),
+      g.reason ? el("div", { class: "muted", text: g.reason }) : null,
+      (g.examples || []).length ? el("ul", { class: "small" }, g.examples.map(function (x) { return el("li", { text: x }); })) : null,
+      el("div", { class: "rmeta", text: S.num(g.count) + " item" + (g.count === 1 ? "" : "s") }), err]),
+      el("div", { class: "ractions" }, [decide(true), decide(false),
+        el("button", { type: "button", class: "btn small", text: "Open", onclick: function () {
+          reviewQ = triWords(g);
+          triMode("list");
+          reviewMode("list");
+        } })])]);
+  }
+
   // ------------------------------------------------------------------ the tabs of this file
   /* To review needs the categories as the settings say them (one's own too): the Category of Edit…, the values a
      proposed one can be part of. The page may open on this tab, before Categories was ever shown. */
@@ -2425,12 +2871,13 @@
     box.innerHTML = "";
     box.appendChild(el("p", { class: "muted", text: "Loading…" }));
     categoriesRead = categoriesRead || loadCategories();
-    return categoriesRead.then(reviewLoad, reviewLoad);
+    return categoriesRead.then(reviewStart, reviewStart);    // (0.12.0) sorted by the overview, or the list
   });
   D.register("catalog", function () { catLoad(false); });
   D.register("memory", memLoad);
   D.register("docs", function () { docsLoad(); if (admin) dashLoad(); });
   D.register("notes", notesLoad);
+  if (S.isAdmin) D.register("overview", overviewLoad);       // (0.12.0) an admin's only
   D.register("categories", function () {
     return loadCategories().then(function () { return facetsLoad(); });
   });

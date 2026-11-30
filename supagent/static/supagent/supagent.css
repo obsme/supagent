@@ -542,6 +542,16 @@ tr.backup-restore td { background: var(--bg); }
 .rgroup > .btn { justify-self: start; }
 .rgroup-head { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; }
 .rgroup-head h2 { margin: 0; font-size: 15px; }
+/* (0.12.0) the overview (its form, the newer draft beside it) and To review sorted by it */
+.ov-form { display: grid; gap: 10px; }
+.ov-form h3 { margin: 6px 0 0; font-size: 14px; }
+.ov-form > .btn { justify-self: start; }
+.ov-rows { display: grid; gap: 6px; }
+.ov-two { display: grid; grid-template-columns: minmax(0, 3fr) minmax(0, 2fr); gap: 16px; align-items: start; }
+.ov-beside { display: grid; gap: 6px; border-left: 3px solid var(--accent-soft); padding-left: 12px; }
+@media (max-width: 900px) { .ov-two { grid-template-columns: 1fr; } }
+.review-sorted { display: grid; gap: 10px; margin-bottom: 10px; }
+.review-sorted:empty { display: none; }
 .rbulk { margin-left: auto; }
 /* (0.10.1) To review filtered by a word; approve or reject what is shown */
 .rbulks { margin-left: auto; display: inline-flex; flex-wrap: wrap; gap: 6px; }

@@ -450,6 +450,29 @@ keeps the two apart: another word (a qualifier, a condition), a negation ("don't
 that share most of their words (70 % or more) without being copies are listed as **alike**. The agent is already given
 a copy only once (section 6.2); the warning is there to clean the knowledge.
 
+#### Sorted by your overview (Admins, new in 0.12.0)
+
+Once an overview of the system is saved (*Knowledge → Overview*, below), To review opens **sorted by it**: the waiting
+links, values and tags are put in three piles: **Fits** (what your overview says, or both ends inside one project),
+**Contradicts** (two projects you said do not interact), **Can't tell**. Inside each pile, the items of the same kind
+and origin are one **group** ("NODE of jobs with APPLICATION: part of"), with its reason, its count and three
+examples; the groups the agent's answers used most come first. **Approve group** approves the group's links and
+their waiting end values; **Reject group** rejects its links (or its values, saying what goes with them); each asks
+once, with the exact counts, and acts on that pile only. **Open** shows the group's items as cards. The switch
+*Sorted by your overview / The list* goes back to the cards as before. Nothing is approved or rejected by the sort
+itself: it only orders what waits. Items proposed since the last sort are said ("N waiting items are not sorted
+yet: Sort again"); the sort runs after each classification, after a learning run, when the overview is saved, or with
+**Sort again** (the AI is asked once per group, `triage.max_llm_calls` at most per sort).
+
+#### Knowledge → Overview (Admins, new in 0.12.0)
+
+A short description of your system: its projects (applications), what each does, its parts, its repositories and
+wiki spaces, how projects connect, which do not interact, and rules of thumb. **Draft my overview** writes a first
+version from what supagent already learned (the AI writes the "what" lines, `overview.max_llm_calls` at most); you
+correct it and **Save**: it is then yours, never written over (**Draft again** shows a new draft beside it). Waiting
+parts are only *suggested*: ticking one lists it under the project, it does not approve it on the map. Admins only;
+it is in the knowledge backup (a backup made before 0.12.0 leaves it as it is).
+
 ### 3.2 Knowledge → Catalog
 
 What people know about the data, one entry each, with its history. The classifications:
@@ -1124,6 +1147,8 @@ What the agent is given (see also 4.5):
 | `agent.compact_at` | 24000 | Prompt tokens from which the older tool results of an answer are cut to their first lines (both profiles; a profile's own `budget.*.compact_at` wins) |
 | `agent.llm_context` | on | Give the LLM context the learning writes: its full version to a big model; a small model gets its light version only when a person set this on explicitly |
 | `agent.context_tiers` | on | The agent's context in tiers (new in 0.11.0, section 6.2); off: as 0.10.12 (the LLM context whole in the instructions, the chat's last 40 messages) |
+| `agent.overview_block` | off | Give the saved overview to the agent with an admin's question (0.12.0; measured in 0.12.1) |
+| `agent.overview_chars` | 4000 | The overview's characters given at most |
 
 Checks of an answer (section 6.4):
 
@@ -1338,6 +1363,8 @@ environment). Some are also written by the Categories tab and the System map, as
 | `categories.qualified` | {} | Categories whose values are named after the part they belong to, e.g. `{"disk": "server"}` |
 | `categories.review_all` | on | Nothing the learning finds changes the categories before an approval in To review |
 | `categories.retire_days` | 14 | A value the data has not shown for this many days is proposed for retirement (0: no such check) |
+| `overview.max_llm_calls` | 20 | The AI's questions when drafting the overview (one per project with no description) |
+| `triage.max_llm_calls` | 40 | The AI's questions per sort of To review (one per group no rule decides) |
 | `categories.max_values` | 1000 | A field with more values is not read as a list of category values (applications: 60) |
 | `categories.relation_min_docs` | 5 | Documents two values must share in an index to be proposed as one part of the other |
 | `categories.label_links` | on | Link at once the values a metric's series carry together (off: proposed in To review) |

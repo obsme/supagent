@@ -3675,6 +3675,17 @@ class Agent:
         except Exception:  # pylint: disable=broad-except
             log.warning("supagent: the team's words: not given", exc_info=True)
         self.people_words = text                        # the memory, the rules, the glossary: what people said
+        if settings.get("agent.overview_block"):         # (0.12.0) the admin's saved overview, for an admin's question
+            try:
+                from supagent import roles
+                from supagent.knowledge import overview
+
+                if roles.is_ai_admin(self.username):
+                    cut = (overview.saved_content() or "")[:max(0, int(settings.get("agent.overview_chars") or 0))]
+                    if cut.strip():                     # nothing to give (none saved, blank, a room of 0): no header
+                        text += "\n\nThe system, as the admins describe it:\n" + cut
+            except Exception:  # pylint: disable=broad-except
+                log.warning("supagent: the overview: not given", exc_info=True)
         try:                                            # the parts the question names, and for an investigation
             from supagent.knowledge.brief import brief_block, connection_question   # what they depend on, where
 

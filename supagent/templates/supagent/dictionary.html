@@ -26,6 +26,7 @@
 
   <!-- To review (admins): what waits for a decision, each item with its actions -->
   <section id="tab-review" class="tab" hidden>
+    <div id="review-sorted" class="review-sorted"></div>
     <div id="review-summary" class="review-summary"></div>
     <div id="review"></div>
   </section>
@@ -40,6 +41,7 @@
       <button type="button" data-sub="context">Context</button>
       <button type="button" data-sub="learned">Learned by the agent</button>
       <button type="button" data-sub="categories" class="admin-only">Categories</button>
+      <button type="button" data-sub="overview" class="admin-only">Overview</button>
       <button type="button" data-sub="map">System map</button>
     </nav>
 
@@ -317,6 +319,18 @@
         <thead><tr><th class="pick-col"><input type="checkbox" id="fac-all" aria-label="Choose every value shown"></th>
           <th>Value</th><th>Category</th><th class="num">Items</th><th>For example</th><th>State</th><th></th></tr></thead>
         <tbody></tbody></table></div>
+    </div>
+
+    <!-- (0.12.0) the overview: the system as its admin describes it (admins only) -->
+    <div id="sub-overview" class="sub" hidden>
+      <div class="sec-head"><h2>Overview</h2>
+        <button type="button" class="info" aria-controls="x-overview" aria-label="About the overview">i</button></div>
+      <div class="explain" id="x-overview">The system as you describe it, once: its projects (what each is, the parts
+        of the map it is made of, its repositories and wiki spaces), how they are linked, the ones kept apart, your
+        rules and notes. The AI drafts it from the map; you correct it and save it, and it is yours: a newer draft
+        waits beside it, never over it. Saved, it sorts To review for you (what fits it, what contradicts it, what it
+        cannot tell). Drafting or saving it changes nothing on the map. Admins only: nobody else sees it.</div>
+      <div id="overview"></div>
     </div>
 
     <div id="sub-map" class="sub" hidden>

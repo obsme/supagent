@@ -204,6 +204,34 @@ def test_the_system_map_draws_and_fits(page):
     _no_errors(page)
 
 
+def test_the_overview_tab_draws(page):
+    """(0.12.0) Knowledge → Overview (an admin's): Draft my overview, or the overview's form with Save; read only."""
+    _open(page, "/supagent/dictionary/#overview")
+    page.wait_for_selector("#sub-overview:not([hidden])", timeout=WAIT)
+    page.wait_for_selector("#overview button:text-is('Draft my overview'), #overview button:text-is('Save')",
+                           timeout=WAIT)
+    _explanations(page)
+    _no_errors(page)
+
+
+def test_the_sorted_review_draws(page):
+    """(0.12.0) To review with a saved overview: the switch, Sorted by your overview shows the three piles; without
+    one, the invitation to draft it above today's list. Nothing decided, nothing sorted."""
+    _open(page, "/supagent/dictionary/#review")
+    page.wait_for_selector("#tab-review:not([hidden])", timeout=WAIT)
+    page.wait_for_selector("#review-sorted .seg, #review-sorted button:text-is('Draft my overview')", timeout=WAIT)
+    switch = page.locator("#review-sorted .seg button:text-is('Sorted by your overview')")
+    if switch.count():
+        switch.click()
+        for pile in ("fits", "contradicts", "unknown"):
+            page.wait_for_selector(f"#pile-{pile}", timeout=WAIT)
+        page.locator("#review-sorted .seg button:text-is('The list')").click()
+        page.wait_for_selector("#review:not([hidden])", timeout=WAIT)
+    else:
+        assert "Describe your system once" in page.locator("#review-sorted").inner_text()
+    _no_errors(page)
+
+
 # ------------------------------------------------------------------------------------------------ the settings
 def test_the_settings_page_every_section(page):
     _open(page, "/supagent/admin/")

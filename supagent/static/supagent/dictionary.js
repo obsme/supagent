@@ -10,16 +10,19 @@
 
   // ------------------------------------------------------------------ tabs: one controller for the page
   var MAIN = ["review", "knowledge", "data", "search"];
-  var SUBS = { knowledge: ["catalog", "memory", "docs", "notes", "context", "learned", "categories", "map"],
+  var SUBS = { knowledge: ["catalog", "memory", "docs", "notes", "context", "learned", "categories", "overview", "map"],
                data: ["browse", "relations", "changes"] };
-  var ADMIN_ONLY = ["review", "categories"];
+  var ADMIN_ONLY = ["review", "categories", "overview"];
+  var ISADMIN_ONLY = ["overview"];                // (0.12.0) an admin's (S.isAdmin), not an editor's: the overview
   var loaders = {}, current = {}, active = null;
 
   function mainOf(name) {
     if (MAIN.indexOf(name) >= 0) return name;
     return Object.keys(SUBS).filter(function (k) { return SUBS[k].indexOf(name) >= 0; })[0] || null;
   }
-  function allowed(name) { return !!mainOf(name) && (state.admin || ADMIN_ONLY.indexOf(name) < 0); }
+  function allowed(name) {
+    return !!mainOf(name) && (state.admin || ADMIN_ONLY.indexOf(name) < 0) && (S.isAdmin || ISADMIN_ONLY.indexOf(name) < 0);
+  }
 
   function show(name, quiet) {
     var redirected = !allowed(name);              // an admin's tab asked by someone else: the catalog, said so
@@ -52,6 +55,10 @@
     b.addEventListener("click", function () { show(b.dataset.sub); });
   });
   if (!state.admin) document.querySelectorAll(".admin-only").forEach(function (x) { x.hidden = true; });
+  if (!S.isAdmin) ISADMIN_ONLY.forEach(function (s) {
+    var b = document.querySelector('.subnav button[data-sub="' + s + '"]');
+    if (b) b.hidden = true;
+  });
 
   /* a "Copy" link; where the browser blocks the clipboard (plain http), the text is selected */
   function copyLink(label, getText) {

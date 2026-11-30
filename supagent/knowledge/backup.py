@@ -63,7 +63,9 @@ BEFORE_RESTORE = 5        # backups made before a restore that are kept
 def _models() -> dict[str, list[Any]]:
     from supagent import models as M
 
-    return {"categories": [M.Facet, M.Tag, M.Link, M.Classified],
+    # (0.12.0) the admin's overview goes with the values it names by id (the sort of To review, supagent_triage, is
+    # derived from it: not kept)
+    return {"categories": [M.Facet, M.Tag, M.Link, M.Classified, M.Overview],
             "catalog": [M.Entry, M.EntryVersion, M.Document],
             "memory": [M.Memory],
             "documents": [M.Doc, M.DashItem],
@@ -445,12 +447,18 @@ def _by_row(model: Any, rows: Iterator[dict[str, Any]]) -> int:
     return n
 
 
+KEPT_WHEN_ABSENT = {"supagent_overview"}   # (0.12.0) a backup made before it holds none: the present one stays
+
+
 def _restore_part(z: zipfile.ZipFile, part: str) -> dict[str, int]:
     from supagent.models import Chunk, KObject, Meta, Route, Source
 
     out: dict[str, int] = {}
     models = _models().get(part)
     if models:
+        held = set(z.namelist())
+        models = [m for m in models if m.__tablename__ not in KEPT_WHEN_ABSENT
+                  or f"{part}/{m.__tablename__}.jsonl" in held]
         kept = {m: _secrets(m) for m in models}
         for m in reversed(models):                    # what refers to another table goes first
             if m.__tablename__ not in BY_ROW:
@@ -459,6 +467,11 @@ def _restore_part(z: zipfile.ZipFile, part: str) -> dict[str, int]:
             lines = _lines(z, f"{part}/{m.__tablename__}.jsonl")
             out[m.__tablename__] = _by_row(m, lines) if m.__tablename__ in BY_ROW else _put_back(m, lines, kept[m])
     if part == "categories":
+        from supagent.models import Triage
+
+        # (0.12.0) the sort of To review is derived from the values, links and tags put back: its rows go (in this
+        # transaction); the next sort writes them again for what waits then
+        db.session.query(Triage).delete(synchronize_session=False)
         try:
             meta = json.loads(z.read("categories/meta.json"))
             row = db.session.get(Meta, "system_map")

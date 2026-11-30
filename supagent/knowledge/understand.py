@@ -323,7 +323,7 @@ def known_names() -> Names:
 
     n = Names()
     try:
-        for f in db.session.query(Facet).filter(Facet.status == "approved"):
+        for f in db.session.query(Facet).filter(Facet.status == "approved").order_by(Facet.id):   # (0.12.0) first wins
             if f.facet in TOPICS:                        # (0.10.6) a subject is a topic, no part a text names ("every
                 continue                                 # other service reads..." is no link of the subject Other)
             if serverish(f.facet):                        # (0.10.5) a server, a group of servers, a VIP: a place, as
@@ -3474,7 +3474,7 @@ def _catalog_units() -> list[dict[str, Any]]:
 
     out = []
     for e in db.session.query(Entry).filter(Entry.deleted_at.is_(None), Entry.enabled.is_(True),
-                                            Entry.classification.in_(CATALOG_KINDS)):
+                                            Entry.classification.in_(CATALOG_KINDS)).order_by(Entry.id):   # (0.12.0)
         text = mask_secrets(e.content or "")[0]
         if text.strip():
             out.append({"ukey": f"entry:{e.id}", "kind": "document", "title": e.title or "", "url": "",
@@ -3498,7 +3498,8 @@ def run(reason: str = "manual", llm: bool = False, until: float | None = None,
     budget = [int(settings.get("knowledge.llm_units") or 0) if use_llm else 0]
 
     names = known_names()
-    docs: list[Any] = list(db.session.query(Doc).filter(Doc.enabled.is_(True), Doc.content.isnot(None)))
+    docs: list[Any] = list(db.session.query(Doc).filter(Doc.enabled.is_(True), Doc.content.isnot(None))
+                           .order_by(Doc.id))        # (0.12.0) their names are first-wins
     if settings.get("knowledge.understand_catalog"):
         docs.append(_Catalog())                       # the catalog's entries (doc_id NULL, ukey entry:<id>)
     per_doc: dict[int, list[dict[str, Any]]] = {}

@@ -230,7 +230,7 @@ def changes_by_type(run_id: int, source_id: int) -> dict[str, int]:
 
 SCHEDULED_TRIES = 3          # a scheduled run stopped by a restart or an error is tried again, 3 times a day
 # runs that read the databases, use the LLM or rewrite the knowledge (a backup, a restore): never two at a time
-KINDS = ("learn", "context", "classify", "backup", "restore")
+KINDS = ("learn", "context", "classify", "backup", "restore", "triage")   # (0.12.0) the sort of To review
 
 
 def running_run() -> Run | None:
@@ -481,6 +481,8 @@ def _run_learning(reason: str, databases: list[str] | None, llm: bool, max_minut
                     stats["categories"] = "after tonight's Context build"       # (it reads what the Context says)
                 elif llm:                             # the categories of what changed (the router's evidence)
                     stats.update(_categories(run_id, steps, max(60.0, llm_deadline - time.time()), classify_limit()))
+                    if _sort_after(run_id, steps, stats):   # (0.12.0) what it proposed, sorted as the classify
+                        status = "partial"                  # run sorts (an overview saved)
                 else:                                 # no LLM (0.9.5): what the data says of the categories' values
                     from supagent.knowledge.facets import seed
 
@@ -619,6 +621,29 @@ def classify_limit(limit: int | None = None) -> int:
     if limit is None:
         limit = settings.get("learn.classify_per_run")
     return 400 if limit is None else max(0, int(limit))
+
+
+def _sort_after(run_id: int, steps: Steps, stats: dict[str, Any]) -> bool:
+    """(0.12.0) After a run's categories step (the learning's, the classify run's): with an overview saved, To review
+    sorted against it (a step "sort against the overview", stats["triage"]). True when the sort was partial (the LLM
+    unreachable) or failed: the run is partial; its categories stand (a failed sort keeps the rows it already
+    committed: they are upserts, the next sort writes them again). Stop (LearningStopped) goes through."""
+    from supagent.knowledge import overview
+
+    if not overview.saved_hash():
+        return False
+    from supagent.knowledge import triage
+
+    steps.begin("sort against the overview")
+    try:
+        stats["triage"] = triage.sort(run_id, steps)
+        steps.end(**triage.step_counts(stats["triage"]))
+        return bool(stats["triage"].get("llm_error"))
+    except Exception as ex:  # pylint: disable=broad-except
+        db.session.rollback()
+        log.warning("supagent: run %s: the sort: %s", run_id, str(ex)[:300])
+        steps.end(error=str(ex)[:300])
+        return True
 
 
 def _categories(run_id: int, steps: Steps, seconds: float, limit: int) -> dict[str, Any]:
@@ -804,6 +829,8 @@ def _run_classification(reason: str, minutes: int | None, limit: int | None) -> 
             with acting_as(username):
                 stats.update(_categories(run_id, steps, seconds, classify_limit(limit)))
                 if (stats.get("classified") or {}).get("error") or (stats.get("interactions") or {}).get("error"):
+                    status = "partial"
+                if _sort_after(run_id, steps, stats):   # (0.12.0) To review sorted against the admin's overview
                     status = "partial"
                 from supagent.knowledge.index import sync
 

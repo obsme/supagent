@@ -1,5 +1,47 @@
 # Changes
 
+## 0.12.0 — 2026-11-30
+
+**Describe your system once, and To review is sorted for you.** An admin gets an overview of the system drafted by
+the AI from what supagent already learned, corrects it and saves it; the links, values and tags waiting in To review
+are then sorted against it in groups, decided with one click each. Nothing reaches the map without an admin's click.
+
+The overview (*Data dictionary → Knowledge → Overview*, admins only)
+* **Draft my overview**: the projects (the approved applications), what each does (the values' descriptions; the AI
+  writes the missing ones, `overview.max_llm_calls` at most), their approved parts, their repositories and wiki
+  spaces (what the documents' understanding says they belong to), the links between projects. Waiting parts are
+  only *suggested*: ticking one lists it under the project, never approves it on the map.
+* **Save** makes it yours: never written over; **Draft again** shows a newer draft beside it. It is in the knowledge
+  backup; restoring a backup made before 0.12.0 leaves it as it is. It is never in the search and never shown to
+  other users.
+
+To review, sorted by your overview (admins)
+* The waiting links, values and tags (tags of approved values) go in three piles: **Fits** (both ends inside one
+  project, or a link your overview states), **Contradicts** (two projects you said do not interact), **Can't tell**.
+  The items of one kind and origin are one **group** ("NODE of jobs with APPLICATION: part of"), with its reason, its
+  count and examples; the groups the agent's answers used most come first.
+* **Approve group** approves the group's links and their waiting end values (nothing else: not the parts and tags a
+  single value's approval brings); **Reject group** rejects its links, or its values with what goes with them; each
+  asks once with the exact counts and acts on that pile only. **Open** shows the cards; **The list** is To review as
+  before. Without a saved overview, To review is exactly as in 0.11.9.
+* The sort runs after each classification and learning run, when the overview is saved, and with **Sort again**; the
+  rules decide first, then the AI once per group the rules leave (`triage.max_llm_calls` at most), which only orders
+  what waits. Items proposed since the last sort are said ("not sorted yet"). A restore of the categories drops the
+  sort (it is made again).
+
+The agent
+* `agent.overview_block` (off): the saved overview given with an admin's question (`agent.overview_chars`); to be
+  measured in 0.12.1 before it is proposed on.
+* What the documents and the catalog state is read in a fixed order: the same names whatever the rows' order.
+
+Measured (gate G-0.12.0, the lab, 2026-11-30): unit tests 2,529 passed, 45 skipped; the new tests fail on 0.11.9 (60;
+8 others pin today's single-card behaviour); the knowledge store's tests 16 passed on both extension pairs; the six
+learning development sets the same as 0.11.9 (mean share 0.9585); browser tests 28 passed with writes. On a copy of a
+lab database upgraded from 0.11.9, its LLM unreachable: an overview of 14 projects drafted and saved; 2,026 waiting
+items sorted into 9 groups (the largest 1,990 items, one click), every item with its row, no value, link or tag
+changed by the draft, the save or the sort; the rules' part of the sort 12.8 s. Not measured: the AI's verdicts (the
+lab's LLM was unreachable); with it unreachable, the one failed call waited 13 minutes for the client's retries.
+
 ## 0.11.9 — 2026-11-29
 
 **One refused text no longer stops every embedding; a document is read by one process at a time; the hourly reading

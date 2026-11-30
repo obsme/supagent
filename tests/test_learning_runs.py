@@ -522,3 +522,38 @@ def test_the_wait_for_answers_ends_when_an_admin_stops_the_run(app, monkeypatch)
         assert _time.time() - t0 < 3
         assert priority.wait_for_answers(max_wait=0.2, poll=0.05) >= 0.2   # outside a run: it just waits
         _no_runs()
+
+
+def test_a_learning_run_sorts_when_an_overview_is_saved(four, monkeypatch):
+    """(0.12.0) The learning run's categories step proposes items: with a saved overview, To review is sorted at its
+    end (as the classification does); without one, no sort."""
+    from superset.extensions import db
+
+    from supagent import llm as L
+    from supagent.knowledge import learner, overview, triage
+    from supagent.models import Overview, Run
+
+    calls: list = []
+    _fake_steps(monkeypatch, calls)
+    monkeypatch.setattr(learner, "_categories", lambda *a, **k: {})
+    monkeypatch.setattr(L, "ensure_profile", lambda *a, **k: None)
+    sorted_by: list = []
+    monkeypatch.setattr(triage, "sort", lambda run_id=None, steps=None, llm=None:
+                        sorted_by.append(run_id) or {"items": 2, "groups": 1, "fits": 2})
+    db.session.query(Overview).delete(synchronize_session=False)
+    db.session.commit()
+    try:
+        overview.save({"projects": []}, "admin")
+        out = learner.run_learning(reason="test")
+        assert out["status"] == "done" and sorted_by == [out["run"]]
+        steps = [s["step"] for s in db.session.get(Run, out["run"]).stats["steps"]]
+        assert "sort against the overview" in steps
+        db.session.query(Overview).delete(synchronize_session=False)
+        db.session.commit()
+        out = learner.run_learning(reason="test")
+        assert sorted_by == [sorted_by[0]]                        # no overview saved: no sort
+        assert "sort against the overview" not in [s["step"] for s in db.session.get(Run, out["run"]).stats["steps"]]
+    finally:
+        db.session.rollback()
+        db.session.query(Overview).delete(synchronize_session=False)
+        db.session.commit()

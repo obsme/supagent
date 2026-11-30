@@ -158,17 +158,20 @@ def apply(auto_metrics: bool | None = None) -> dict[str, int]:
                 a, b = (child, parent) if from_here == ccat else (parent, child)
                 seen = (f"{obj.name}: {pfield} {pv} with {cfield} {cv} in {n} "
                         + ("series" if metric else "documents"))
+                # (0.12.0) the pair of fields it was read from: the links of one pair are one group of To review
+                pattern = f"data|{obj.name}|{pfield}|{cfield}|{kind}"[:255]
                 x = links.get((f"facet:{a.id}", f"facet:{b.id}", kind))
                 if x is not None:
                     if x.source == "data":
                         x.seen_at = max(x.seen_at or at, at)    # shown again: not stale
+                        x.pattern = x.pattern or pattern       # (0.12.0) one read before: its pair now
                         if x.proposed_drop and x.proposed_drop.startswith("not seen in the data"):
                             x.proposed_drop, x.proposed_drop_at = None, None
                         out["seen"] += 1
                     continue
                 if metric and auto:
                     x = Link(a_ref=f"facet:{a.id}", b_ref=f"facet:{b.id}", kind=kind, status="approved",
-                             source="data", confidence=1.0, evidence=seen[:2000], seen_at=at)
+                             source="data", confidence=1.0, evidence=seen[:2000], seen_at=at, pattern=pattern)
                     db.session.add(x)
                     links[(x.a_ref, x.b_ref, kind)] = x
                     out["linked"] += 1
@@ -176,7 +179,7 @@ def apply(auto_metrics: bool | None = None) -> dict[str, int]:
                     x = db.session.query(Link).filter(Link.a_ref == f"facet:{a.id}", Link.b_ref == f"facet:{b.id}",
                                                       Link.kind == kind).first()
                     if x is not None:
-                        x.seen_at = at
+                        x.seen_at, x.pattern = at, pattern
                         links[(x.a_ref, x.b_ref, kind)] = x
                     out["proposed"] += 1
     days = max(14, int(settings.get("categories.data_link_days") or 21))

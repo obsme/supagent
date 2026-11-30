@@ -304,3 +304,16 @@ def undo(by: str) -> dict[str, Any]:
                 grp.roles = [r for r in (sm.find_role(n) for n in names) if r is not None]
     db.session.commit()
     return plan()
+
+
+def is_ai_admin(username: str) -> bool:
+    """(0.12.0) The user is an admin: Superset's Admin or the AI Admin role (cli.ADMIN_ROLE). False when unknown."""
+    from superset.extensions import security_manager
+
+    from supagent.cli import ADMIN_ROLE
+
+    try:
+        user = security_manager.find_user(username=username)
+    except Exception:  # pylint: disable=broad-except
+        return False
+    return user is not None and any(r.name in ("Admin", ADMIN_ROLE) for r in user.roles)

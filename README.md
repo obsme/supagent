@@ -110,7 +110,7 @@ Content-Security-Policy (Talisman nonces).
 ```bash
 # the Python of Superset's virtualenv
 PY=$(head -1 "$(command -v superset)" | sed 's/^#!//')
-$PY -m pip install supagent-0.11.9-py3-none-any.whl           # Superset 6.1: nothing else to install
+$PY -m pip install supagent-0.12.0-py3-none-any.whl           # Superset 6.1: nothing else to install
 ```
 
 One line in `superset_config.py` registers it. It holds no logic:
@@ -152,6 +152,14 @@ row level security filters and dashboards keep them), the AI roles' users moved 
 then on `superset init` makes Editor (Alpha and SQL Lab without deleting, with the knowledge written) and Viewer
 (Gamma without anything that changes something, with the chat) where it made Alpha and Gamma. `--undo` gives Alpha,
 Gamma and the AI roles back, every user's roles as they were. INSTALL.txt, *From 0.9.6.5 to 0.9.6.6*.
+
+## Upgrade from 0.11.9 to 0.12.0
+
+pip install the wheel on every host, run superset supagent init once (tables v21), restart. Describe your system once
+(Knowledge → Overview: drafted by the AI, corrected and saved by an admin) and To review is sorted by it: the waiting
+items in groups that fit, contradict or cannot be told, each decided with one click, nothing approved by the sort.
+Measured: unit tests 2,529 passed; store tests 16 passed on both extension pairs; the six learning sets the same as
+0.11.9; browser tests 28 passed; 2,026 waiting items of a lab copy sorted into 9 groups, nothing on the map changed.
 
 ## Upgrade from 0.11.8.3 to 0.11.9
 
