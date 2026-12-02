@@ -307,13 +307,23 @@ def undo(by: str) -> dict[str, Any]:
 
 
 def is_ai_admin(username: str) -> bool:
-    """(0.12.0) The user is an admin: Superset's Admin or the AI Admin role (cli.ADMIN_ROLE). False when unknown."""
+    """(0.12.1) The one meaning of admin, for the pages (views._is_admin) and the agent: the user exists and has
+    Superset's configured admin role (AUTH_ROLE_ADMIN, "Admin" by default), or a role holding can_write on the AI admin view (whatever the role is called), its own or a group's. False
+    when unknown."""
     from superset.extensions import security_manager
 
-    from supagent.cli import ADMIN_ROLE
+    from supagent.views import ADMIN_VIEW
 
     try:
-        user = security_manager.find_user(username=username)
+        admin_role = security_manager.auth_role_admin
+        user = security_manager.find_user(username=username) if username else None
+        if user is None:
+            return False
+        for role in security_manager.get_user_roles(user):   # (0.12.1) its roles and its groups' (FAB)
+            if role.name == admin_role:
+                return True
+            if any(p.permission.name == "can_write" and p.view_menu.name == ADMIN_VIEW for p in role.permissions):
+                return True
     except Exception:  # pylint: disable=broad-except
         return False
-    return user is not None and any(r.name in ("Admin", ADMIN_ROLE) for r in user.roles)
+    return False

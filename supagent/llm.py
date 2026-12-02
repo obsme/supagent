@@ -423,6 +423,11 @@ def add_usage(total: dict[str, Any], one: dict[str, Any] | None) -> dict[str, An
     return total
 
 
+PROBE_CACHE_SECONDS = 60.0                 # (0.12.1) how long a probe's answer stands
+_PROBES: dict[str, tuple[float, tuple[bool, str]]] = {}
+_PROBE_LOCK = threading.Lock()
+
+
 @dataclass
 class LLMConfig:
     base_url: str
@@ -477,10 +482,14 @@ def _token_key(cfg: LLMConfig) -> str:
     return hashlib.sha256(raw.encode()).hexdigest()
 
 
-def middleware_token(cfg: LLMConfig, force: bool = False) -> str:
-    """A valid access token from the middleware (cached until it is about to expire)."""
+def middleware_token(cfg: LLMConfig, force: bool = False, timeout: float | None = None) -> str:
+    """A valid access token from the middleware (cached until it is about to expire). (0.12.1) timeout: the most
+    seconds it may take (the probe's llm.probe_seconds: waiting for the lock and the token call), else 60 s a call."""
     key = _token_key(cfg)
-    with _TOKEN_LOCK:
+    t0 = time.monotonic()
+    if not _TOKEN_LOCK.acquire(timeout=-1 if timeout is None else max(0.0, timeout)):   # (-1: as long as it takes)
+        raise LLMError(f"middleware {cfg.token_url}: no token within {timeout:g} s (another request is getting one)")
+    try:
         cached = _TOKENS.get(key)
         if cached and not force and cached[1] > time.time():
             return cached[0]
@@ -492,7 +501,8 @@ def middleware_token(cfg: LLMConfig, force: bool = False) -> str:
         cert = (cfg.cert_path, cfg.key_path) if cfg.cert_path else None
         try:
             r = requests.post(cfg.token_url, data=data, auth=(cfg.consumer_key, cfg.consumer_secret), cert=cert,
-                              verify=cfg.verify(), timeout=60,
+                              verify=cfg.verify(),
+                              timeout=60 if timeout is None else max(0.1, timeout - (time.monotonic() - t0)),
                               headers={"Content-Type": "application/x-www-form-urlencoded"})
         except requests.exceptions.SSLError as ex:
             raise LLMError(f"middleware {cfg.token_url}: TLS refused ({ex}); check llm.middleware.cert_path / "
@@ -513,6 +523,8 @@ def middleware_token(cfg: LLMConfig, force: bool = False) -> str:
         margin = min(float(cfg.renew_before), expires_in / 2)
         _TOKENS[key] = (token, time.time() + expires_in - margin)
         return token
+    finally:
+        _TOKEN_LOCK.release()
 
 
 DEFAULT_TOKEN_SECONDS = 300.0
@@ -528,14 +540,43 @@ def _seconds(value: Any) -> float:
     return seconds if seconds > 0 else DEFAULT_TOKEN_SECONDS
 
 
-def auth_headers(cfg: LLMConfig, force: bool = False) -> dict[str, str]:
+def auth_headers(cfg: LLMConfig, force: bool = False, timeout: float | None = None) -> dict[str, str]:
     if cfg.auth == "token":
         if not cfg.token:
             raise LLMError("llm.auth is token but llm.token is empty")
         return {"Authorization": f"Bearer {cfg.token}"}
     if cfg.auth == "middleware":
-        return {"Authorization": f"Bearer {middleware_token(cfg, force=force)}"}
+        return {"Authorization": f"Bearer {middleware_token(cfg, force=force, timeout=timeout)}"}
     return {}
+
+
+def reachable(base_url: str | None = None, timeout: float | None = None) -> tuple[bool, str]:
+    """(0.12.1) Is the LLM server there? One GET <base>/models with the LLM's authentication and no retries (the
+    client's own retries cost minutes on a host that is down), within llm.probe_seconds. (True, "") on an HTTP status
+    below 500, else (False, why). Cached per base URL for PROBE_CACHE_SECONDS."""
+    from supagent import settings as st
+
+    cfg = LLMConfig.from_settings()
+    base = (base_url if base_url is not None else cfg.base_url or "").rstrip("/")
+    if not base:
+        return False, "llm.base_url is not set"
+    now = time.monotonic()
+    with _PROBE_LOCK:
+        hit = _PROBES.get(base)
+        if hit and now - hit[0] < PROBE_CACHE_SECONDS:
+            return hit[1]
+    wait = float(timeout if timeout is not None else (st.get("llm.probe_seconds") or 5))
+    began = time.monotonic()
+    try:                                           # (0.12.1) the middleware's token call within the same time
+        headers = {**(cfg.extra_headers or {}), **auth_headers(cfg, timeout=wait)}
+        r = requests.get(f"{base}/models", headers=headers, timeout=max(0.1, wait - (time.monotonic() - began)),
+                         verify=cfg.verify())
+        got = (True, "") if r.status_code < 500 else (False, f"HTTP {r.status_code} from {base}/models")
+    except Exception as ex:  # pylint: disable=broad-except   (any failure: not reachable)
+        got = (False, (str(ex) or type(ex).__name__)[:200])
+    with _PROBE_LOCK:
+        _PROBES[base] = (time.monotonic(), got)
+    return got
 
 
 class LLM:

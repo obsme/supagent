@@ -217,12 +217,15 @@ def _like(word: str) -> str:
 
 
 def _is_admin() -> bool:
-    """The settings (the LLM, the learning, the backups, the usage): Superset's Admin, or can write on AIAgentAdmin
-    (role AI Admin)."""
-    from superset.extensions import security_manager
+    """The settings (the LLM, the learning, the backups, the usage): the same rule as the agent's (0.12.1), Superset's
+    Admin role or a role that can write on AIAgentAdmin."""
+    from flask import g
 
-    try:
-        return bool(security_manager.is_admin()) or bool(security_manager.can_access("can_write", ADMIN_VIEW))
+    from supagent import roles
+
+    try:                                               # (0.12.1) fail-closed: any failure (no app context too)
+        username = getattr(getattr(g, "user", None), "username", None)
+        return bool(username) and bool(roles.is_ai_admin(username))
     except Exception:  # pylint: disable=broad-except
         return False
 

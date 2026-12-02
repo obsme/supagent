@@ -1,5 +1,30 @@
 # Changes
 
+## 0.12.1 — 2026-12-02
+
+**An unreachable LLM costs seconds; one meaning of "admin"; two agent settings to measure, off.**
+
+* **The LLM is probed before a draft of the overview or a sort of To review** (`llm.probe_seconds`, 5): an unreachable
+  server answers in seconds and the rules go on alone ("not reachable (probe)"), where 0.12.0 waited for the LLM
+  client's retries (13 minutes in the lab).
+* **One rule for admin**, for the pages and for the overview given to the agent: Superset's configured admin role
+  (`AUTH_ROLE_ADMIN`), or a role holding the AI admin permission, given directly or through a group. A site whose admin
+  role is renamed, or given through groups, keeps the admin pages; the AI Admin role counts through its permission.
+* **`agent.task_contexts` and `agent.task_tools` (both off)**: a big request's calls carrying the question, its work
+  plan and the current task's messages only, and a task's tools by its kind. Measured on the main suite with a local
+  64k model they did not pay: answers as right (136 vs 138 of 144, wrong-silent 4 vs 5), but 10 % more prompt tokens,
+  11 % more calls, and the longest investigation slower and in error (the plan written into the question changes the
+  start of every request, so the server's prompt cache is lost). Keep them off; 0.12.2 changes how the plan is given.
+* **`agent.overview_block` (off) measured**: with the overview given to an admin's questions, 140 of 144 right and 3
+  wrong-silent against 138 and 5 without it. Turning it on is the admins' choice.
+
+Measured (gate G-0.12.1, the lab, 2026-12-01/02, the LLM a local Qwen3.6-35B-A3B on a 64k context): unit tests 2,568
+passed, 45 skipped; the new tests fail on 0.12.0 (32; 7 others are regression guards); the knowledge store's tests 16
+passed on both extension pairs; the main suite (162 questions, 144 without the metrics questions, whose Mimir was down
+for R0 and R1): settings off 138/144 right, wrong-silent 5; agent.task_contexts + task_tools on 136/144, wrong-silent
+4, prompt tokens per answer +10 %, calls +11 %, 4 errors; agent.overview_block on 140/144, wrong-silent 3. The metrics
+questions again with Mimir up: 10/14, 10/14 and 12/14.
+
 ## 0.12.0 — 2026-11-30
 
 **Describe your system once, and To review is sorted for you.** An admin gets an overview of the system drafted by

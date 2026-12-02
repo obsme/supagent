@@ -64,6 +64,24 @@ INVESTIGATION_TASKS = (
     "Deeper: the change or record behind the cause (records_about with the parts you blame: changes, releases, "
     "alerts before the effect began)",
 )
+# (0.12.1) the kind of a task (agent.task_tools): the seeded steps by their head, another title by its words (one
+# kind's words only: two kinds, or none, is unsure); each kind's own tools are offered with the core ones
+INVESTIGATION_KINDS = ("facts", "where", "why", "check", "changed")
+KIND_WORDS = {
+    "facts": re.compile(r"\b(figures?|how many|compare[sd]?)\b", re.I),
+    "where": re.compile(r"\b(which|where|scope)\b", re.I),
+    "why": re.compile(r"\b(why|causes?|caused)\b", re.I),
+    "check": re.compile(r"\b(check|verify|confirm)\b", re.I),
+    "changed": re.compile(r"\b(changed?|changes|deploy(?:s|ed|ment)?|releases?|released)\b", re.I),
+}
+TASK_TOOLS: dict[str, set[str]] = {
+    "facts": {"compare_groups", "compare_to_usual", "chart_anomalies"},
+    "where": {"compare_groups", "system_links"},
+    "why": {"compare_logs", "compare_groups", "search_notes", "system_links", "records_about"},
+    "check": {"compare_to_usual", "compare_groups", "records_about"},
+    "changed": {"compare_logs", "search_notes", "system_links", "records_about"},   # (0.12.1) the change behind
+}                                                  # a cause, and what checks it: the parts' records (records_about)
+FINDING_HEAD = "Explain or rule out"     # (0.12.1) the head of the tasks the system adds from findings (seed_findings)
 # "continue", "go on", "ok, carry on please", "vas-y, termine": a short message that only says to go on (not "Next,
 # show me the ...": a question of its own)
 CONTINUE = re.compile(r"^\W*(?:ok(?:ay)?\W+|yes\W+|oui\W+|d'accord\W+)?(?:please\W+)?(?:continue[sz]?|go on|carry on|keep going|"
@@ -83,6 +101,7 @@ class Task:
     results: list[str] = field(default_factory=list)
     by: str = "model"                  # "model" (work_plan) or "system" (seeded)
     keys: list[str] = field(default_factory=list)    # a finding's values: the answer must say them
+    finished: int = 0                  # (0.12.1) when it was last done (the ledger's count): the view's latest first
 
     def line(self, results: bool = True) -> str:
         mark = {"pending": "[ ]", "in_progress": "[>]", "done": "[x]", "dropped": "[-]"}[self.status]
@@ -99,6 +118,23 @@ def _label(title: str) -> str:
     title = title or ""
     head = title.split(":")[0] if ":" in title[:40] else " ".join(title.split()[:3])
     return re.sub(r"\W+", " ", head).strip().lower()
+
+
+def task_kind(title: str, by: str = "model") -> str | None:
+    """(0.12.1) "facts" | "where" | "why" | "check" | "changed" | None (unsure): a seeded investigation step by its
+    head ("The facts", "Where", ..., "Deeper": the change behind the cause), a finding the system added ("Explain or
+    rule out: ...") a check, else the one kind its words say."""
+    low = " ".join((title or "").split()).lower()
+    if not low:
+        return None
+    if by == "system" and low.startswith(FINDING_HEAD.lower()):
+        return "check"
+    words = re.sub(r"\W+", " ", low).strip()
+    for seeded, kind in zip(INVESTIGATION_TASKS, INVESTIGATION_KINDS):
+        if re.match(re.escape(_label(seeded)) + r"\b", words):
+            return kind
+    kinds = [kind for kind, pattern in KIND_WORDS.items() if pattern.search(low)]
+    return kinds[0] if len(kinds) == 1 else None
 
 
 def _clip(text: Any, n: int) -> str:
@@ -163,6 +199,7 @@ class Ledger:
         self.unfiled: list[str] = []
         self.calls_since_update = 0
         self.updates = 0
+        self.finishes = 0                  # (0.12.1) tasks done so far, in order (Task.finished)
 
     # ------------------------------------------------------------------ writing
     def _find(self, title: str, ident: Any = None, loose: bool = False) -> Task | None:
@@ -230,6 +267,9 @@ class Ledger:
                     for other in self.tasks:
                         if other is not t and other.status == "in_progress":
                             other.status = "pending"
+                if status == "done" and t.status != "done":   # (0.12.1) the order tasks finish in (the view)
+                    self.finishes += 1
+                    t.finished = self.finishes
                 t.status = status
             if item.get("note"):
                 t.note = _clip(item["note"], NOTE_CHARS)
@@ -242,7 +282,7 @@ class Ledger:
     def seed_findings(self, content: str) -> list[Task]:
         made = []
         for title, keys in findings(content):
-            t = self.add(f"Explain or rule out: {title}", by="system", keys=keys)
+            t = self.add(f"{FINDING_HEAD}: {title}", by="system", keys=keys)
             if t is not None:
                 made.append(t)
         return made
@@ -267,13 +307,17 @@ class Ledger:
             return
         self.calls_since_update += 1
         line = digest(tool, content)
-        current = next((t for t in self.tasks if t.status == "in_progress"), None)
+        current = self.current()
         if current is None:
             self.unfiled = (self.unfiled + [line])[-RESULTS_KEPT:]
             return
         current.results = (current.results + [line])[-RESULTS_KEPT:]
 
     # ------------------------------------------------------------------ reading
+    def current(self) -> Task | None:
+        """(0.12.1) The task in progress (one at most), or None."""
+        return next((t for t in self.tasks if t.status == "in_progress"), None)
+
     def open(self) -> list[Task]:
         return [t for t in self.tasks if t.status in ("pending", "in_progress")]
 
@@ -295,6 +339,33 @@ class Ledger:
         if len(text) > max_chars:
             text = "\n".join(t.line(False) for t in self.tasks)[:max_chars]
         return text
+
+    def render_for_view(self, max_chars: int = 6000) -> str:
+        """(0.12.1) The plan given with the question in a task's view (agent.task_contexts): every task's line and note,
+        whole, always (render cuts the lines of a 9-task investigation mid-note and drops every digest); then the
+        digests, newest first, of the task in progress and of the latest finished tasks, those of the oldest finished
+        dropped first to stay within max_chars."""
+        lines = [t.line(False) for t in self.tasks]
+        if not lines:
+            return "(no task yet)"
+        room = max_chars - len("\n".join(lines))
+        current = [t for t in self.tasks if t.status == "in_progress"]
+        finished = sorted((t for t in self.tasks if t.status == "done"), key=lambda t: (-t.finished, -t.id))
+        others = [t for t in reversed(self.tasks) if t.status not in ("in_progress", "done")]
+        kept: dict[int, list[str]] = {}
+        for t in current + finished + others:
+            for r in reversed(t.results):
+                line = f"\n      result: {r}"
+                if len(line) > room:
+                    room = -1                          # the next ones are older: none after the first left out
+                    break
+                room -= len(line)
+                kept.setdefault(t.id, []).insert(0, line)
+            if room < 0:
+                break
+        text = "\n".join(t.line(False) + "".join(kept.get(t.id, [])) for t in self.tasks)
+        unfiled = "\nresults not attached to a task (none was in progress): " + " | ".join(self.unfiled[-2:])
+        return text + unfiled if self.unfiled and room >= len(unfiled) else text
 
     def reminder(self) -> str:
         done = sum(t.status in ("done", "dropped") for t in self.tasks)

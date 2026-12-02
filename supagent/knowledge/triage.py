@@ -362,6 +362,16 @@ def sort(run_id: int | None = None, steps: Any = None, llm: Any | None = None) -
     order = sorted(left, key=lambda k: (-len(left[k]), k))
     ask = [k for k in order if k not in answered]
     model = _llm(llm) if ask else None
+    down: str | None = None
+    # (0.12.1) one probe before the first question, for the LLM built here only (a given one is the caller's)
+    if model is not None and llm is None and getattr(model, "base", None):
+        from supagent.llm import reachable
+
+        up, why = reachable(model.base)
+        if not up:
+            down = f"the LLM is not reachable (probe): {why}"
+            out["llm_error"] = down
+            log.warning("supagent triage: %s", down)
     bound = max(0, int(settings.get("triage.max_llm_calls") or 0))
     titles = _titles([it for k in ask for it in left[k][:LLM_EXAMPLES]], facets) if model is not None else {}
     for k in ask if model is not None else ():              # a link with where it was read
@@ -371,7 +381,6 @@ def sort(run_id: int | None = None, steps: Any = None, llm: Any | None = None) -
                 titles[ref] = f"{titles.get(ref, ref)}: {said}"
     content = (overview.saved_content() or "") if model is not None else ""
     db.session.commit()                                   # the deletes: nothing held while the LLM answers
-    down: str | None = None
     for n, key in enumerate(order):
         group = left[key]
         if key in answered:
@@ -382,7 +391,8 @@ def sort(run_id: int | None = None, steps: Any = None, llm: Any | None = None) -
         if model is None:
             why = NO_LLM
         elif down is not None:
-            why = f"not looked at: the LLM could not be reached ({down})"
+            why = f"not looked at: {down}" if down.startswith("the LLM is not reachable (probe)") else \
+                f"not looked at: the LLM could not be reached ({down})"
         elif out["llm_calls"] >= bound:
             why = LIMIT
         else:

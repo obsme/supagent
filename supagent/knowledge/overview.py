@@ -365,6 +365,14 @@ def draft(llm: Any | None = None) -> dict:
             llm = LLM()
         except Exception:  # pylint: disable=broad-except   (LLMError: not configured; without it the rules' draft)
             llm = None
+        # (0.12.1) one probe before the first question, for the LLM built here only: down, none asked
+        if llm is not None and getattr(llm, "base", None):
+            from supagent.llm import reachable
+
+            up, why = reachable(llm.base)
+            if not up:
+                log.warning("supagent: the overview's draft: the LLM is not reachable (probe): %s", why)
+                llm = None
     bound = max(0, int(settings.get("overview.max_llm_calls") or 0))
     calls = 0
     if llm is not None:

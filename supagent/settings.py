@@ -47,6 +47,7 @@ SPECS: list[Spec] = [
          "system's CAs)"),
     Spec("llm.verify_tls", True, "bool", "Check the TLS certificates of the middleware and the LLM"),
     Spec("llm.timeout", 900, "int", "Seconds to wait for one LLM answer"),
+    Spec("llm.probe_seconds", 5, "int", "(0.12.1) Seconds to wait for the LLM server to answer a reachability check before a draft of the overview or a sort of To review (no retries; failing: nothing is asked)"),
     Spec("llm.temperature", 0.2, "float", "Sampling temperature"),
     Spec("llm.thinking", False, "bool", "Let reasoning models think before each step (slower)"),
     Spec("llm.reasoning_effort", "", "choice", "Reasoning effort sent to models that always reason (gpt-oss: low, "
@@ -212,6 +213,15 @@ SPECS: list[Spec] = [
          "steps and each finding of the first comparison as tasks). Off: an investigation runs on its own steps and "
          "checks, with no plan to keep (the plan's calls and its check before the answer cost an investigation time "
          "and calls)"),
+    Spec("agent.task_contexts", False, "bool", "(0.12.1) With agent.ledger: each LLM call of a big request carries "
+         "the question, the work plan with one line per finished task (its note and results) and only the messages of "
+         "the task in progress, from the work_plan call that set it in progress (a long investigation grew to 42,000 "
+         "tokens on a 64k model and the model got lost). Off: the whole conversation, as before"),
+    Spec("agent.task_tools", False, "bool", "(0.12.1) With agent.ledger: while a task of the work plan whose kind is "
+         "known (the facts, where, why, the check, what changed) is in progress, the LLM is offered the core tools "
+         "(SQL, search, describe), work_plan and that kind's tools, not every tool (an investigation was offered 25 "
+         "tools at every call). A tool the task's set lacks still runs, and that task is offered every tool from then "
+         "on. Off: every tool, as before"),
     Spec("agent.ask_unclear", True, "bool", "A question that names one thing several values match (\"the options "
          "book\" when five books are options books; \"the pricer\" on a day's data) or that starts a conversation "
          "with something never said (\"show me the late ones\") is asked back with the candidates, not guessed"),
