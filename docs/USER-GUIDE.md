@@ -1149,8 +1149,8 @@ What the agent is given (see also 4.5):
 | `agent.context_tiers` | on | The agent's context in tiers (new in 0.11.0, section 6.2); off: as 0.10.12 (the LLM context whole in the instructions, the chat's last 40 messages) |
 | `agent.overview_block` | off | Give the saved overview to the agent with an admin's question (0.12.0; measured in 0.12.1) |
 | `agent.overview_chars` | 4000 | The overview's characters given at most |
-| `agent.task_contexts` | off | (0.12.1, to measure) A big request's calls carry the question, its work plan with one line per finished task and the current task's own messages, not every earlier result |
-| `agent.task_tools` | off | (0.12.1, to measure) A work-plan task of a known kind is offered its kind's tools and the question's (a tool it lacks still runs, and the task gets every tool) |
+| `agent.task_contexts` | off | (0.12.1; 0.12.2, measured in G-0.12.2) A big request's calls carry the question as it was asked, then the current task's own messages, and the work plan (one line per finished task) at the end, not every earlier result; the start of each call stays the same, so the LLM server keeps its prompt cache |
+| `agent.task_tools` | off | (0.12.2) With `agent.task_contexts` on: the plan at the end of a call names the tools to use first for the task in progress (its kind's and the question's); every tool stays offered, the same in every call |
 | `llm.probe_seconds` | 5 | A draft of the overview or a sort of To review first checks the LLM is reachable (seconds); unreachable: the rules alone, at once |
 
 Checks of an answer (section 6.4):

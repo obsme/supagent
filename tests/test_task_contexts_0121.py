@@ -10,7 +10,8 @@ import json
 from test_agent_loop import agent_with, call, last_calls, say
 
 QUESTION = "Give me the revenue, the orders, the refunds and the returns of the week, and the share of each country."
-PLAN_HEAD = "Your work plan, kept by the system (each finished task with what it found):\n"
+PLAN_HEAD = ("Your work plan now, kept by the system (it replaces any plan written earlier; each finished task with "
+             "what it found):\n")          # (0.12.2) the plan of now, at the end of the request
 
 
 def _sql(tag: str) -> dict:
@@ -55,8 +56,10 @@ def _text(request: list[dict]) -> str:
 
 
 def _plan_msgs(request: list[dict]) -> list[str]:
-    """The plan given with the question (in the question's own message, never one of its own)."""
-    return [str(m["content"]).split(PLAN_HEAD, 1)[1] for m in request
+    """The plan of now: (0.12.2) the last message, or the end of a trailing user message (not in the question: the
+    question is sent as it is, for the server's prompt cache); none elsewhere."""
+    assert all(PLAN_HEAD not in str(m.get("content") or "") for m in request[:-1])
+    return [str(m["content"]).split(PLAN_HEAD, 1)[1] for m in request[-1:]
             if m["role"] == "user" and PLAN_HEAD in str(m["content"])]
 
 
@@ -106,8 +109,8 @@ def test_a_new_task_drops_the_earlier_results(ctx, monkeypatch):
     assert all("[x] 1. Revenue of the week -> revenue found" in _plan_msgs(r)[0] for r in after)
     assert any(raw_one in _text(r) for r in seen[:3])             # task 1's own calls saw it
     question = seen[0][1]["content"]
-    assert all(r[0] == seen[0][0] and r[1]["content"].startswith(question) for r in seen)   # the question, always
-    assert PLAN_HEAD not in question and all(PLAN_HEAD in r[1]["content"] for r in after)   # the plan with it
+    assert all(r[0] == seen[0][0] and r[1] == seen[0][1] for r in seen)   # the question, always, as it is (0.12.2)
+    assert PLAN_HEAD not in question and all(PLAN_HEAD in r[-1]["content"] for r in after)  # the plan last
     assert all(_paired(r) for r in seen)
 
 
@@ -193,14 +196,14 @@ def test_pairing_kept(ctx, monkeypatch):
 
 
 def test_no_two_user_messages_in_a_row(ctx, monkeypatch):
-    """The plan goes with the question: no request of any scenario has two user messages in a row (chat templates
-    that want the roles to alternate refuse that)."""
+    """The plan never a second user message (0.12.2: at the end, joined to a trailing nudge): no request of any
+    scenario has two user messages in a row (chat templates that want the roles to alternate refuse that)."""
     no_task = [call("execute_sql", _sql("one")), say("Revenue: 3. Orders: 3."), say("Revenue: 3. Orders: 3.")]
     for script, steps in ((_two_tasks, None), (_back, None), (_answer_turn, 3), (_two_calls, None),
                           (lambda: no_task, None)):
         a = _run(monkeypatch, script(), True, max_steps=steps)
         assert all(_no_two_users(r) for r in a.llm.seen), script
-        assert all(_text(r).count(PLAN_HEAD) <= 1 for r in a.llm.seen)    # the question's own message unchanged
+        assert all(_text(r).count(PLAN_HEAD) <= 1 for r in a.llm.seen)    # one plan per request
         monkeypatch.undo()
 
 
@@ -271,9 +274,9 @@ def test_render_for_view_by_finish_order():
     assert "T1-D" in text and "T2-D" not in text and "T3-D" not in text
 
 
-def test_one_plan_in_the_question(ctx, monkeypatch):
-    """(M1) A seeded plan: ask() wrote it with the question; the view replaces that block in its copy with the plan
-    of now, never a second plan next to it."""
+def test_one_plan_of_now_per_request(ctx, monkeypatch):
+    """(M1) A seeded plan: ask() wrote it with the question; (0.12.2) the question keeps it as it was (the server's
+    prompt cache) and the plan of now comes once, at the end of the request, saying it replaces that one."""
     from supagent.agent import Agent
 
     _seeded(monkeypatch)
@@ -288,13 +291,13 @@ def test_one_plan_in_the_question(ctx, monkeypatch):
     stale = "Your work plan so far (kept by the system):"
     seen = a.llm.seen
     assert stale in seen[0][1]["content"] and PLAN_HEAD not in seen[0][1]["content"]   # before any view
-    viewed = [r for r in seen if PLAN_HEAD in r[1]["content"]]
+    viewed = [r for r in seen if _plan_msgs(r)]
     assert viewed
     for r in viewed:
-        q = r[1]["content"]
-        assert q.count(PLAN_HEAD) == 1 and stale not in q                  # one plan: the one of now
+        assert r[1] == seen[0][1] and PLAN_HEAD not in r[1]["content"]     # the question as it was
+        assert _text(r).count(PLAN_HEAD) == 1 and stale not in _plan_msgs(r)[0]   # one plan of now
         assert _paired(r)
-    assert "-> late on A" in viewed[-1][1]["content"]
+    assert "-> late on A" in _plan_msgs(viewed[-1])[0]
 
 
 
@@ -372,7 +375,7 @@ E2E_TOOLS = ("compare_groups", "system_links", "compare_logs", "compare_to_usual
 def test_end_to_end_seeded_investigation_both_settings(ctx, monkeypatch):
     """(0.12.1) A seeded investigation of 9 tasks, agent.task_contexts and agent.task_tools on, to the end of its
     calls (_out_of_steps): every request paired, never two user messages in a row, no request with an earlier task's
-    raw result, records_about offered while "Deeper" is in progress, and the last request with every task's note."""
+    raw result, records_about offered while "Deeper" is in progress ((0.12.2) named in the plan's line), and the last request with every task's note."""
     from test_task_tools_0121 import CORE, OTHERS, ToolsLLM, _names, _spec
 
     from supagent import settings
@@ -415,7 +418,10 @@ def test_end_to_end_seeded_investigation_both_settings(ctx, monkeypatch):
         assert len([t for t, text in raw.items() if text in _text(r)]) <= 1, k     # one task's raw results at most
         assert _text(r).count(PLAN_HEAD) <= 1 and \
             "Your work plan so far (kept by the system):" not in "".join(_plan_msgs(r))
-    assert "records_about" in _names(tools[5]) and "export_excel" not in _names(tools[5])   # "Deeper" in progress
+    # (0.12.2) every tool in every request; "Deeper" in progress: its tools said in the plan's line
+    # (the closing summary, _plain, is sent no tools for a model that does not reason: as in 0.12.1)
+    assert all(t == tools[0] for t in tools[:-1]) and "records_about" in _names(tools[0])
+    assert "use first: compare_logs, records_about, search_notes, system_links " in _text(seen[5])
     assert [n for n, _ in ran][4] == "records_about"
     plan = _plan_msgs(seen[-1])[0]
     assert all(f"-> N{t} found" in plan for t in range(1, 10))           # every task's note in the last request

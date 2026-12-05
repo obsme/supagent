@@ -217,11 +217,12 @@ SPECS: list[Spec] = [
          "the question, the work plan with one line per finished task (its note and results) and only the messages of "
          "the task in progress, from the work_plan call that set it in progress (a long investigation grew to 42,000 "
          "tokens on a 64k model and the model got lost). Off: the whole conversation, as before"),
-    Spec("agent.task_tools", False, "bool", "(0.12.1) With agent.ledger: while a task of the work plan whose kind is "
-         "known (the facts, where, why, the check, what changed) is in progress, the LLM is offered the core tools "
-         "(SQL, search, describe), work_plan and that kind's tools, not every tool (an investigation was offered 25 "
-         "tools at every call). A tool the task's set lacks still runs, and that task is offered every tool from then "
-         "on. Off: every tool, as before"),
+    Spec("agent.task_tools", False, "bool", "(0.12.1) With agent.ledger and agent.task_contexts: while a task of "
+         "the work plan whose kind is known (the facts, where, why, the check, what changed) is in progress, the plan "
+         "at the end of the request names the tools to use first for it (that kind's, and those of the question's "
+         "intents). (0.12.2) Every tool stays offered, the same in every request (0.12.1 offered each task its own "
+         "tools: the request changed from its start at each task switch and a local server's prompt cache was lost). "
+         "Off: no such line, as before"),
     Spec("agent.ask_unclear", True, "bool", "A question that names one thing several values match (\"the options "
          "book\" when five books are options books; \"the pricer\" on a day's data) or that starts a conversation "
          "with something never said (\"show me the late ones\") is asked back with the candidates, not guessed"),

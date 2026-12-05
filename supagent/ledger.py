@@ -341,10 +341,10 @@ class Ledger:
         return text
 
     def render_for_view(self, max_chars: int = 6000) -> str:
-        """(0.12.1) The plan given with the question in a task's view (agent.task_contexts): every task's line and note,
-        whole, always (render cuts the lines of a 9-task investigation mid-note and drops every digest); then the
-        digests, newest first, of the task in progress and of the latest finished tasks, those of the oldest finished
-        dropped first to stay within max_chars."""
+        """(0.12.1) The plan given in a task's view (agent.task_contexts; (0.12.2) at the end of the request): every
+        task's line and note, whole, always (render cuts the lines of a 9-task investigation mid-note and drops every
+        digest); then the digests, newest first, of the task in progress and of the latest finished tasks, those of
+        the oldest finished dropped first to stay within max_chars."""
         lines = [t.line(False) for t in self.tasks]
         if not lines:
             return "(no task yet)"

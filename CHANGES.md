@@ -1,5 +1,27 @@
 # Changes
 
+## 0.12.2 — 2026-12-05
+
+**The two agent settings measured in 0.12.1 keep the LLM server's prompt cache; measured again, still off.**
+
+* **`agent.task_contexts` (off)**: the question goes into every call of an answer exactly as it was asked, and the work
+  plan (one line per finished task) comes last, after the current task's messages. In 0.12.1 the plan was written into
+  the question at every update, so the server read the whole request again each time.
+* **`agent.task_tools` (off, needs `agent.task_contexts`)**: every call offers the same tools; the plan at the end names
+  the ones to use first for the task in progress. In 0.12.1 the tool list changed with each task, which cost the server
+  its whole cache. The last calls of an answer (where it must write) carry no such line and the same tool list.
+* With both settings off, every request is the same as 0.12.1's.
+* Measured on the main suite with a local 64k model: the cache loss of 0.12.1 is gone (re-read prompt tokens per answer
+  as with the settings off, where 0.12.1 doubled them), but there is no gain either: answers not more right and LLM
+  seconds per answer up 8 to 10 %. Keep them off.
+
+Measured (gate G-0.12.2, the lab, 2026-12-04/05, the LLM a local Qwen3.6-35B-A3B on a 64k context): unit tests 2,581
+passed, 45 skipped; the new tests fail on 0.12.1 (14; 4 others are regression guards); the knowledge store's tests 16
+passed on both extension pairs; the main suite (162 questions): settings off 152/162 right, wrong-silent 8, re-read
+prompt tokens per answer 7,744, LLM seconds per answer 144; agent.task_contexts on 150/162, wrong-silent 9, 2 errors,
+re-read 7,449 (-4 %), 155 s (+8 %); agent.task_contexts + task_tools on 149/162, wrong-silent 10, re-read 7,972 (+3
+%), 158 s (+10 %).
+
 ## 0.12.1 — 2026-12-02
 
 **An unreachable LLM costs seconds; one meaning of "admin"; two agent settings to measure, off.**

@@ -2167,6 +2167,8 @@ LOOP_CALL_NUDGE = ("(Your answer repeated the same lines again and again: it is 
 LOOP_NOTE = "\n\n(Cut: the model's text went round in circles from here.)"
 WRITE_NOW = ("(Your last message only said that the answer comes next. Write the answer itself now, from the results "
              "above: start with what they show, then what is left to check. No announcement, no tool.)")
+PLAN_NOW = ("Your work plan now, kept by the system (it replaces any plan written earlier; each finished task with "
+            "what it found):\n")         # (0.12.2) the plan at the end of a task's view (agent.task_contexts)
 WRITE_FOUND = ("(Your last message announced another step instead of answering. Write the final answer now, from the "
                "results above: what they found (every name and figure they give), then what was not found. No "
                "announcement, no tool. The user sees neither the text above nor this check: never mention it.)")
@@ -4244,7 +4246,7 @@ class Agent:
             self.general_question = self.understood["general"] = False
             messages = self.prompt(question, history)
             asked_at = self._asked_at = len(messages)
-        specs = self._specs = self._specs_for(question)
+        specs = self._specs = self._loop_specs = self._specs_for(question)
         building = "charts" in intents(question) or self.wants_saved_chart
         big = max(self.max_steps, getattr(self, "max_steps_big", 0) or 2 * self.max_steps)
         steps = big if building else self.max_steps    # several charts and a dashboard: more calls
@@ -4270,15 +4272,13 @@ class Agent:
         self.waiting_stage = None                      # the first stage off before the rows run (compare_groups)
         self.concentrated, self.scope_hinted = [], False   # where its change is; the logs scope said once
         self._task_start = None                        # (0.12.1) where the task in progress began (agent.task_contexts)
-        self._widened: set[int] = set()                # (0.12.1) the tasks offered every tool (agent.task_tools)
-        self._offered = None                           # (0.12.1) the tool names the last request offered
         self.ledger = self._new_ledger(question, history, building)
-        self._plan_written = None                      # (0.12.1) the plan written with the question (the view's copy
-        #                                                replaces it with the plan of now)
+        self._plan_written = None                      # (0.12.1) the plan written with the question; (0.12.2) kept
+        #                                                there as it is (cache): the view adds the plan of now last
         if self.ledger is not None:                   # a big request: its tasks, notes and results kept by the system
             from supagent.ledger import RULES, SPEC
 
-            specs = list(specs or []) + [SPEC]
+            specs = self._loop_specs = list(specs or []) + [SPEC]   # (0.12.2) kept: the closing calls send it too
             if self.ledger.tasks:
                 self._plan_written = f"Your work plan so far (kept by the system):\n{self.ledger.render()}"
             plan = f"{RULES}\n{self._plan_written}" if self.ledger.tasks else RULES
@@ -4327,9 +4327,10 @@ class Agent:
                 else:                                  # request between (it was asked for the call again, and wrote
                     #                                    the query again, minutes later, before it was run)
                     self._remind(messages, asked_at)
-                    offered = self._task_specs(specs)
-                    self._offered = {s["function"]["name"] for s in offered or []}   # (0.12.1) what _widen checks
-                    msg = self.llm.chat(self._task_view(messages, asked_at), tools=offered,
+                    # (0.12.2) the same tools in every request (agent.task_tools says a task's in the plan's line:
+                    # a list per task changed the request's start, and a local server's prompt cache was lost)
+                    # (0.12.2) from the last calls on, no tools line: the model is told to answer, not to call
+                    msg = self.llm.chat(self._task_view(messages, asked_at, tools_line=not last_said), tools=specs,
                                         max_tokens=self._answer_tokens(short=bool(unreadable)),
                                         **({"tool_choice": choice} if choice else {}))
             except EmptyAnswer:
@@ -5086,8 +5087,6 @@ class Agent:
                 same_note = ""                         # the same error again: said after the result, never cut
                 fresh = False                          # (0.12.1) a result run now (not a repeat, not an error)
                 respell_note = ""                      # (0.10.8) the names as the data writes them: the same way
-                if name != "work_plan" and name in self.names and settings.get("agent.task_tools"):
-                    self._widen(name, specs)           # (0.12.1) a tool the task's set lacks: it runs, as before
                 if name == "work_plan" and self.ledger is not None:
                     current = self.ledger.current()
                     content = self.ledger.plan(args.get("tasks") if "tasks" in args else args.get("request"))
@@ -5396,10 +5395,18 @@ class Agent:
         investigation's 34 calls) is asked once with its tools declared and none to call, the older results shortened."""
         reasons = getattr(self.llm, "reasons", None)
         specs = getattr(self, "_specs", None)
+        loop = getattr(self, "_loop_specs", None)
+        if specs and loop and loop is not specs and (settings.get("agent.task_contexts") or
+                                                     settings.get("agent.task_tools")):
+            # (0.12.2) the loop's very list (work_plan included) when tools are declared: the same tools as every
+            # request of the answer, the server's cached start kept (off: as in 0.12.1, the list without work_plan)
+            specs = loop
         tried_none = False
 
         def sent() -> list[dict]:                      # (0.12.1) the task's view (agent.task_contexts; off, or no
-            return self._task_view(messages, getattr(self, "_asked_at", len(messages)))   # task: the messages)
+            # task: the messages); (0.12.2) no tools line: no tool is called here (a model told of tools with none
+            # declared began a call, cut at its markup: an empty answer)
+            return self._task_view(messages, getattr(self, "_asked_at", len(messages)), tools_line=False)
 
         if specs and callable(reasons) and reasons():
             tried_none = True
@@ -6541,63 +6548,60 @@ class Agent:
             return
         last["content"] = text + f"\n{REMINDED} \"{asked[:400]}\")"
 
-    def _task_view(self, messages: list[dict], asked_at: int) -> list[dict]:
+    def _task_view(self, messages: list[dict], asked_at: int, tools_line: bool = True) -> list[dict]:
         """(0.12.1) What an LLM call of the loop is given (agent.task_contexts): the question, the work plan with each
         finished task's note and results, and only the messages of the task in progress (from the work_plan call that
         set it in progress). A long investigation made 39 calls whose context grew from 15,000 to 42,000 tokens on a
-        64k model, and the model got lost. Off, or no task in progress yet: the conversation itself, unchanged."""
-        start = getattr(self, "_task_start", None)
-        if start is None or getattr(self, "ledger", None) is None or not self.ledger.tasks or \
-                not settings.get("agent.task_contexts"):
+        64k model, and the model got lost. Off, or no task in progress yet: the conversation itself, unchanged.
+        (0.12.2) The plan goes at the end of the request, the question and everything before it as they are: 0.12.1
+        wrote it into a copy of the question at each plan update, every request changed from the question on and a
+        local server's prompt cache was lost (twice the tokens read, twice the LLM time)."""
+        if not self._view_adds_plan():
             return messages
-        plan = "Your work plan, kept by the system (each finished task with what it found):\n" + \
-            self.ledger.render_for_view()          # (0.12.1) its own budget: every note whole (render cut them)
-        at = next((k for k in range(asked_at - 1, -1, -1) if messages[k].get("role") == "user"), None)
-        if at is None:                                 # (no question message: the plan its own message)
-            return messages[:asked_at] + [{"role": "user", "content": plan}] + messages[start:]
-        # the plan goes with the question (a copy: the conversation's own message is unchanged), never as a second
-        # user message in a row (chat templates that want the roles to alternate refuse that); (0.12.1) the plan
-        # ask() wrote there at the start is replaced by the plan of now (one plan per request, not two)
-        asked = str(messages[at].get("content") or "")
-        written = getattr(self, "_plan_written", None)
-        asked = asked.replace(written, plan, 1) if written and written in asked else asked + "\n\n" + plan
-        return messages[:at] + [{**messages[at], "content": asked}] + messages[at + 1:asked_at] + messages[start:]
+        start = self._task_start
+        # (0.12.2) the prefix the server cached: the question (with the plan ask() wrote there at the start, left as
+        # it was) and the task's messages from the call that switched to it; the plan of now last, which says it
+        # replaces the first one
+        body = messages[:asked_at] + messages[start:]
+        plan = PLAN_NOW + self.ledger.render_for_view()    # (0.12.1) its own budget: every note whole
+        line = self._task_tools_line() if tools_line else ""   # (0.12.2) the task's tools, said (agent.task_tools);
+        #                                                not where no tool is to be called (last calls, closing calls)
+        if line:
+            plan += "\n" + line
+        if body and body[-1].get("role") == "user":    # (0.12.2) a nudge last (a check, the last calls): the plan
+            #                                              ends a copy of it, never a second user message in a row
+            return body[:-1] + [{**body[-1], "content": str(body[-1].get("content") or "") + "\n\n" + plan}]
+        return body + [{"role": "user", "content": plan}]
 
-    def _task_specs(self, specs: list[dict]) -> list[dict]:
-        """(0.12.1) The tools offered while a task is in progress (agent.task_tools): the core ones (every tool no
-        intent asks for: SQL, search, describe...), work_plan, the tools of the task's kind (an investigation was
-        offered 25 tools at every call) and those of the router's intents for the question (the ones _specs_for
-        offered for it), of specs. Off, no plan, no task in progress, a kind unknown or a task widened: specs."""
-        if not settings.get("agent.task_tools") or not specs or getattr(self, "ledger", None) is None:
-            return specs
+    def _view_adds_plan(self) -> bool:
+        """(0.12.2) Whether _task_view sends a view with the plan of now last (agent.task_contexts on, a plan, a task
+        taken up): then a nudge carries no plan of its own (two plans back to back)."""
+        return getattr(self, "_task_start", None) is not None and getattr(self, "ledger", None) is not None and \
+            bool(self.ledger.tasks) and bool(settings.get("agent.task_contexts"))
+
+    def _task_tools_line(self) -> str:
+        """(0.12.2) The tools of the task in progress, said in the plan (agent.task_tools): its kind's (an investigation
+        was offered 25 tools at every call) and those of the router's intents for the question, of the ones offered
+        in this answer. Every tool stays offered: 0.12.1 sent each task its own list, and the tools, at the start of
+        every request, changed at each task switch (a local server's prompt cache was lost from there). Off, no plan,
+        no task in progress or a kind unknown: ""."""
+        if not settings.get("agent.task_tools") or getattr(self, "ledger", None) is None:
+            return ""
         from supagent.ledger import TASK_TOOLS, task_kind
 
         task = self.ledger.current()
         kind = task_kind(task.title, task.by) if task is not None else None
-        if kind is None or task.id in getattr(self, "_widened", set()):
-            return specs
-        keep = TASK_TOOLS[kind] | {"work_plan"} | set().union(*(TOOLS_OF.get(k, set()) for k in self._route_intents()))
-        return [s for s in specs if s["function"]["name"] not in INTENT_TOOLS or s["function"]["name"] in keep]
-
-    def _widen(self, name: str, specs: list[dict]) -> None:
-        """(0.12.1) A call to a tool the request that made it did not offer (the names recorded with it: not the set
-        after a work_plan switch in the same message): the task in progress is offered every tool from then on (said
-        once per task)."""
-        task = self.ledger.current() if getattr(self, "ledger", None) is not None else None
-        offered = getattr(self, "_offered", None)
-        if offered is None:                            # (no request recorded: the task's set now)
-            offered = {s["function"]["name"] for s in self._task_specs(specs)}
-        if task is None or name in offered:
-            return
-        if not hasattr(self, "_widened"):
-            self._widened = set()
-        self._widened.add(task.id)
-        log.info("supagent: task %d (%s) called %s, not in its tools: it is offered every tool from now on",
-                 task.id, task.title[:60], name)
+        if kind is None:
+            return ""
+        offered = {s["function"]["name"] for s in getattr(self, "_specs", None) or []}
+        names = (TASK_TOOLS[kind] | set().union(*(TOOLS_OF.get(k, set()) for k in self._route_intents()))) & offered
+        if not names:
+            return ""
+        return "For this task, use first: " + ", ".join(sorted(names)) + " (every other tool stays available)."
 
     def _plan_note(self) -> str:
-        if getattr(self, "ledger", None) is None or not self.ledger.tasks:
-            return ""
+        if getattr(self, "ledger", None) is None or not self.ledger.tasks or self._view_adds_plan():
+            return ""                                  # (0.12.2) the view adds the plan of now: one plan, not two
         return "\nYour work plan (kept by the system):\n" + self.ledger.render(results=True, max_chars=2000)
 
     def _ledger_gaps(self, answer: str, trace: list[dict] | None = None) -> str:

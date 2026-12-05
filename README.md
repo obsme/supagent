@@ -110,7 +110,7 @@ Content-Security-Policy (Talisman nonces).
 ```bash
 # the Python of Superset's virtualenv
 PY=$(head -1 "$(command -v superset)" | sed 's/^#!//')
-$PY -m pip install supagent-0.12.1-py3-none-any.whl           # Superset 6.1: nothing else to install
+$PY -m pip install supagent-0.12.2-py3-none-any.whl           # Superset 6.1: nothing else to install
 ```
 
 One line in `superset_config.py` registers it. It holds no logic:
@@ -152,6 +152,14 @@ row level security filters and dashboards keep them), the AI roles' users moved 
 then on `superset init` makes Editor (Alpha and SQL Lab without deleting, with the knowledge written) and Viewer
 (Gamma without anything that changes something, with the chat) where it made Alpha and Gamma. `--undo` gives Alpha,
 Gamma and the AI roles back, every user's roles as they were. INSTALL.txt, *From 0.9.6.5 to 0.9.6.6*.
+
+## Upgrade from 0.12.1 to 0.12.2
+
+pip install the wheel on every host and restart (tables unchanged, v21). agent.task_contexts and agent.task_tools keep
+the LLM server's prompt cache now (the plan at the end of each call, the same tools in every call); measured again, no
+gain: keep them off. Measured: main suite 152/162 right with the settings off, 150/162 with task_contexts, 149/162
+with task_contexts and task_tools (no fewer tokens re-read, 8-10 % slower: kept off); unit tests 2,581 passed; store
+tests 16 passed on both extension pairs.
 
 ## Upgrade from 0.12.0 to 0.12.1
 
