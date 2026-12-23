@@ -145,6 +145,7 @@ def _loop(engine: Any, key: str, value: dict[str, Any], stop: threading.Event) -
             failures += 1
             if failures in (1, 10) or failures % 100 == 0:
                 log.warning("supagent: worker heartbeat not written (%s)", str(ex)[:300])
+        _tick_reports(engine)
         if stop.wait(HEARTBEAT_S):
             break
     try:
@@ -152,6 +153,35 @@ def _loop(engine: Any, key: str, value: dict[str, Any], stop: threading.Event) -
     except Exception:  # pylint: disable=broad-except
         pass
     engine.dispose()
+
+
+def _tick_reports(engine: Any) -> None:
+    """(0.13.0) No beat runs (or not supagent's schedule): the worker looks for the daily reports due itself, at the same
+    marks as beat (every five minutes of the clock). A report is claimed in the database: never made twice."""
+    try:
+        import sqlalchemy as sa
+        from superset.extensions import celery_app
+
+        from supagent import settings
+        from supagent.light.reports import TICK
+
+        t = _meta()
+        with engine.connect() as conn:
+            last = conn.execute(sa.select(t.c.value).where(t.c.key == TICK)).scalar()
+        if not tick_due(time.time(), float(json.loads(last) if last else 0)):
+            return
+        _write(engine, TICK, json.dumps(time.time()))
+        with _APP["app"].app_context():
+            queue = (settings.get("agent.celery_queue") or "").strip()
+        celery_app.send_task("supagent.reports_tick", **({"queue": queue} if queue else {}))
+    except Exception as ex:  # pylint: disable=broad-except   (the next heartbeat)
+        log.info("supagent: the reports were not looked at (%s)", str(ex)[:200])
+
+
+def tick_due(now: float, last: float) -> bool:
+    """Nobody has looked since this five-minute mark, and beat has had 45 seconds to do it."""
+    mark = now - now % 300
+    return last < mark and now - mark >= 45
 
 
 def _queues_of(consumer: Any) -> list[str]:

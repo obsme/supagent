@@ -65,7 +65,8 @@ def check(force: bool = False) -> None:
     try:
         status = _status(control.run_id)
     except Exception:  # pylint: disable=broad-except   (the database busy: look again later)
-        return
+        control.at = time.time() + 9 * (time.time() - now)       # (0.14.0) a tenth of the time at most waiting for it: SQLite keeps
+        return                                                   # everybody out while this step writes, each look waited 5 seconds
     if status not in (None, "running"):        # stopping, or already marked stopped after STOP_GRACE
         control.stopped = True
         raise LearningStopped("stopped by an admin")

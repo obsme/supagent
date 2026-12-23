@@ -32,7 +32,7 @@ READ_TOOLS = frozenset({"search_dashboards", "get_dashboard_by_uid", "get_dashbo
                         "get_dashboard_panel_queries", "list_datasources", "alerting_rules_read",
                         "alerting_manage_routing", "search_folders", "query_prometheus",
                         "list_prometheus_metric_names", "list_prometheus_label_values", "generate_deeplink",
-                        "list_dashboard_versions"})
+                        "list_dashboard_versions", "get_datasource", "get_datasource_by_uid"})
 WRITE_TOOLS = frozenset({"alerting_rules_write", "update_dashboard"})
 WRITE_OPERATIONS = frozenset({"create"})          # never update, delete: a person does that in Grafana
 DASHBOARD_UID = "sa-d-"                            # the UIDs of the dashboards supagent creates
@@ -139,7 +139,7 @@ async def _call(url: str, headers: dict[str, str], tool: str, args: dict[str, An
 
 
 async def _call_batch(url: str, headers: dict[str, str], items: list[tuple[str, dict[str, Any]]], timeout: float,
-                      concurrency: int) -> list[Any]:
+                      concurrency: int, until: float | None = None) -> list[Any]:
     """Several calls on one session, `concurrency` at a time; a failed one gives its GrafanaError (not raised)."""
     from mcp import ClientSession
     from mcp.client.streamable_http import streamablehttp_client
@@ -153,13 +153,25 @@ async def _call_batch(url: str, headers: dict[str, str], items: list[tuple[str, 
             async def one(tool: str, args: dict[str, Any]) -> Any:
                 async with gate:
                     try:
-                        return _decode(tool, await asyncio.wait_for(session.call_tool(tool, args), timeout))
+                        most = timeout if until is None else min(timeout, until - time.time())
+                        if most <= 0:
+                            return GrafanaError(f"{tool}: not asked, the time given is over")
+                        return _decode(tool, await asyncio.wait_for(session.call_tool(tool, args), most))
                     except GrafanaError as ex:
                         return ex
                     except Exception as ex:  # pylint: disable=broad-except
                         return GrafanaError(f"{tool}: {type(ex).__name__}: {str(ex)[:300]}")
 
             return list(await asyncio.gather(*(one(t, a) for t, a in items)))
+
+
+def _cause(ex: BaseException) -> str:
+    """(0.14.2) What went wrong, not its wrapping ("ExceptionGroup: unhandled errors in a TaskGroup" said nothing)."""
+    every = [ex]                                 # (a group has `exceptions`: Python 3.10 has no BaseExceptionGroup of its own)
+    while any(getattr(x, "exceptions", None) for x in every):
+        every = [y for x in every for y in (getattr(x, "exceptions", None) or (x,))]
+    ex = next((x for x in every if "timeout" in type(x).__name__.lower()), every[0])
+    return f"{type(ex).__name__}: {str(ex)[:300]}"
 
 
 def call(tool: str, args: dict[str, Any] | None = None, *, cached: bool = True) -> Any:
@@ -199,7 +211,7 @@ def call(tool: str, args: dict[str, Any] | None = None, *, cached: bool = True) 
     except ImportError as ex:                     # (0.10.10) said as what to install, not as a server not answering
         raise GrafanaError(NO_MCP_PACKAGE) from ex
     except Exception as ex:  # pylint: disable=broad-except
-        raise GrafanaError(f"the Grafana MCP server did not answer {tool}: {type(ex).__name__}: {str(ex)[:300]}")
+        raise GrafanaError(f"the Grafana MCP server did not answer {tool}: {_cause(ex)}")
     if tool in WRITE_TOOLS:
         with _LOCK:
             _CACHE.clear()
@@ -220,10 +232,10 @@ def _prune(ttl: float) -> None:
         _CACHE.clear()
 
 
-def call_many(items: list[tuple[str, dict[str, Any]]], concurrency: int = 4) -> list[Any]:
+def call_many(items: list[tuple[str, dict[str, Any]]], concurrency: int = 4, until: float | None = None) -> list[Any]:
     """Several reads (the nightly Context build: every dashboard, every rule) on one MCP session, `concurrency` at a
     time, cached as call() caches; each result in order, a GrafanaError (not raised) for a call that failed. Reads
-    only: a write goes through call()."""
+    only: a write goes through call(). `until` (time.time()): the calls not answered by then fail, the others are kept."""
     for tool, _args in items:
         if tool not in READ_TOOLS:
             raise GrafanaError(f"{tool}: not a tool supagent reads with")
@@ -247,11 +259,15 @@ def call_many(items: list[tuple[str, dict[str, Any]]], concurrency: int = 4) -> 
     if todo:
         timeout = float(_setting("grafana.timeout", 20) or 20)
         waves = -(-len(todo) // max(1, concurrency))
+        most, more = timeout * waves + 10, {}
+        if until is not None:
+            more, left = {"until": until}, max(1.0, until - now)
+            timeout, most = min(timeout, left), min(most, left + 3)
         try:
             got = _run(_call_batch(url, headers, [(items[i][0], dict(items[i][1] or {})) for i in todo], timeout,
-                                   concurrency), timeout * waves + 10)
+                                   concurrency, **more), most)
         except Exception as ex:  # pylint: disable=broad-except   (the session itself failed: every call did)
-            got = [GrafanaError(f"the Grafana MCP server did not answer: {type(ex).__name__}: {str(ex)[:300]}")] * len(todo)
+            got = [GrafanaError(f"the Grafana MCP server did not answer: {_cause(ex)}")] * len(todo)
         with _LOCK:
             if ttl > 0:
                 _prune(ttl)
@@ -335,11 +351,18 @@ def _thresholds(fc: dict[str, Any]) -> list[str]:
     out = []
     for s in steps:
         if isinstance(s, dict) and s.get("value") is not None:
-            out.append(f"{s.get('color')} from {s.get('value')}")
+            out.append(f"{str(s.get('color')).replace(' ', '')} from {s.get('value')}")
     return out
 
 
+def _source_said(ds: Any) -> dict[str, Any]:
+    """A panel's datasource: {uid, type}, or only its name (dashboards made before Grafana 8.3)."""
+    return ds if isinstance(ds, dict) else {"uid": ds} if isinstance(ds, str) and ds else {}
+
+
 def _panels(panels: list[Any], row: str | None = None) -> list[dict[str, Any]]:
+    from supagent.light.grafquery import of_documents, words
+
     out: list[dict[str, Any]] = []
     for p in panels or []:
         if not isinstance(p, dict):
@@ -348,14 +371,16 @@ def _panels(panels: list[Any], row: str | None = None) -> list[dict[str, Any]]:
             out += _panels(p.get("panels") or [], row=str(p.get("title") or "") or None)   # collapsed: inside it
             row = str(p.get("title") or "") or None     # (0.11.1) open: Grafana puts its panels after it, top level
             continue
-        fc = p.get("fieldConfig") or {}
-        ds = p.get("datasource") if isinstance(p.get("datasource"), dict) else {}
+        fc = p.get("fieldConfig") if isinstance(p.get("fieldConfig"), dict) else {}
+        ds = _source_said(p.get("datasource"))
         queries = []
         for t in p.get("targets") or []:
             if not isinstance(t, dict) or t.get("hide"):
                 continue
             q = t.get("expr") or t.get("query") or t.get("rawSql") or t.get("expression") or t.get("stringInput")
-            tds = t.get("datasource") if isinstance(t.get("datasource"), dict) else ds
+            tds = _source_said(t.get("datasource")) or ds
+            if of_documents({**t, "datasource": tds}):     # (0.14.2) an empty text is every document, not "no query"
+                q, tds = words(t), {"type": "elasticsearch", **{k: v for k, v in tds.items() if v}}
             if q or t.get("scenarioId"):
                 queries.append({k: v for k, v in {
                     "query": str(q or t.get("scenarioId"))[:1500], "datasource": (tds or {}).get("uid"),
@@ -425,21 +450,28 @@ def condense(raw: Any, folders: dict[str, str] | None = None) -> dict[str, Any]:
 
 
 def _panels_v2(d: dict[str, Any]) -> list[dict[str, Any]]:
+    from supagent.light.grafquery import of_documents, words
+
     out = []
     for key, el in (d.get("elements") or {}).items():
         spec = (el or {}).get("spec") or {}
+        fc = (((spec.get("vizConfig") or {}).get("spec") or {}).get("fieldConfig")) or {}
         queries = []
         for q in (((spec.get("data") or {}).get("spec") or {}).get("queries") or []):
             qs = ((q or {}).get("spec") or {}).get("query") or {}
             body = (qs.get("spec") or {}) if isinstance(qs, dict) else {}
             expr = body.get("expr") or body.get("query") or body.get("rawSql")
-            if expr:
-                queries.append({"query": str(expr)[:1500], "datasource": ((qs.get("datasource") or {}).get("name")),
-                                "kind": qs.get("group")})
+            if of_documents({**body, "datasource": {"type": qs.get("group") if isinstance(qs, dict) else None}}):
+                expr = words(body)
+            if expr and not ((q or {}).get("spec") or {}).get("hidden"):
+                queries.append({k: v for k, v in {
+                    "query": str(expr)[:1500], "datasource": ((qs.get("datasource") or {}).get("name")), "kind": qs.get("group"),
+                    "legend": body.get("legendFormat")}.items() if v})
         viz = (spec.get("vizConfig") or {})
         out.append({k: v for k, v in {"id": spec.get("id") or key, "title": spec.get("title"),
                                       "type": viz.get("group") or viz.get("kind"),
                                       "description (as written in Grafana)": said(spec.get("description"), 300),
+                                      "unit": (fc.get("defaults") or {}).get("unit"), "thresholds": _thresholds(fc) or None,
                                       "queries": queries or None}.items() if v not in (None, "", [])})
     return out
 
@@ -720,6 +752,50 @@ def _at(at: str) -> str:
     return base.isoformat(timespec="seconds")
 
 
+def _documents_then(picked: list[tuple[dict[str, Any], dict[str, Any]]], at: str) -> list[dict[str, Any]]:
+    """(0.14.2) The panels on OpenSearch or Elasticsearch, over the hour that ends at `at`: read in Superset's own database, with the
+    rights of the person who asks (light/reading.py)."""
+    import datetime as dt
+    from types import SimpleNamespace
+
+    from supagent.agent import now
+    from supagent.light import cards, reading
+    from supagent.light.window import Window
+
+    if not picked:
+        return []
+    m = re.fullmatch(r"now(?:-(\d+)([smhdw]))?", at)
+    end = now() if m else dt.datetime.fromisoformat(at.replace("Z", "+00:00")).astimezone().replace(tzinfo=None)
+    if m and m.group(1):
+        end -= dt.timedelta(**{{"s": "seconds", "m": "minutes", "h": "hours", "d": "days", "w": "weeks"}[m.group(2)]: int(m.group(1))})
+    shared = reading.Shared(Window(end - dt.timedelta(hours=1), end, "the hour before"), end)
+    sources, known, out = cards.datasources(), {}, []
+    for d, p in picked:
+        uid = str(d.get("uid") or "")
+        row: dict[str, Any] = {"dashboard": d.get("title"), "panel": p.get("title"), "unit": p.get("unit"), "period": "the hour before",
+                               "query": "; ".join(str(q.get("query")) for q in p.get("queries") or []), "link": d.get("link")}
+        try:
+            if uid not in known:
+                raw = call("get_dashboard_by_uid", {"uid": uid})
+                known[uid] = {str(x.get("id")): x for x in cards._grafana_panels(raw.get("dashboard") or raw, sources)}
+            x = known[uid].get(str(p.get("id"))) or {}
+            spec = {k: v for k, v in {"documents": x.get("documents"), "unit": x.get("unit"), "base": x.get("base"),
+                                      "thresholds": x.get("thresholds") if not x.get("percent") else None}.items() if v}
+            r = reading.read_documents(SimpleNamespace(id=0, system="grafana", board=uid, board_title=d.get("title"), title=p.get("title"), link=None,
+                                                       spec=spec), shared, usual=False) if x.get("documents") else None
+        except Exception as ex:  # pylint: disable=broad-except   (this panel alone)
+            row["error"], r = reading._short(ex), None
+        else:
+            if r is None or not r.lines:
+                row["value"] = (r.reason if r is not None else x.get("why")) or "no data then"
+        for line in (r.lines if r is not None else [])[:5]:
+            color = {"bad": "red", "warn": "orange"}.get(line.color)
+            row.setdefault("series", []).append({k: v for k, v in {"name": line.name, "value": line.value, "color": color, "threshold": line.step}.items() if v not in (None, "")})
+            row["color"] = row.get("color") or color
+        out.append({k: v for k, v in row.items() if v not in (None, "", [])})
+    return out
+
+
 def watch(subject: str = "", dashboard: str = "", at: str = "now", limit: int = 24) -> dict[str, Any]:
     """What the team's Grafana shows about a subject (the panels whose queries select it, or titled with it) or on
     one dashboard, at `at` (now, now-2h, an RFC3339 time): each panel's query run then, its value against the panel's
@@ -759,7 +835,10 @@ def watch(subject: str = "", dashboard: str = "", at: str = "now", limit: int = 
     picked.sort(key=lambda x: -x[0])
     default_ds = str(_setting("grafana.datasource", "") or "")
     todo, skipped = [], 0
+    documents: list[tuple[dict[str, Any], dict[str, Any]]] = []
     for _score, d, p in picked[:max(1, limit)]:
+        if any(re.search("elasticsearch|opensearch", str(q.get("kind") or "")) for q in p.get("queries") or []):
+            documents.append((d, p))
         for q in p.get("queries") or []:
             if q.get("kind") and "prometheus" not in str(q.get("kind")):
                 continue
@@ -790,6 +869,7 @@ def watch(subject: str = "", dashboard: str = "", at: str = "now", limit: int = 
                 row["series"] = top
                 row["color"] = top[0].get("color")
         panels.append({k: v for k, v in row.items() if v not in (None, "", [])})
+    panels += _documents_then(documents, at)
     rank = {"red": 0, "dark-red": 0, "orange": 1, "yellow": 2}
     panels.sort(key=lambda r: (rank.get(str(r.get("color")), 3), str(r.get("dashboard")), str(r.get("panel"))))
     alerts = []

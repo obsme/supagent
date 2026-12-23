@@ -88,7 +88,7 @@ def found(question: str) -> list[dict[str, Any]]:
     all_terms = terms()
     if not all_terms or not (question or "").strip():
         return []
-    text, lower = question, question.lower()
+    lower = question.lower()
     q_words = words(question.replace("_", " "))
     q_codes = set(CODE.findall(question))
     df: dict[str, int] = {}                               # in how many terms a word, a code is

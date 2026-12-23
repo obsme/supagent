@@ -5,8 +5,9 @@
   <aside class="convs" aria-label="Conversations">
     <button id="toggle-convs" class="btn wide" type="button" aria-expanded="false">Conversations</button>
     <button id="new-chat" class="btn primary wide" type="button">New conversation</button>
-    <button id="open-memory" class="btn wide" type="button" title="What the agent remembers for you and the team">Memory</button>
-    <button id="open-notes" class="btn wide" type="button" title="Write down what was said in a meeting, read the team's notes (or type /note ... in the question box)">Notes</button>
+    <button id="open-memory" class="btn wide" type="button"{% if light %} hidden{% endif %} title="What the agent remembers for you and the team">Memory</button>
+    <button id="open-notes" class="btn wide" type="button"{% if light %} hidden{% endif %} title="Write down what was said in a meeting, read the team's notes (or type /note ... in the question box)">Notes</button>
+    {% if light %}<button id="open-reports" class="btn wide" type="button" title="The reports you receive every day">Daily reports</button>{% endif %}
     <input id="conv-search" class="conv-search" type="search" placeholder="Search your chats" aria-label="Search your chats"
            autocomplete="off">
     <ul id="conv-list" class="conv-list"></ul>
@@ -20,7 +21,7 @@
            title="Drag up or down to resize (double-click: back to the default)"><span aria-hidden="true"></span></div>
       <label for="question" class="visually-hidden">Question</label>
       <textarea id="question" rows="2" maxlength="8000"
-                placeholder="Ask about your data: failed jobs, servers, metrics, what a field means&hellip;  (Enter to send, Shift+Enter for a new line)"></textarea>
+                placeholder="{% if light %}Ask about a dashboard or a metric: how is production? failed jobs yesterday&hellip;{% else %}Ask about your data: failed jobs, servers, metrics, what a field means&hellip;{% endif %}  (Enter to send, Shift+Enter for a new line)"></textarea>
       <button type="submit" class="btn primary" id="send">Send</button>
     </form>
   </section>
@@ -82,6 +83,40 @@
     </div>
   </div>
 </div>
+{% if light %}
+<div id="reports-drawer" class="drawer" hidden>
+  <div class="drawer-panel" role="dialog" aria-modal="true" aria-labelledby="reports-h">
+    <button type="button" class="close" id="reports-close" aria-label="Close">&times;</button>
+    <div class="sec-head"><h2 id="reports-h">Daily reports</h2></div>
+    <p>The state of production, read from the dashboards at the time you choose. Each report arrives in its own
+      conversation. You can also ask in the chat: &ldquo;send me a report on Shop servers every weekday at 7:30&rdquo;.</p>
+    <p id="reports-warning" class="banner warn" hidden></p>
+    <ul class="mem-list" id="reports-list"></ul>
+    <div class="edit">
+      <h3>New report on the production dashboards</h3>
+      <div class="actions">
+        <label>Time <input id="report-time" type="time" value="08:00" step="300"></label>
+        <label><input id="report-weekdays" type="checkbox"> Monday to Friday only</label>
+        <label id="report-email-box"><input id="report-email" type="checkbox"> Also by e-mail</label>
+        <button type="button" class="btn primary" id="report-add">Add</button>
+        <span id="report-result" class="result"></span>
+      </div>
+    </div>
+  </div>
+</div>
+<template id="welcome">
+  <div class="welcome">
+    <section class="now" id="now" aria-live="polite" hidden></section>
+    <h1>Ask about production</h1>
+    <p>The agent reads your Superset, Grafana and Kibana dashboards, compares them with their usual values, and says
+       what is unusual. It answers with what you may see.</p>
+    <div class="suggestions">
+      {% for q in light_ask %}<button type="button" class="chip">{{ q }}</button>
+      {% endfor %}
+    </div>
+  </div>
+</template>
+{% else %}
 <template id="welcome">
   <div class="welcome">
     <h1>Ask your data</h1>
@@ -96,6 +131,7 @@
     </div>
   </div>
 </template>
+{% endif %}
 {% endblock %}
 {% block scripts %}<script src="{{ supagent_static('charts.js') }}"{% if csp_nonce is defined %} nonce="{{ csp_nonce() }}"{% endif %}></script>
 <script src="{{ supagent_static('chat.js') }}"{% if csp_nonce is defined %} nonce="{{ csp_nonce() }}"{% endif %}></script>{% endblock %}

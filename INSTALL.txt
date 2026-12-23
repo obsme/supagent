@@ -1,15 +1,21 @@
-supagent 0.12.2 - the AI agent inside Apache Superset
+supagent 0.14.2 - the AI agent inside Apache Superset
 =====================================================
 
 What is in this folder
-  supagent-0.12.2-py3-none-any.whl     the package for Superset 6.1 (pure Python; nothing else to install)
-  supagent-guide.html / .pdf          the guide (install, LLM middleware, learning, screens)
-  supagent-user-guide.html / .pdf     how to use it: every page, button, setting and command
+  supagent-0.14.2-py3-none-any.whl     the package for Superset 6.1 (pure Python; nothing else to install)
+  START-HERE.md                       this file on one page: begin there
+  USER-GUIDE.md                       how to use it every day: the chat, the map, the reports
+  LLM-INPUT-GUIDE.md                  what the LLM is given, and how to keep it small with 100,000 metrics
+  supagent-guide.html, .pdf           the reference of every part (README.md)
+  supagent-user-guide.html, .pdf      USER-GUIDE.md to print or to open without a Markdown reader
   catalog.example.yaml                an example catalog, to adapt
   grafana-wheels/                     mcp and what it needs beyond Superset 6.1 (Grafana, without internet)
   SHA256SUMS                          checksums
 
-Upgrading? From 0.12.1: pip install this wheel on every host, restart; nothing to run: "From 0.12.1 to
+After any step, superset supagent check says what works, what is missing and what to do.
+
+Upgrading? From 0.14.0 or 0.14.1: pip install this wheel on every host and restart (tables unchanged, v23): "From 0.14.1 to 0.14.2" below. From 0.13.x: pip install this wheel on every host, run superset supagent init once (tables v23), restart:
+"From 0.13 to 0.14" below. From 0.12.2: the same, and "From 0.12.2 to 0.13.0" below. THE LIGHT MODE IS ON AFTER IT. From 0.12.1: the same, and "From 0.12.1 to
 0.12.2" below. From 0.12.0: the same, and "From 0.12.0 to 0.12.1" below. From 0.11.9: the same, run superset supagent init once, and "From 0.11.9 to 0.12.0" below. From 0.11.8.3, 0.11.8.2, 0.11.8.1, 0.11.8, 0.11.7, 0.11.6.1, 0.11.6 or 0.11.5: the same, and the sections below. From 0.11.4: the same, and "From 0.11.4 to 0.11.5" below. From 0.11.3: the same, and "From 0.11.3 to 0.11.4" below. From 0.11.1.1: the same, and "From 0.11.1.1 to 0.11.3" below. From 0.11.1: the same, and "From 0.11.1 to 0.11.1.1" below. From 0.11.0: the same, and "From 0.11.0 to 0.11.1" below. From 0.10.12.1: the same, and "From 0.10.12.1 to 0.11.0" below. From 0.10.12: the same, and "From 0.10.12 to 0.10.12.1" below. From 0.10.11.2: the same, and "From 0.10.11.2 to 0.10.12" below. From 0.10.11.1: the same, and "From 0.10.11.1 to 0.10.11.2" below. From 0.10.11: the
 same, and "From 0.10.11 to 0.10.11.1" below. From 0.10.10: the
 same, and "From 0.10.10 to 0.10.11" below. From 0.10.9.2: pip install
@@ -40,7 +46,7 @@ role): three packages must be pinned, or Superset itself does not start (none is
 1. Install in Superset's virtualenv (pip only)
 
    PY=$(head -1 "$(command -v superset)" | sed 's/^#!//')
-   $PY -m pip install supagent-0.12.2-py3-none-any.whl
+   $PY -m pip install supagent-0.14.2-py3-none-any.whl
    Superset 6.1: nothing else is needed (offline too).
 
 2. Register it: one line in superset_config.py (no logic)
@@ -158,7 +164,8 @@ role): three packages must be pinned, or Superset itself does not start (none is
             --enabled-tools search,datasource,prometheus,alerting,dashboard,folder,navigation
       --usage-stats=disabled: mcp-grafana reports usage to Grafana Labs by default. --enabled-tools: only the tool
       families supagent uses. Reading only: add --disable-write and leave grafana.writes off.
-   c. Grafana's service account: Viewer to read; to create alert rules and dashboards, Editor rights on the folders
+   c. Grafana's service account: Viewer to read (its datasources too: the panels on OpenSearch or Elasticsearch are
+      computed from what their datasource says, through Superset's own OpenSearch database); to create alert rules and dashboards, Editor rights on the folders
       they may go to and nothing more (a folder the account may only view: Grafana refuses, nothing is made).
    d. Settings (Settings -> Chat settings, section Grafana: Save, then Test the connection; or superset supagent
       settings --set): grafana.mcp_url (http://mcp-host:8300/mcp), grafana.mcp_token (the server's auth token),
@@ -191,6 +198,45 @@ role): three packages must be pinned, or Superset itself does not start (none is
    wait: grafana.read_new, osd.read_new); a whole search at once. What is switched off leaves the Context and the
    search at once and is no longer read, explained or watched; the agent says it exists and is switched off when a
    question names it. "List now" reads the list again (no AI); every learning does too.
+
+From 0.14.1 to 0.14.2
+---------------------
+1. pip install the wheel on every host and restart the web server, the workers and beat (tables unchanged, v23; no
+   setting changes). To go back: install the wheel you had and restart.
+2. Settings -> What the chat does -> Refresh the dashboards, once: the Grafana panels on OpenSearch or Elasticsearch
+   datasources are then computed. They are read through Superset's own OpenSearch database (osagg): one that holds the
+   same indices, which the person who asks may use. Grafana's service account stays Viewer.
+
+From 0.14.0 to 0.14.1
+---------------------
+pip install the wheel on every host and restart the web server, the workers and beat (tables unchanged, v23; no setting
+changes). Learn now once if repositories or pages of the team are given to the full agent: links it missed are read.
+
+From 0.13 to 0.14
+-----------------
+1. Back up Superset's database.
+2. pip install the wheel on every host, run superset supagent init once (tables v23: one more, supagent_names), restart
+   the web server, the workers and beat.
+3. Settings -> What the chat does -> Refresh the dashboards; Daily learning -> Learn now: the first learning reads the
+   names of the servers, applications, pods... that the map and the search need.
+4. superset supagent check (or Settings -> Is it ready? -> Check everything): do what its lines say.
+superset supagent init says what the role AI Viewer can really read: when an earlier init gave it every database
+(--viewer-data all), it prints EVERY DATABASE and how to take it back.
+Changed: superset supagent mcp serves the six read-only tools of the map in the light mode (--tools all: as before) and
+does not listen beyond the machine without a token (mcp.token) unless started with --behind-gateway. superset supagent
+learn prints lines to read (--json: everything, as before). Going back to 0.13: install its wheel and restart.
+
+From 0.12.2 to 0.13.0
+---------------------
+1. Back up Superset's database.
+2. pip install the wheel on every host, run superset supagent init once (tables v22: two more), restart the web
+   server, the workers and beat.
+3. The light mode is on: the chat reads dashboards and metrics only (Superset, Grafana, Kibana). To keep the full
+   agent: Settings -> What the chat does -> light mode off.
+4. Settings: choose the production dashboards (3 to 5 titles), Refresh the dashboards, then Learn now.
+5. Ask "How is production?", then "send me the production report every day at 8:00".
+Documents: only the page added is read from now on (docs.single_page); the pages read before stay until the document
+is read again. Going back to 0.12.2: install its wheel and restart; the two tables are not read by it.
 
 From 0.12.1 to 0.12.2
 =====================
@@ -400,7 +446,7 @@ From 0.10.12.1 to 0.11.0
     and the backups older than 30 days (the newest kept) are removed: change those settings first to keep more.
   - The Context's pages are written again at the next Context build (Build now, or the nightly one) with their
     relations diagrams; a page that exists waits in Knowledge -> To review for a person's validation.
-  - The user guide: docs/USER-GUIDE.md (in the bundle: supagent-user-guide.html and .pdf).
+  - The user guide: docs/USER-GUIDE.md (in the delivery: USER-GUIDE.md).
   - Measured: main open set 160/162 (2 wrong without a mark, one chain), observability open set on the big model's
     profile 29/29; every page in a browser 25/25; a Context built with the new writer; unit tests 2285.
 

@@ -22,7 +22,7 @@ import datetime as dt
 import logging
 import re
 import time
-from collections import Counter, defaultdict
+from collections import Counter
 from typing import Any
 
 from superset import db

@@ -543,3 +543,88 @@ def test_a_missing_mcp_package_is_said_as_what_to_install(grafana, monkeypatch):
     with pytest.raises(G.GrafanaError, match='pip install "mcp>=1.20,<2"'):
         G.call("search_dashboards", {"query": "x"}, cached=False)
 
+
+
+@pytest.mark.parametrize("kw, words", [({"query": " "}, "the rule's PromQL query"), ({"query": "x" * 2001}, "2000 characters at most"), ({"threshold": float("nan")}, "a finite number"), ({"query": "1 + 1"}, "reads no metric")])
+def test_what_else_a_draft_refuses(grafana, kw, words):
+    from supagent.grafana_rules import RuleError
+
+    with pytest.raises(RuleError, match=words):
+        _draft(**kw)
+
+
+def test_a_draft_already_in_the_folder_by_hand_or_by_its_name(grafana, monkeypatch):
+    from supagent.grafana_rules import RuleError
+
+    _conf, _calls, created = grafana
+    first = _draft(runbook_url="https://wiki.invalid/zqx")
+    assert "runbook_url" in str(first["rule"]) or first["drafted"]
+    assert _draft(runbook_url="https://wiki.invalid/zqx")["already"].startswith("drafted, waiting")
+    from superset.extensions import db
+
+    from supagent.models import GrafanaAction
+
+    db.session.query(GrafanaAction).delete()                                  # its draft is gone, the rule is there
+    db.session.commit()
+    created[first["rule_uid"]] = {"uid": first["rule_uid"], "title": "Zqx errors above 5%", "folder_uid": "zqx-agent"}
+    assert _draft()["already"] == "in Grafana"
+    created.clear()
+    created["by-hand"] = {"uid": "by-hand", "title": "ZQX errors above 5%", "folder_uid": "zqx-agent"}
+    with pytest.raises(RuleError, match="already \\(UID by-hand\\)"):
+        _draft()
+
+
+@pytest.mark.parametrize("answer, value, fires", [
+    ({"data": {"result": [{"value": [1, "NaN"]}]}}, "no data now", None), ({"data": {"result": [{"value": [1, "+Inf"]}, {"value": [1, "x"]}, {"value": [1, "0.5"]}]}}, [0.5], True),
+    ([{"Value": 0.01}], [0.01], False), (G.GrafanaError("away"), "no data now", None)])
+def test_the_value_of_a_draft_now(grafana, monkeypatch, answer, value, fires):
+    """(0.14.2) A ratio with nothing below it answers NaN: kept in the preview, PostgreSQL refused the draft whole."""
+    real = G.call
+
+    def call(tool, *a, **k):
+        if tool == "query_prometheus":
+            if isinstance(answer, Exception):
+                raise answer
+            return answer
+        return real(tool, *a, **k)
+
+    monkeypatch.setattr(G, "call", call)
+    monkeypatch.setattr(G, "notified", lambda labels: (_ for _ in ()).throw(G.GrafanaError("no routes")))
+    out = _draft()["preview"]
+    assert out["value now"] == value and out["would fire now"] is fires and out["notified"] is None
+
+
+@pytest.mark.parametrize("rows, uid", [([{"uid": "p1"}], "p1"), ({"datasources": [{"uid": "p1"}]}, "p1"), ([{"uid": "p1"}, {"uid": "p2"}], None), ([], None)])
+def test_the_datasource_of_the_rules_when_none_is_set(grafana, monkeypatch, rows, uid):
+    from supagent import grafana_rules as R
+
+    grafana[0]["grafana.datasource"] = ""
+    monkeypatch.setattr(G, "call", lambda tool, *a, **k: rows)
+    if uid:
+        assert R._datasource() == uid
+    else:
+        with pytest.raises(R.RuleError, match="set grafana.datasource"):
+            R._datasource()
+
+
+def test_the_panels_that_already_show_the_measure(grafana, monkeypatch):
+    from superset.extensions import db
+
+    from supagent import grafana_rules as R
+    from supagent.models import Memory
+
+    row = Memory(scope="team", status="active", kind="rule", text="Alert when the zqx errors are above 5 %")
+    db.session.add(row)
+    db.session.commit()
+    panel = {"dashboard": "Zqx", "panel": "Errors", "queries": ["zqx_other_ratio"], "link": "http://g/d/1", "score": 3}
+    try:
+        monkeypatch.setattr(G, "similar_panels", lambda *a, **k: [panel])
+        found = [x for x in R.sources("zqx errors", panels=True) if x["source"] == f"memory:{row.id}"][0]
+        assert found["the team's Grafana already shows it"] == [{k: panel[k] for k in ("dashboard", "panel", "queries", "link")}]
+        out = _draft()
+        assert "draft again with their query" in " ".join(out["note"].split()) and out["the team's Grafana shows this measure otherwise"][0]["panel"] == "Errors"
+        monkeypatch.setattr(G, "similar_panels", lambda *a, **k: (_ for _ in ()).throw(G.GrafanaError("away")))
+        assert not any("already shows" in k for x in R.sources("zqx errors", panels=True) for k in x)
+    finally:
+        db.session.delete(row)
+        db.session.commit()

@@ -16,7 +16,7 @@ from superset.extensions import encrypted_field_factory
 
 from supagent.textsafe import SafeString, SafeText
 
-SCHEMA_VERSION = 21
+SCHEMA_VERSION = 23
 
 
 def _now() -> dt.datetime:
@@ -757,10 +757,76 @@ class Triage(db.Model):  # type: ignore[name-defined]
     at = sa.Column(sa.DateTime, default=_now)
 
 
+class BoardCard(db.Model):  # type: ignore[name-defined]
+    """(0.13.0, schema 22) One dashboard, or one panel of a dashboard, of Superset, Grafana or OpenSearch Dashboards:
+    what the light chat finds and reads. Written by light.cards.sync (at start, every hour, with the learning, with
+    "Refresh"), so that a question never waits for a list of dashboards. `uses`: the metrics, indices and fields the
+    panel reads (the relationships a question follows); `spec`: what reads its values."""
+
+    __tablename__ = "supagent_board_card"
+    __table_args__ = (sa.UniqueConstraint("system", "board", "panel", name="uq_supagent_board_card"),)
+    id = sa.Column(sa.Integer, primary_key=True)
+    system = sa.Column(SafeString(16), nullable=False, index=True)    # superset | grafana | osd
+    board = sa.Column(SafeString(190), nullable=False)                # the dashboard's id in its system
+    panel = sa.Column(SafeString(190), nullable=False, default="")    # the panel's id; "": the dashboard itself
+    board_title = sa.Column(SafeString(255))
+    folder = sa.Column(SafeString(255))
+    title = sa.Column(SafeString(255))
+    type = sa.Column(SafeString(64))
+    about = sa.Column(SafeText)
+    uses = sa.Column(sa.JSON)                  # ["metric:<name>", "index:<name>", "field:<index>/<field>"]
+    spec = sa.Column(sa.JSON)
+    link = sa.Column(SafeString(1000))
+    place = sa.Column(sa.Integer)              # its order on the dashboard
+    updated_at = sa.Column(sa.DateTime)        # last modified in its system
+    seen_at = sa.Column(sa.DateTime, default=_now)
+
+
+class Names(db.Model):  # type: ignore[name-defined]
+    """(0.14.0, schema 23) All the names one label (of a source's metrics) or one field (of an index) holds, when they are
+    things (servers, pods...) and more than the dictionary keeps with each label and field. Written by light.names."""
+
+    __tablename__ = "supagent_names"
+    __table_args__ = (sa.UniqueConstraint("source_id", "how", "parent", "name", name="uq_supagent_names"),)
+    id = sa.Column(sa.Integer, primary_key=True)
+    source_id = sa.Column(sa.Integer, nullable=False, index=True)
+    how = sa.Column(SafeString(8), nullable=False)                    # label | field
+    parent = sa.Column(SafeString(255), nullable=False, default="")   # the field's index
+    name = sa.Column(SafeString(255), nullable=False)
+    held = sa.Column(sa.JSON)
+    total = sa.Column(sa.Integer, default=0)
+    read_at = sa.Column(sa.DateTime, default=_now)
+
+
+class Report(db.Model):  # type: ignore[name-defined]
+    """(0.13.0, schema 22) A report a person asked for in the chat ("send me the production status every day at 8"):
+    run once on each of its days by the beat task supagent.reports, as its owner; each run is an answer in the
+    report's own conversation (its history), sent by e-mail too when asked."""
+
+    __tablename__ = "supagent_report"
+    id = sa.Column(sa.Integer, primary_key=True)
+    user_id = sa.Column(sa.Integer, nullable=False, index=True)
+    title = sa.Column(SafeString(255))
+    hour = sa.Column(sa.Integer, nullable=False, default=8)
+    minute = sa.Column(sa.Integer, nullable=False, default=0)
+    days = sa.Column(sa.JSON)                  # [0..6], Monday 0; empty: every day
+    boards = sa.Column(sa.JSON)                # [{"system", "board", "title"}]; empty: every dashboard read
+    language = sa.Column(SafeString(16))       # English | French
+    email = sa.Column(SafeString(255))         # empty: in the chat only
+    enabled = sa.Column(sa.Boolean, default=True)
+    conversation_id = sa.Column(sa.Integer)
+    created_at = sa.Column(sa.DateTime, default=_now)
+    last_day = sa.Column(SafeString(10))       # the local day it last ran for on schedule (once a day)
+    last_at = sa.Column(sa.DateTime)
+    last_status = sa.Column(SafeString(16))    # running | done | error
+    last_error = sa.Column(SafeText)
+    last_seconds = sa.Column(sa.Float)
+
+
 TABLES = [Meta, Setting, Source, KObject, Relation, Run, Change, Conversation, Message, File, Example, Document,
           Entry, EntryVersion, Recipe, QueryStat, Memory, Doc, Chunk, Association, Usage, ContextPage, LLMCall,
           Route, Facet, Tag, Link, Classified, ItemUse, Note, ChartScan, KUnit, KFact, GrafanaAction, DashItem,
-          Overview, Triage]
+          Overview, Triage, BoardCard, Names, Report]
 
 
 def _add_missing_columns(engine: sa.engine.Engine) -> list[str]:

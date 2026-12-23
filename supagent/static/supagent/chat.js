@@ -128,6 +128,34 @@
     box.appendChild(t);
     markList();
     focusInput();
+    glance(0);
+  }
+
+  // (0.14.0) production at a glance on the empty chat: the state, the few unusual things, each a question ready to ask
+  var MARK = { alert: "\u25B2 ", unusual: "\u25B2 ", stale: "\u25B2 ", warning: "\u25B2 ", normal: "\u2713 " }, watching = null;
+  function glance(turn) {
+    clearTimeout(watching);
+    var at = document.getElementById("now");
+    if (!at || current !== null) return;
+    S.chat("GET", "now").then(function (d) {
+      if (!at.isConnected || current !== null || d.error || d.level === "off") return;
+      at.hidden = false;
+      at.className = "now " + d.level;
+      at.replaceChildren.apply(at, [
+        el("div", { class: "now-head" }, [el("strong", { text: (MARK[d.level] || "") + d.title }),
+          el("span", { text: d.level === "none" ? "choose them in Settings" : d.period + (d.until ? ", until " + d.until : "") })]),
+        d.level === "reading" ? el("progress", { max: d.total, value: d.read, "aria-label": "Panels read" }) : null,
+        (d.items || []).length ? el("ul", {}, d.items.map(function (x) {
+          return el("li", {}, [el("button", { type: "button", class: "now-item " + x.state, title: "Ask: " + x.ask, onclick: function () { askThis(x.ask); } }, [
+            el("span", { class: "now-what" }, [el("b", { text: x.title }), x.name ? " " + x.name : "", x.others > 0 ? el("small", { text: " +" + x.others }) : ""]),
+            el("span", { class: "now-text", text: x.text })])]);
+        })) : null,
+        d.more ? el("p", { class: "now-more" }, [el("button", { type: "button", class: "linkish", text: "and " + d.more + " more: ask how production is", onclick: function () { askThis("How is production?"); } })]) : null,
+        (d.together || []).length ? el("p", { class: "now-more", text: "At the same time, " + d.together[0] }) : null,
+        (d.better || []).length ? el("p", { class: "now-more", text: "Better than usual: " + d.better.join("; ") }) : null].filter(Boolean));
+      // while it is being read: every two seconds; then every two minutes as long as the page stays on it
+      watching = setTimeout(function () { glance(turn + 1); }, d.level === "reading" && turn < 60 ? 2000 : 120000);
+    }).catch(function () { /* the chat works without it */ });
   }
 
   // focus: a message to show (a chat found by the search), else the end of the conversation
@@ -224,11 +252,16 @@
     var d = el("details", { class: "steps" });
     if (key !== undefined && openSteps[key]) d.open = true;
     if (key !== undefined) d.addEventListener("toggle", function () { openSteps[key] = d.open; });
-    d.appendChild(el("summary", { text: steps.length + (steps.length === 1 ? " tool call: " : " tool calls: ") +
-                                        steps.map(function (s) { return s.tool; }).join(", ") }));
+    var light = steps.every(function (s) { return DOING[s.tool]; });      // (0.13.0) the light mode: in words
+    d.appendChild(el("summary", { text: light ? "How this was answered (" + steps.reduce(function (n, s) { return n + (s.seconds || 0); }, 0).toFixed(1) + " s)" :
+      steps.length + (steps.length === 1 ? " tool call: " : " tool calls: ") + steps.map(function (s) { return s.tool; }).join(", ") }));
     steps.forEach(function (s) {
+      if (DOING[s.tool] && s.args && s.args.state) {      // (0.13.0) what a follow-up goes on from: not to read
+        s = Object.assign({}, s, { args: Object.assign({}, s.args) });
+        delete s.args.state;
+      }
       var st = el("div", { class: "step " + (s.status || "") }, [
-        el("div", {}, [el("span", { class: "name", text: s.tool }),
+        el("div", {}, [el("span", { class: "name", text: DOING[s.tool] || s.tool }),
           document.createTextNode(s.status === "running" ? "  running…" :
             (s.seconds !== undefined && s.seconds !== null ? "  " + s.seconds + " s" : "") + (s.status === "error" ? "  failed" : ""))])
       ]);
@@ -344,6 +377,13 @@
     }
     card.appendChild(holder);
     show(results.length - 1);
+    if (results[results.length - 1].tool === "read_dashboard" || results[results.length - 1].tool === "read_metric") {
+      var fold = el("details", { class: "figures" }, [el("summary", { text: "All the figures read (" +
+        results.reduce(function (n, r) { return n + (r.row_count || 0); }, 0) + " rows, Excel and CSV)" })]);
+      fold.addEventListener("toggle", function () { if (fold.open) show(results.length - 1); });     // drawn at its real width
+      fold.appendChild(card);
+      return fold;
+    }
     return card;
   }
 
@@ -455,7 +495,7 @@
     });
     [[1, "Helpful"], [-1, "Not helpful"]].forEach(function (p) {
       var b = el("button", { type: "button", class: "fb" + (m.feedback === p[0] ? " on" : ""), text: p[1],
-        title: p[0] === 1 ? "Keep this answer's SQL as an example for similar questions" : "Mark this answer as not helpful",
+        title: document.getElementById("open-reports") ? (p[0] === 1 ? "This answer helped me" : "This answer did not help me") : p[0] === 1 ? "Keep this answer's SQL as an example for similar questions" : "Mark this answer as not helpful",
         onclick: function () {
           var value = m.feedback === p[0] ? 0 : p[0];
           S.chat("POST", "messages/" + m.id + "/feedback", { value: value }).then(function (r) {
@@ -523,10 +563,42 @@
     return node;
   }
 
+  function waited(m) {
+    return m.created_at ? (Date.now() - new Date(String(m.created_at).replace(" ", "T") + "Z")) / 1000 : 99;
+  }
+
   function elapsed(m) {
     if (!m.created_at) return "";
     var secs = Math.round((Date.now() - new Date(String(m.created_at).replace(" ", "T") + "Z")) / 1000);
     return secs >= 0 ? " (" + (secs < 60 ? secs + " s" : Math.floor(secs / 60) + " min " + (secs % 60) + " s") + ")" : "";
+  }
+
+  /* (0.13.0) the light mode's steps in words */
+  var DOING = { find: "Finding the right dashboards", read_dashboard: "Reading the panels", read_metric: "Reading the metric",
+                explain: "Writing the explanation", search: "Looking for other dashboards", report: "Preparing the report" };
+  function doing(step) {
+    var said = DOING[step.tool];
+    if (!said) return "Running " + step.tool + "…";
+    return said + (/^\d+ \/ \d+$/.test(step.result || "") ? " (" + step.result + ")" : "") + "…";
+  }
+
+  /* (0.14.0) the light mode: what one asks next, one click each (under the last answer only: the style hides the others') */
+  function nextView(m) {
+    var state = null;
+    (m.steps || []).forEach(function (s) { if (DOING[s.tool] && s.args && s.args.state) state = s.args.state; });
+    if (!state || m.status !== "done") return null;
+    var fr = !!state.french, asks = [];
+    if ((state.names || []).length) asks = state.names.slice(0, 6);
+    else if ((state.cards || []).length || (state.measures || []).length) {
+      var who = Object.keys(state.where || {}).map(function (k) { return state.where[k]; })[0];
+      if (/\battention\b|\bsurveiller\b/.test(m.content || "")) asks.push(fr ? "Pourquoi ?" : "Why did it happen?");
+      asks.push(fr ? "Et hier ?" : "And yesterday?", fr ? "Depuis lundi ?" : "Since Monday?");
+      if (who) asks.push(fr ? "À quoi est lié " + who + " ?" : "What is " + who + " linked to?");
+    }
+    if (!asks.length) return null;
+    return el("div", { class: "next", role: "group", "aria-label": "Ask next" }, asks.map(function (q) {
+      return el("button", { type: "button", class: "chip", text: q, onclick: function () { askThis(q); } });
+    }));
   }
 
   function fill(node, bubble, m) {
@@ -546,10 +618,15 @@
       var steps = m.steps || [];
       var last = steps[steps.length - 1];
       var what = m.status === "cancelling" ? "Stopping…" : m.status === "pending" ? "Waiting for the agent…" :
-        (last && last.status === "running" ? "Running " + last.tool + "…" : "Thinking…");
+        (last && last.status === "running" ? doing(last) : "Thinking…");
       var label = el("span", { class: "what", text: what + elapsed(m) });
       label.dataset.base = what;
       bubble.appendChild(el("div", { class: "working" }, [el("span", { class: "dots", "aria-hidden": "true" }, [el("i"), el("i"), el("i")]), label]));
+      if (m.content && m.html) {                    // (0.13.0) the figures are read: shown while the explanation is written
+        var early = el("div", { class: "answer early", html: m.html });
+        S.fitTables(early);
+        bubble.insertBefore(early, bubble.firstChild);
+      }
       var uv = understoodView(steps);
       if (uv) bubble.appendChild(uv);
       var pv = planView(steps, true);
@@ -581,6 +658,8 @@
       meta.appendChild(el("span", { class: "stamp", text: "Answered " + S.whenFull(m.finished_at) + (secs >= 0 ? " \u00b7 " + secs + " s" : "") }));
     }
     bubble.appendChild(meta);
+    var nv = nextView(m);
+    if (nv) bubble.appendChild(nv);
     var uv2 = understoodView(m.steps);
     if (uv2) bubble.insertBefore(uv2, bubble.firstChild);
     var pv2 = planView(m.steps, false);
@@ -631,7 +710,7 @@
         if (nearBottom) scrollDown();
       }
       if (/^(pending|running|cancelling)$/.test(m.status)) {
-        polling = setTimeout(function () { poll(id); }, 1500);
+        polling = setTimeout(function () { poll(id); }, waited(m) < 15 ? 500 : 1500);    // (0.13.0) most answers are quick
       } else {
         busy(null);
         focusInput();
@@ -909,23 +988,92 @@
     notes.timer = setTimeout(function () { notes.q = v; loadNotes(true); }, 250);
   });
 
+  // ---------------------------------------------------------------- (0.13.0) the daily reports
+  function reportItem(r) {
+    var said = [r.when, (r.boards || []).length ? r.boards.join(", ") : "the production dashboards"];
+    if (r.email) said.push("e-mail to " + r.email);
+    if (!r.enabled) said.push("paused");
+    var last = !r.last_at ? "Not made yet." : "Last: " + S.when(r.last_at) + (r.last_status === "error" ? " · failed" :
+      r.last_status === "running" ? " · being made" : r.last_seconds ? " · made in " + Math.round(r.last_seconds) + " s" : "");
+    var acts = el("div", { class: "note-acts" });
+    function act(text, run) { acts.appendChild(el("button", { type: "button", class: "linkish", text: text, onclick: run })); }
+    act("Run now", function () {
+      this.disabled = true;
+      S.chat("POST", "reports/" + r.id + "/run", {}).then(function (a) {
+        if (a.error) { loadReports(a.error); return; }
+        document.getElementById("reports-drawer").hidden = true;
+        loadConversations(a.conversation_id);
+      });
+    });
+    if (r.conversation_id) act("Open", function () { document.getElementById("reports-drawer").hidden = true; open(r.conversation_id); });
+    act(r.enabled ? "Pause" : "Resume", function () { S.chat("POST", "reports/" + r.id, { enabled: !r.enabled }).then(function () { loadReports(); }); });
+    acts.appendChild(S.sureButton("Delete", function () { S.chat("DELETE", "reports/" + r.id).then(function () { loadReports(); }); },
+      { ask: "Delete this report?", detail: "The reports already made stay in their conversation." }));
+    return el("li", {}, [el("div", { class: "note-title", text: r.title }), el("div", { class: "note-meta", text: said.join(" · ") }),
+      el("div", { class: "note-meta", text: last }), r.last_error ? el("div", { class: "result bad", text: r.last_error }) : null, acts]);
+  }
+  function loadReports(error) {
+    var res = document.getElementById("report-result");
+    res.textContent = error || ""; res.className = error ? "result bad" : "result";
+    S.chat("GET", "reports").then(function (d) {
+      var ul = document.getElementById("reports-list"), warn = document.getElementById("reports-warning");
+      ul.innerHTML = "";
+      (d.reports || []).forEach(function (r) { ul.appendChild(reportItem(r)); });
+      if (!(d.reports || []).length) ul.appendChild(el("li", { class: "muted", text: "No report yet." }));
+      document.getElementById("report-email-box").hidden = !d.can_email;
+      warn.hidden = d.enabled !== false && d.running;
+      warn.textContent = d.enabled === false ? "The daily reports are off (setting reports.enabled)." :
+        "No scheduler has looked for the reports lately: an administrator must start Celery beat or a worker. Until then, use Run now.";
+    });
+  }
+  if (document.getElementById("open-reports")) {
+    // the page stays open while people talk: the production dashboards are kept ready for the next question
+    var readyAt = Date.now();
+    var keepReady = function () {
+      if (document.visibilityState !== "visible" || Date.now() - readyAt < 235000) return;
+      readyAt = Date.now();
+      S.chat("POST", "prepare", {}).catch(function () { /* the next question reads them itself */ });
+    };
+    setInterval(keepReady, 30000);
+    document.addEventListener("visibilitychange", keepReady);
+    var reportsBox = document.getElementById("reports-drawer");
+    document.getElementById("open-reports").addEventListener("click", function () { reportsBox.hidden = false; loadReports(); });
+    document.getElementById("reports-close").addEventListener("click", function () { reportsBox.hidden = true; });
+    document.addEventListener("keydown", function (ev) { if (ev.key === "Escape") reportsBox.hidden = true; });
+    document.getElementById("report-add").addEventListener("click", function () {
+      S.chat("POST", "reports", { time: document.getElementById("report-time").value, email: document.getElementById("report-email").checked,
+        days: document.getElementById("report-weekdays").checked ? [0, 1, 2, 3, 4] : [] }).then(function (r) { loadReports(r.error); });
+    });
+  }
+
   form.addEventListener("submit", function (ev) { ev.preventDefault(); submit(); });
   input.addEventListener("keydown", function (ev) {
     if (ev.key === "Enter" && !ev.shiftKey && !ev.isComposing && !running) { ev.preventDefault(); submit(); }
   });
   document.getElementById("new-chat").addEventListener("click", welcome);
+  // a question written by another page (the Map): in the box, sent by the user
+  function askedElsewhere() {
+    var m = /^#ask=(.+)$/.exec(window.location.hash);
+    if (!m) return;
+    try { input.value = decodeURIComponent(m[1]).slice(0, 8000); } catch (e) { return; }
+    window.history.replaceState(null, "", window.location.pathname + window.location.search);
+    input.focus();
+  }
+  setTimeout(askedElsewhere, 0);
 
   // in the panel docked on Superset's pages: the conversations behind a button; Superset's pages
   // open in the main page (base target _top), other sites in a new tab
+  // (0.14.0: on a phone too)
+  var convs = document.querySelector(".convs"), toggle = document.getElementById("toggle-convs");
+  var fold = function (open) { convs.classList.toggle("open", open); toggle.setAttribute("aria-expanded", open ? "true" : "false"); };
+  toggle.addEventListener("click", function () { fold(!convs.classList.contains("open")); });
+  list.addEventListener("click", function (ev) { if (ev.target.closest("a")) fold(false); });
+  found.addEventListener("click", function (ev) { if (ev.target.closest("a")) fold(false); });
+  search.addEventListener("input", function () { if (search.value.trim()) fold(true); });
+  document.getElementById("new-chat").addEventListener("click", function () { fold(false); });
+  if (window.innerWidth <= 760) input.placeholder = "Ask: how is production?";
   if (document.body.dataset.embed === "yes") {
     input.placeholder = "Ask about your data (Enter: send, Shift+Enter: new line)";
-    var convs = document.querySelector(".convs"), toggle = document.getElementById("toggle-convs");
-    var fold = function (open) { convs.classList.toggle("open", open); toggle.setAttribute("aria-expanded", open ? "true" : "false"); };
-    toggle.addEventListener("click", function () { fold(!convs.classList.contains("open")); });
-    list.addEventListener("click", function (ev) { if (ev.target.closest("a")) fold(false); });
-    found.addEventListener("click", function (ev) { if (ev.target.closest("a")) fold(false); });
-    search.addEventListener("input", function () { if (search.value.trim()) fold(true); });
-    document.getElementById("new-chat").addEventListener("click", function () { fold(false); });
     document.addEventListener("click", function (ev) {
       var a = ev.target.closest && ev.target.closest("a[href]");
       if (!a || a.target || a.hasAttribute("download")) return;

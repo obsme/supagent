@@ -64,11 +64,14 @@ def _tables(text: str) -> set[str]:
         tree = sqlglot.parse_one(text, read="duckdb")
         ctes = {c.alias_or_name for c in tree.find_all(exp.CTE)}
         names = {t.name for t in tree.find_all(exp.Table) if t.name and t.name not in ctes}
-        if names:
-            return dictionary_names(names)
     except Exception:  # pylint: disable=broad-except
-        pass
-    return promql_metrics(text)
+        names = set()
+    if not names:
+        return promql_metrics(text)
+    try:
+        return dictionary_names(names)
+    except Exception:  # pylint: disable=broad-except   (the dictionary cannot be read: the names as the query has them; a SQL
+        return names                                      # query was read as PromQL, its words taken for metrics)
 
 
 _KNOWN: dict[str, Any] = {"at": 0.0, "stamp": None, "names": frozenset()}

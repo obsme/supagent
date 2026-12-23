@@ -175,6 +175,7 @@ def test_a_profile_made_before_the_window_was_read_is_made_again(ctx, monkeypatc
     settings.set_value("llm.model", "a-model")
     probed = []
     monkeypatch.setattr(L.LLM, "probe", lambda self, save=True: probed.append(1) or {"context": 131072})
+    monkeypatch.setattr(L, "reachable", lambda base=None, timeout=None: (True, ""))      # (0.14.0: a dead server is not probed)
     client = L.LLM()
     old = {"source": "probe", "base": client.base, "model": client.model,
            "at": datetime.datetime.utcnow().isoformat()}                     # 0.10.8's: fresh, but no window

@@ -124,6 +124,12 @@ def _results_of(trace: list[dict]) -> list[dict]:
 
     out = []
     for t in trace:
+        if isinstance(t.get("table"), dict):             # (0.13.0) the figures the light mode read, a row per series
+            rows = t["table"]["rows"]
+            out.append({"tool": t["tool"], "title": t["table"].get("title"), "columns": t["table"]["columns"],
+                        "rows": rows[:RESULT_ROWS], "row_count": len(rows), "truncated": len(rows) > RESULT_ROWS,
+                        "sql": "\n\n".join(t.get("queries") or [])[:8000] or None})
+            continue
         full = t.get("full")
         if not full:
             continue
@@ -396,7 +402,8 @@ def run_answer(message_id: int, taking_over: bool = False) -> bool:
     history: list[dict] = []
 
     def on_step(trace: list[dict]) -> None:
-        if not _save(message_id, steps=_steps_for_page(trace, agent)):
+        early = {"content": agent.partial} if getattr(agent, "partial", "") else {}    # (0.13.0) the figures, before the
+        if not _save(message_id, steps=_steps_for_page(trace, agent), **early):         # LLM's words
             raise Cancelled("stopped by the user")
 
     def should_stop() -> bool:
@@ -410,10 +417,12 @@ def run_answer(message_id: int, taking_over: bool = False) -> bool:
     from supagent.governed.pipeline import make_agent
 
     agent = None
+    report_id = _report_of(msg)                              # (0.13.0) the answer of a daily report
     trace: list[dict] = []
     started = time.time()
     remembered = None
-    try:
+    db.session.close()           # (0.14.1) the rows read above on their own: a rollback of what follows empties the rows
+    try:                         # still held, and an answer that read one of them again was lost
         from supagent.knowledge.memory import remember_now
 
         remembered = remember_now(user_id, question)    # (0.10.9.1) "remember that X": kept as written before the
@@ -424,12 +433,27 @@ def run_answer(message_id: int, taking_over: bool = False) -> bool:
     try:
         with acting_as(username):
             agent = make_agent(username, on_step=on_step, rich_results=True, should_stop=should_stop)
+            light = bool(getattr(agent, "light", False))
             try:
                 with llm_task("answer", user_id=user_id, message_id=message_id):
-                    history = _subject_history(earlier, asked, msg, agent)
-                    answer, trace = agent.ask(question, history)
+                    if light:                            # (0.13.0) no LLM call to tell the subject: the last exchanges
+                        previous = [m for m in earlier if asked is None or m.id < asked.id]
+                        agent.before(previous)
+                        history = [{"role": m.role, "content": str(m.content or "")[:1000]} for m in previous
+                                   if m.status == "done" and m.content][-4:]
+                    else:
+                        history = _subject_history(earlier, asked, msg, agent)
+                    if report_id:
+                        from supagent.light import reports
+
+                        answer, trace = reports.answer(agent, report_id, previous)
+                    else:
+                        answer, trace = agent.ask(question, history)
             finally:
                 agent.close()
+            if light:
+                _finish_light(message_id, conv.id, user_id, question, answer, trace, agent, time.time() - started, should_stop)
+                return True
             if not hasattr(agent, "second_opinion"):     # the classic pipeline's figures: a second computation
                 try:                                     # (test); the governed one checked its plan already
                     from supagent.crosscheck import check as cross_check
@@ -496,8 +520,34 @@ def run_answer(message_id: int, taking_over: bool = False) -> bool:
         _save(message_id, status="error", content=f"The agent could not answer: {detail}",
               finished_at=dt.datetime.utcnow())
     finally:
+        if report_id:
+            try:
+                from supagent.light import reports
+
+                reports.after(report_id, message_id)
+            except Exception:  # pylint: disable=broad-except
+                db.session.rollback()
+                log.warning("supagent: the end of report %s", report_id, exc_info=True)
         db.session.remove()
     return True
+
+
+def _report_of(msg: Any) -> int | None:
+    from supagent.light import enabled, reports
+
+    return reports.of_message(msg) if enabled() else None
+
+
+def _finish_light(message_id: int, conversation_id: int, user_id: int | None, question: str, answer: str, trace: list[dict],
+                  agent: Any, seconds: float, should_stop: Any) -> None:
+    """(0.13.0) The end of a light answer: saved with its table; no LLM call after it (the chat keeps the question as its
+    name, nothing is learned from it)."""
+    if should_stop():
+        raise Cancelled("stopped by the user")
+    if _save(message_id, content=answer, status="done", steps=_steps_for_page(trace, agent), files=[],
+             results=_results_of(trace), finished_at=dt.datetime.utcnow()):
+        _record_usage(message_id, user_id, seconds, getattr(agent, "usage", None) or {}, trace)
+        log.info("supagent: light answer %s: %.1f s, %d LLM call(s)", message_id, seconds, getattr(agent, "calls", 0))
 
 
 def purge_old_chats() -> int:

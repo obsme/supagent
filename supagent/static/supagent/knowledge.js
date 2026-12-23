@@ -1282,6 +1282,7 @@
       return out;
     };
   }
+  var onePage = false;
   function docEditor(x, row) {
     var cell = el("td", { colspan: "8" }), rowEd = el("tr", { class: "editing" }, [cell]);
     var cat = el("input", { type: "text", "aria-label": "Category", placeholder: "category" }); cat.value = x.category || "";
@@ -1308,7 +1309,8 @@
     var save = el("button", { type: "button", class: "btn small primary", text: "Save", onclick: function () {
       var body = { category: cat.value };
       if (x.kind === "url") {
-        body.max_pages = +pages.value; body.refresh_days = +days.value; body.reader = reader.value;
+        if (!onePage) body.max_pages = +pages.value;
+        body.refresh_days = +days.value; body.reader = reader.value;
         Object.assign(body, signIn());
         body.verify_tls = tls.value === "" ? null : tls.value === "yes";
         body.ca_bundle = ca.value; body.files = files.value;
@@ -1326,7 +1328,7 @@
     } });
     cell.appendChild(el("div", { class: "doc-edit" }, [
       el("div", { class: "nm muted", text: x.url || x.title || "" }),
-      el("div", { class: "filters" }, x.kind === "url" ? [cat, el("label", { class: "inline" }, ["Pages ", pages]),
+      el("div", { class: "filters" }, x.kind === "url" ? [cat, onePage ? null : el("label", { class: "inline" }, ["Pages ", pages]),
         el("label", { class: "inline" }, ["Every ", days, " days"]), reader] : [cat]),
       x.kind === "url" ? el("div", { class: "filters" }, [el("span", { class: "muted", text: "Sign-in:" }), auth]) : null,
       x.kind === "url" ? el("div", { class: "filters" }, [tls, ca, files]) : null,
@@ -1628,6 +1630,9 @@
           el("td", { class: "muted", text: x.fetched_at ? S.when(x.fetched_at) : "" }), acts].forEach(function (c) { row.appendChild(c); });
         tb.appendChild(row);
       });
+      onePage = !!d.single_page;                         // (0.13.0) only the page added is read
+      $("doc-pages-box").hidden = onePage; $("doc-one").hidden = !onePage;
+      $("doc-url-label").textContent = onePage ? "Address of the page" : "Address of a page, a site, a wiki space or a repository";
       if (!(d.docs || []).length) tb.appendChild(D.emptyRow(8, "No document yet."));
     });
   }
@@ -1909,7 +1914,7 @@
       if (!$("doc-url").value.trim()) { res.textContent = "write the address first (or upload a file)"; res.className = "result bad"; return; }
       btn.disabled = true;
       var body = { url: $("doc-url").value, category: $("doc-category").value, reader: $("doc-reader").value,
-                   max_pages: +$("doc-pages").value, refresh_days: +$("doc-days").value,
+                   max_pages: onePage ? 1 : +$("doc-pages").value, refresh_days: +$("doc-days").value,
                    auth: { type: $("doc-auth").value, user: $("doc-user").value, header: $("doc-header").value },
                    verify_tls: $("doc-tls").value === "" ? null : $("doc-tls").value === "yes",
                    ca_bundle: $("doc-ca").value, files: $("doc-files").value };

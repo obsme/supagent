@@ -127,7 +127,7 @@ def test_schema_21_tables_and_column(ctx):
     from supagent import models
     from supagent.models import SCHEMA_VERSION, Link, Overview, Triage, create_or_upgrade
 
-    assert SCHEMA_VERSION == 21
+    assert SCHEMA_VERSION >= 21
     assert Overview in models.TABLES and Triage in models.TABLES
     assert Overview.__tablename__ == "supagent_overview" and Triage.__tablename__ == "supagent_triage"
     create_or_upgrade()

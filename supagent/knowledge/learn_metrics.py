@@ -273,14 +273,33 @@ def profile_metric(conn: Any, name: str, meta: Any, kind: str, hours: int, old: 
 PAIRS: dict[str, list[dict[str, Any]]] = {}      # the category pairs of the last series sampled per metric
 
 
-def label_sample(conn: Any, name: str, end_ms: int) -> tuple[dict[str, dict[str, Any]], bool]:
+def brief_profile(conn: Any, name: str, live: int, old: dict[str, Any]) -> tuple[dict[str, Any], dict[str, dict[str, Any]] | None]:
+    """(0.14.0) What the light mode uses of a metric: its series and their labels, no statistics of its values (it reads
+    them at each question). (its stats, its labels when they had to be asked for here). Nothing more is asked of a metric
+    with samples now; one request for the others, whose labels of the last week are read: looking for the day their data
+    ended took eleven, and a platform has hundreds of them."""
+    stats: dict[str, Any] = {**{k: v for k, v in old.items() if k in ("labels", "category_pairs", "data_from", "history_checked_on")},
+                             "profiled_at": dt.datetime.utcnow().strftime("%Y-%m-%d %H:%M UTC"),
+                             "profiled_on": dt.date.today().isoformat(), "brief": True, "series": int(live)}
+    now = conn.now_ms()
+    if live:
+        stats.update(data_to=_iso(now, conn), data_to_ms=int(now))
+        return stats, None
+    labels, _complete = label_sample(conn, name, now, hours=168)
+    if not labels or any(k.startswith("__error") for k in labels):
+        stats["note"] = "no sample in the last week" if not labels else "its labels were not read"
+        labels = {}
+    return stats, labels
+
+
+def label_sample(conn: Any, name: str, end_ms: int, hours: int = 1) -> tuple[dict[str, dict[str, Any]], bool]:
     """Labels and their values from one sample of the metric's series; (labels, complete). The values of two
     category labels seen in the same series (a server with its component, a tenant with its servers: 0.9.6) are kept
     for the metric's stats (PAIRS)."""
     limit = int(settings.get("learn.series_sample"))
     sel = '{__name__="%s"}' % name
     try:
-        series = conn.client.series([sel], end_ms - 3_600_000, end_ms, limit=limit)
+        series = conn.client.series([sel], end_ms - hours * 3_600_000, end_ms, limit=limit)
     except SourceStopped:
         raise
     except Exception as ex:  # pylint: disable=broad-except
@@ -342,7 +361,7 @@ def batch_counts(conn: Any, names: list[str], t_ms: int, failed: dict[str, Any] 
     return {n: found.get(n, 0) for n in names}
 
 
-def batch_labels(conn: Any, counts: dict[str, int], end_ms: int) -> dict[str, tuple[dict[str, dict[str, Any]], bool]]:
+def batch_labels(conn: Any, counts: dict[str, int], end_ms: int, pairs_too: bool = True) -> dict[str, tuple[dict[str, dict[str, Any]], bool]]:
     """The labels of the metrics with a few series (at most SMALL_SERIES), several metrics per
     series request; the others (and a request that fails or is cut) are sampled one by one."""
     limit = int(settings.get("learn.series_sample"))
@@ -377,6 +396,8 @@ def batch_labels(conn: Any, counts: dict[str, int], end_ms: int) -> dict[str, tu
         at = dt.datetime.utcfromtimestamp(end_ms / 1000).isoformat(timespec="seconds")
         for n in g:
             out[n] = (_label_stats(by_name.get(n, []), True), True)
+            if not pairs_too:
+                continue
             try:                                       # what its labels' values say goes together (0.9.6)
                 from supagent.knowledge.datalinks import label_pairs
 
@@ -470,9 +491,11 @@ def learn_history(conn: Any, source: Source, deadline: float, failed: dict[str, 
     return {"history": done, "history_pending": len(todo) - done}
 
 
-def learn_metrics(run: Run, source: Source, database: Any, deadline: float, progress: Any = None) -> dict[str, Any]:
+def learn_metrics(run: Run, source: Source, database: Any, deadline: float, progress: Any = None,
+                  only: list[str] | None = None) -> dict[str, Any]:
     """Learn the metrics of a promagg database until `deadline`; `progress(**counts)` is told what
-    it does as it goes (the run's steps on the settings page)."""
+    it does as it goes (the run's steps on the settings page). (0.13.0) `only`: these metrics, already listed by the
+    light learning (their types known), the others not looked at."""
     from supagent.tools import _promagg_connection
 
     include, exclude = settings.get("learn.metrics"), settings.get("learn.metrics_exclude")
@@ -494,23 +517,31 @@ def learn_metrics(run: Run, source: Source, database: Any, deadline: float, prog
 
     try:
         report(phase="listing the metrics")
-        names = [n for n in conn.list_tables() if matches(n, include, exclude)]
-        listed_all = len(names) <= limit
-        if not listed_all:
+        names = [n for n in conn.list_tables() if matches(n, include, exclude)] if only is None else list(only)
+        listed_all = len(names) <= limit and only is None
+        if len(names) > limit:
             names, out["complete"] = names[:limit], False
+        known_q = db.session.query(KObject).filter_by(source_id=source.id, kind="metric")
+        known = {o.name: o for o in (known_q if only is None else known_q.filter(KObject.name.in_(names or [""])))}
         try:
-            metadata = conn.client.metadata()
+            metadata = conn.client.metadata() if only is None else {
+                n: [{"type": o.metric_type if o.metric_type != "unknown" else None, "unit": o.unit, "help": o.backend_help}]
+                for n, o in known.items()}
         except SourceStopped:
             raise
         except Exception:  # pylint: disable=broad-except
             metadata = {}
-        known = {o.name: o for o in db.session.query(KObject).filter_by(source_id=source.id, kind="metric")}
         # new metrics first, then the ones profiled longest ago
         names.sort(key=lambda n: (n in known, ((known[n].stats or {}).get("profiled_on") or "") if n in known else ""))
         seen_metrics: set[tuple[str, str]] = set()
         seen_labels: set[tuple[str, str]] = set()
         families: dict[str, list[KObject]] = {}
-        due_names = [n for n in names if due(n, known[n].stats if n in known else None, every, today)]
+        def late(n: str) -> bool:
+            """Due, or learned for the light mode alone and now by the whole learning."""
+            st = known[n].stats if n in known else None
+            return due(n, st, every, today) or (only is None and bool((st or {}).get("brief")))
+
+        due_names = [n for n in names if late(n)]
         out["due"] = len(due_names)
         out["new"] = sum(1 for n in names if n not in known)
         report(phase="profiles", listed=len(names), new=out["new"], due=out["due"], profiled=0)
@@ -529,13 +560,19 @@ def learn_metrics(run: Run, source: Source, database: Any, deadline: float, prog
             if counts is None:
                 return                                 # counted one by one
             counted.update(counts)
-            sampled.update(batch_labels(conn, counts, conn.now_ms()))
+            sampled.update(batch_labels(conn, counts, conn.now_ms(), pairs_too=only is None))
+
+        labels_of: dict[str, list[str]] = {}          # (0.13.0) read once: one query per metric held a run of
+        if listed_all:                                # 100,000 names for hours, past its time
+            for parent, label in db.session.query(KObject.parent, KObject.name).filter_by(
+                    source_id=source.id, kind="label").yield_per(5000):
+                labels_of.setdefault(parent, []).append(label)
 
         def keep_labels(metric: str) -> None:
-            seen_labels.update((metric, lb.name) for lb in db.session.query(KObject).filter_by(
-                source_id=source.id, kind="label", parent=metric))
+            seen_labels.update((metric, label) for label in labels_of.get(metric, ()))
 
         name_set = set(names)
+        brief = False
         for name in names:
             seen_metrics.add(("", name))
             old = known.get(name)
@@ -545,7 +582,7 @@ def learn_metrics(run: Run, source: Source, database: Any, deadline: float, prog
                 kind = "histogram"
             facts: dict[str, Any] = {"metric_type": kind, "unit": md.get("unit") or unit_from_name(name),
                                      "backend_help": md.get("help") or None}
-            profile_now = time.time() < deadline and due(name, old.stats if old is not None else None, every, today)
+            profile_now = time.time() < deadline and name in due_set
             if not profile_now:
                 keep_labels(name)
                 if old is None:          # new but no time left: known by name, profiled next run
@@ -570,11 +607,16 @@ def learn_metrics(run: Run, source: Source, database: Any, deadline: float, prog
                     prepare(name)
                 # no metadata, a gauge or a lone "_count"/"_sum" by its name: its samples asked for its type too
                 probe = not md.get("type") and probes_type(name, kind) and not family_part(name, name_set)
-                stats = profile_metric(conn, name, None, kind, hours, (old.stats or {}) if old is not None else {},
-                                       live=counted.get(name), history=False, probe=probe)
+                asked: dict[str, dict[str, Any]] | None = None
+                brief = only is not None and name in counted and not (probe and counted[name])
+                if brief:
+                    stats, asked = brief_profile(conn, name, counted[name], (old.stats or {}) if old is not None else {})
+                else:
+                    stats = profile_metric(conn, name, None, kind, hours, (old.stats or {}) if old is not None else {},
+                                           live=counted.get(name), history=False, probe=probe)
                 end_ms = stats.pop("_end_ms", conn.now_ms())
                 changes, resets = stats.pop("changes", None), stats.pop("resets", None)
-                if probe and "note" not in stats:
+                if probe and not brief and "note" not in stats:
                     said = data_says(name, kind, changes, resets)      # no metadata: the samples say (0.9.5)
                     if said:
                         if said.get("goes_down"):                    # a level, whatever its name says
@@ -584,7 +626,9 @@ def learn_metrics(run: Run, source: Source, database: Any, deadline: float, prog
                             end_ms = stats.pop("_end_ms", end_ms)
                         else:
                             stats["data_says"] = said
-                if "note" in stats:
+                if asked is not None:
+                    labels = asked
+                elif "note" in stats:
                     labels = {}
                 elif name in sampled and counted.get(name) and end_ms >= conn.now_ms() - 600_000:
                     labels = sampled[name][0]
@@ -592,12 +636,14 @@ def learn_metrics(run: Run, source: Source, database: Any, deadline: float, prog
                     labels, _complete = label_sample(conn, name, end_ms)
                 if "quantile" in labels and not name.endswith(FAMILY_SUFFIXES):
                     facts["metric_type"] = kind = "summary"
-                stats["labels"] = sorted(k for k in labels if not k.startswith("__error"))
+                if labels or not brief:                   # (none to read now: those of before stay)
+                    stats["labels"] = sorted(k for k in labels if not k.startswith("__error"))
                 if PAIRS.get(name):                       # what its labels' values say goes together (0.9.6)
                     stats["category_pairs"] = PAIRS.pop(name)
                 obj = upsert(run, source, "metric", "", name, {**facts, "stats": stats})
                 out["profiled"] += 1
-                if out["profiled"] % SYNC_EVERY == 0:      # a long first pass: searchable as it goes
+                if out["profiled"] % SYNC_EVERY == 0 and only is None:      # a long first pass: searchable as it goes (the
+                    #                                        light mode's names are: this read all of them again, twenty times)
                     db.session.commit()
                     _sync_search()
                 for label, lstats in labels.items():
@@ -614,7 +660,11 @@ def learn_metrics(run: Run, source: Source, database: Any, deadline: float, prog
             base = re.sub(r"_(bucket|sum|count)$", "", name)
             if base != name:
                 families.setdefault(base, []).append(obj)
-            db.session.commit()
+            # (0.13.0) a commit per profile, else by 200; (0.14.0) by 200 too when nothing was asked for the metric: a commit
+            # looks at every metric in memory again, the time grew with the square of their number
+            if (profile_now and not brief) or out["metrics"] % 200 == 0:
+                db.session.commit()
+        db.session.commit()
         for base, parts in families.items():
             if len(parts) < 2 and not any(p.name.endswith("_bucket") for p in parts):
                 continue
@@ -623,7 +673,8 @@ def learn_metrics(run: Run, source: Source, database: Any, deadline: float, prog
             for p in parts:
                 relate(fam, p, "family_part", {"family": base}, 1.0)
         report(phase="history", listed=len(names), new=out["new"], due=out["due"], profiled=out["profiled"])
-        out.update(learn_history(conn, source, deadline, fallbacks, report))     # with the time left
+        if only is None:                              # (the light mode does not use it)
+            out.update(learn_history(conn, source, deadline, fallbacks, report))     # with the time left
         out["gone"] = 0
         if listed_all:                                # every metric was listed, even if not all profiled
             out["gone"] += mark_gone(run, source, "metric", seen_metrics)

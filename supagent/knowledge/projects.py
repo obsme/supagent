@@ -1524,6 +1524,9 @@ def kubernetes(units: list[dict[str, Any]]) -> tuple[dict[str, list[dict[str, An
                 items.append((key, value, c["path"], _env_line(by_path[c["path"]]["text"] or "", c["start"], key)))
         for name, value, path, ln in items:
             got = _host_of(str(value))
+            if not got and ADDRESS_VAR.search(name):        # (0.14.1) DB_HOST: orders-db, its port in another variable
+                bare = re.fullmatch(r"([a-z][a-z0-9-]*)(?:\.[a-z0-9-]+\.svc(?:\.[a-z0-9.-]+)?)?", str(value or "").strip())
+                got = (bare.group(1), None, "") if bare else None
             if not got:
                 continue
             host, port, scheme = got

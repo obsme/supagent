@@ -701,7 +701,6 @@ def propose(dry_run: bool = False) -> dict[str, Any]:
                     near_cat.setdefault(cue_key(end), Counter()).update(nc)
     published = {_norm(r["to"]) for r in rels if r["kind"] in ("sends_to", "reads_from")}
     acting = {_norm(r["from"]) for r in rels if r["kind"] != "part_of"}   # (0.10.10) what calls, runs, reads...
-    from supagent.knowledge.consolidate import keys as name_keys
 
     def written_key(name: str, host: bool) -> str:        # (0.10.9.2) a name written another way (case, separators,
         return ("h|" + name_keys(name, "server")["written"]) if host else ("p|" + name_keys(name)["written"])

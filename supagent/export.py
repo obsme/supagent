@@ -162,11 +162,30 @@ class _Tree(HTMLParser):
             self.stack[-1].children.append(data)
 
 
+def list_breaks(text: str) -> str:
+    """Markdown with a blank line before each list: without it a list written right under a sentence (as LLMs often do)
+    is shown as one paragraph with dashes in it. Code blocks are left as they are."""
+    out: list[str] = []
+    fence = in_list = False
+    for line in (text or "").split("\n"):
+        if re.match(r"\s*(?:```|~~~)", line):
+            fence = not fence
+        elif not fence:
+            if not line.strip():
+                in_list = False
+            elif re.match(r" {0,3}(?:[-*+]|1\.)\s+\S", line):
+                if not in_list and out and out[-1].strip():
+                    out.append("")
+                in_list = True
+        out.append(line)
+    return "\n".join(out)
+
+
 def parse_markdown(text: str) -> list[Any]:
     """The blocks of a Markdown text (the extensions of the pages: tables, fenced code, sane lists)."""
     import markdown
 
-    return parse_html(markdown.markdown(text or "", extensions=["tables", "fenced_code", "sane_lists"]))
+    return parse_html(markdown.markdown(list_breaks(text), extensions=["tables", "fenced_code", "sane_lists"]))
 
 
 def parse_html(html: str) -> list[Any]:

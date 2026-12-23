@@ -214,7 +214,8 @@ def _check_select(sql: str, max_rows: int) -> tuple[str, int]:
         stmts = [s for s in sqlglot.parse(sql, read="duckdb") if s is not None]
     except sqlglot.errors.ParseError as ex:
         if "\\n" not in sql and '\\"' not in sql:
-            raise ToolError(f"SQL syntax error: {ex}") from ex
+            said = re.sub(r"\x1b\[[0-9;]*m", "", str(ex))     # (0.14.1) without the terminal's underline codes
+            raise ToolError(f"SQL syntax error: {said}") from ex
         return _check_select(sql.replace("\\n", "\n").replace('\\"', '"'), max_rows)
     if len(stmts) != 1 or not isinstance(stmts[0], (exp.Select, exp.Union)):
         raise ToolError("give exactly one SELECT statement")
@@ -1708,7 +1709,11 @@ def _promagg_connection(database: Any) -> Any:
     _args, kwargs = PromAggDialect().create_connect_args(make_url(database.sqlalchemy_uri_decrypted))
     extra = database.get_extra() or {}
     kwargs.update((extra.get("engine_params") or {}).get("connect_args") or {})
-    return promagg.connect(**kwargs)
+    conn = promagg.connect(**kwargs)
+    pinned = str(_setting("agent.now", "") or "").strip()
+    if pinned and not getattr(conn, "fixed_now", None):       # (0.14.0) data that ends in the past: the learning too reads it at its own now
+        conn.fixed_now = pinned
+    return conn
 
 
 def _metrics_database(ref: str | int | None) -> Any:

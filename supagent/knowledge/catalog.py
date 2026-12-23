@@ -442,6 +442,12 @@ def restore_entry(entry_id: int, version: int, by: str) -> Any:
     return e
 
 
+def unknown_sections(text: str) -> list[str]:
+    """The parts of a catalog file that no one reads: a rule written there would be lost without a word."""
+    data = yaml.safe_load(text) or {}
+    return sorted(str(k) for k in data if k not in ("glossary", "indices", "metrics", "checks"))
+
+
 def import_catalog(text: str, by: str = "", mode: str = "merge") -> dict[str, int]:
     """A whole catalog (YAML) split into entries. merge: entries of the same title are
     updated, others added; replace: the structured entries not in the file are deleted too."""

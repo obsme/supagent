@@ -4,6 +4,7 @@ roles set up once per test session."""
 from __future__ import annotations
 
 import os
+import sys
 import tempfile
 
 import pytest
@@ -20,6 +21,9 @@ TESTING = True
 SUPAGENT_AGENT_ROUTER = False          # the router's LLM call only in its own tests (scripted LLMs elsewhere)
 SUPAGENT_KNOWLEDGE_APPLY_BACKGROUND = False   # saves apply at once (the background has its own test)
 SUPAGENT_MAP_HINTS_BACKGROUND = False         # the map's sentences read at once (the background has its own test)
+SUPAGENT_LIGHT_ENABLED = False                # (0.13.0) the full agent here; the light mode in tests/light
+SUPAGENT_LEARN_ESSENTIAL_ONLY = False
+SUPAGENT_DOCS_SINGLE_PAGE = False
 from supagent import init_app as FLASK_APP_MUTATOR
 ''')
 os.environ["SUPERSET_CONFIG_PATH"] = _CONFIG
@@ -59,6 +63,65 @@ def app():
         db.session.remove()
         import supagent.governed.pipeline  # noqa: F401  (imported once as the app does: before any test patches)
     yield app                    # no context held open: every request and test has its own g
+
+
+@pytest.fixture(autouse=True)
+def own_past():
+    """What a test read of the past (kept an hour, light.reading) says nothing to the next one."""
+    reading = sys.modules.get("supagent.light.reading")
+    if reading is not None:
+        reading._PAST.clear()
+        reading._SLOW.clear()
+    yield
+
+
+@pytest.fixture(scope="module", autouse=True)
+def own_tables(request):
+    """Each file begins with supagent's tables as the installation leaves them: what another file left there (a run still
+    open, a setting, a fact) decides nothing, whatever the order the files run in."""
+    # (all the tests of the file, not its first one: else what the others leave would be taken for the installation's state)
+    if not _FIRST and not any({"app", "ctx"} & set(getattr(i, "fixturenames", ())) for i in request.session.items if getattr(i, "module", None) is request.module):
+        yield
+        return
+    app = request.getfixturevalue("app")
+    with app.app_context():
+        from superset.extensions import db
+
+        tables = [t for t in reversed(db.metadata.sorted_tables) if t.name.startswith("supagent_")]
+        db.session.rollback()
+        if not _FIRST:
+            _FIRST.update({t.name: [dict(r._mapping) for r in db.session.execute(t.select())] for t in tables})
+        else:
+            for t in tables:
+                db.session.execute(t.delete())
+            for t in reversed(tables):
+                if _FIRST.get(t.name):
+                    db.session.execute(t.insert(), _FIRST[t.name])
+            db.session.commit()
+            _forget()
+        db.session.remove()
+    yield
+
+
+def _forget() -> None:
+    """What the modules keep in memory of the tables (they compare counts and dates, the same again after a reset)."""
+    import sys
+
+    for name, module in list(sys.modules.items()):
+        kept = getattr(module, "_CACHE", None) if name.startswith("supagent") else None
+        if isinstance(kept, dict):
+            if "at" in kept or "stamp" in kept:
+                kept.update({k: v for k, v in (("at", 0.0), ("stamp", None)) if k in kept})
+            else:
+                kept.clear()
+    entities = sys.modules.get("supagent.light.entities")
+    if entities is not None:                                 # the map and the names of the servers with their domain
+        entities._SHORT = {}
+        entities._STATE.update(atlas=None, checked=0.0)
+        entities._NEAR.clear()
+
+
+_FIRST: dict[str, list[dict]] = {}
 
 
 @pytest.fixture()

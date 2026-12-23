@@ -20,6 +20,7 @@ from superset.extensions import celery_app
 
 log = logging.getLogger(__name__)
 _PING: dict[str, Any] = {"at": 0.0, "ok": False}
+REPORTS_KEY = "supagent-reports"
 BEAT_KEY = "supagent-learn-tick"
 TAKEOVER_S = 15.0              # auto: a question no worker started in this time is answered here
 
@@ -242,9 +243,42 @@ def learn_tick() -> None:
             db.session.rollback()
             log.exception("supagent: the knowledge store was not kept in step")
         from supagent.knowledge.context import build_then_classify, context_due
+        from supagent.light.learning import essential
 
-        if context_due():                    # the nightly Context, after the day's learning, then the categories
+        if not essential() and context_due():       # the nightly Context, after the day's learning, then the categories
             build_then_classify(reason="schedule")
+    finally:
+        db.session.remove()
+
+
+@celery_app.task(name="supagent.reports_tick", ignore_result=True)
+def reports_tick() -> None:
+    """(0.13.0) Every five minutes: the daily reports due, each run on its own."""
+    from superset import db
+
+    from supagent.light import reports
+
+    try:
+        for rid in reports.tick():
+            report_run.apply_async(args=[rid], **_queue())
+    except Exception:  # pylint: disable=broad-except   (the next tick)
+        db.session.rollback()
+        log.exception("supagent: the reports' tick")
+    finally:
+        db.session.remove()
+
+
+@celery_app.task(name="supagent.report_run", ignore_result=True)
+def report_run(report_id: int) -> None:
+    from superset import db
+
+    from supagent.light import reports
+
+    try:
+        reports.run(report_id)
+    except Exception:  # pylint: disable=broad-except
+        db.session.rollback()
+        log.exception("supagent: report %s", report_id)
     finally:
         db.session.remove()
 
@@ -253,6 +287,7 @@ def add_beat_schedule() -> None:
     """Add the hourly tick to Superset's beat schedule (kept with what the config defines)."""
     schedule = dict(celery_app.conf.beat_schedule or {})
     schedule[BEAT_KEY] = {"task": "supagent.learn_tick", "schedule": crontab(minute=7)}
+    schedule[REPORTS_KEY] = {"task": "supagent.reports_tick", "schedule": crontab(minute="*/5")}
     celery_app.conf.beat_schedule = schedule
 
 

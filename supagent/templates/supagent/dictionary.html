@@ -1,14 +1,16 @@
 {% extends "supagent/base.html" %}
 {% block title %}Data dictionary{% endblock %}
 {% block content %}
-<div class="dict">
+<div class="dict{% if light %} light{% endif %}">
   <section class="dict-head">
     <div class="sec-head"><h1>Data dictionary</h1>
       <button type="button" class="info" aria-controls="x-dict" aria-label="About the Data dictionary">i</button></div>
-    <div class="explain" id="x-dict">Everything the agent knows and uses in its answers: what the team wrote (the catalog,
+    <div class="explain" id="x-dict">{% if light %}What the chat uses beside your dashboards: the pages of your team
+      (<b>Documents and sites</b>), your definitions (<b>Catalog</b>), your notes, and the names of the metrics and
+      fields it learned (<b>Data</b>). The parts of the full agent are hidden while the light mode is on.{% else %}Everything the agent knows and uses in its answers: what the team wrote (the catalog,
       the team memory, the documents and sites, the notes), the Context written from it, and what the agent learns
       every day from the data and the chats. Texts marked <span class="badge llm">AI-written</span> are the LLM's until
-      an admin approves or corrects them.</div>
+      an admin approves or corrects them.{% endif %}</div>
     <details id="sources-box" class="sources-box">
       <summary id="sources-line">Databases</summary>
       <div id="sources" class="sources"></div>
@@ -16,7 +18,7 @@
   </section>
 
   <nav class="maintabs" role="tablist" aria-label="Data dictionary">
-    <button type="button" role="tab" data-tab="review" class="admin-only">To review <span class="count" id="review-count" hidden></span></button>
+    <button type="button" role="tab" data-tab="review" class="admin-only full-only">To review <span class="count" id="review-count" hidden></span></button>
     <button type="button" role="tab" data-tab="knowledge">Knowledge</button>
     <button type="button" role="tab" data-tab="data">Data</button>
     <button type="button" role="tab" data-tab="search">Search</button>
@@ -35,14 +37,14 @@
   <section id="tab-knowledge" class="tab" hidden>
     <nav class="subnav" aria-label="Knowledge">
       <button type="button" data-sub="catalog">Catalog</button>
-      <button type="button" data-sub="memory">Team memory</button>
+      <button type="button" data-sub="memory" class="full-only">Team memory</button>
       <button type="button" data-sub="docs">Documents and sites</button>
       <button type="button" data-sub="notes">Notes</button>
-      <button type="button" data-sub="context">Context</button>
-      <button type="button" data-sub="learned">Learned by the agent</button>
-      <button type="button" data-sub="categories" class="admin-only">Categories</button>
-      <button type="button" data-sub="overview" class="admin-only">Overview</button>
-      <button type="button" data-sub="map">System map</button>
+      <button type="button" data-sub="context" class="full-only">Context</button>
+      <button type="button" data-sub="learned" class="full-only">Learned by the agent</button>
+      <button type="button" data-sub="categories" class="admin-only full-only">Categories</button>
+      <button type="button" data-sub="overview" class="admin-only full-only">Overview</button>
+      <button type="button" data-sub="map" class="full-only">System map</button>
     </nav>
 
     <div id="sub-catalog" class="sub" hidden>
@@ -106,13 +108,13 @@
         domain is in the setting docs.allowed_domains (Settings).</div>
       <div class="add-box admin-only">
         <div class="fields two">
-          <label class="field field-wide"><span>Address of a page, a site, a wiki space or a repository</span>
+          <label class="field field-wide"><span id="doc-url-label">Address of a page, a site, a wiki space or a repository</span>
             <input type="text" id="doc-url" placeholder="https://wiki.example.com/display/OPS/Runbooks"></label>
           <label class="field"><span>Read as</span><select id="doc-reader">
             <option value="">Detected from the address</option><option value="web">Web page or site</option>
             <option value="confluence">Confluence wiki</option><option value="bitbucket">Bitbucket repository</option></select></label>
           <label class="field"><span>Category</span><input type="text" id="doc-category" placeholder="e.g. Runbooks"></label>
-          <label class="field"><span>Pages or files at most</span><input type="number" id="doc-pages" value="2000" min="1" max="50000"></label>
+          <label class="field" id="doc-pages-box"><span>Pages or files at most</span><input type="number" id="doc-pages" value="2000" min="1" max="50000"></label>
           <label class="field"><span>Read again every (days)</span><input type="number" id="doc-days" value="7" min="1"></label>
           <label class="field"><span>Sign-in</span><select id="doc-auth">
             <option value="">None (a public site)</option><option value="bearer">Token (Bearer)</option>
@@ -137,6 +139,7 @@
           what they may see.</p>
         <div class="actions">
           <button type="button" class="btn primary" id="doc-add">Add</button>
+          <span id="doc-one" class="muted small-note" hidden>Only this page is read: not the pages under it, nor the ones it links to.</span>
           <label class="btn" for="doc-file">Upload a file</label>
           <input type="file" id="doc-file" accept=".txt,.md,.markdown,.html,.htm,.csv,.json,.yaml,.yml,.rst,.adoc" hidden>
           <span id="doc-result" class="result"></span>
@@ -146,7 +149,7 @@
         <thead><tr><th>Document</th><th>Category</th><th class="num">Pages</th><th class="num">Size</th>
           <th class="num">In the search</th><th>State</th><th>Read</th><th></th></tr></thead>
         <tbody></tbody></table></div>
-      <div class="admin-only">
+      <div class="admin-only full-only">
         <div class="sec-head dash-title"><h3>Dashboards and visualizations</h3>
           <button type="button" class="info" aria-controls="x-dash" aria-label="About the dashboards">i</button></div>
         <div class="explain" id="x-dash">The dashboards of the team's Grafana and OpenSearch Dashboards that the agent
@@ -390,8 +393,8 @@
   <section id="tab-data" class="tab" hidden>
     <nav class="subnav" aria-label="Data">
       <button type="button" data-sub="browse">Browse</button>
-      <button type="button" data-sub="relations">Relations</button>
-      <button type="button" data-sub="changes">Changes</button>
+      <button type="button" data-sub="relations" class="full-only">Relations</button>
+      <button type="button" data-sub="changes" class="full-only">Changes</button>
     </nav>
     <div id="sub-browse" class="sub" hidden>
       <form id="filters" class="filters" autocomplete="off">

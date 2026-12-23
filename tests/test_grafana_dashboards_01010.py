@@ -377,3 +377,59 @@ def test_a_panel_query_prometheus_cannot_parse_is_refused(grafana, monkeypatch):
         _draft(panels=bad)
     assert db.session.query(GrafanaAction).count() == 0
 
+
+
+ONE = PANELS[0]
+
+
+@pytest.mark.parametrize("panel, why", [("text", "an object with a title"), ({**ONE, "title": "x"}, "3 to 190 characters"), ({**ONE, "queries": []}, "PromQL queries"), ({**ONE, "queries": ["z" * 2001]}, "a query of 2000 characters"),
+                                        ({**ONE, "queries": ["1 + 1"]}, "reads no metric"), ({**ONE, "thresholds": [float("inf")]}, "finite thresholds"), ({**ONE, "thresholds": ["high"]}, "thresholds are numbers"),
+                                        ({"title": "Zqx note", "type": "text"}, "a text panel's content")])
+def test_what_a_panel_refuses(grafana, panel, why):
+    from supagent.grafana_rules import RuleError
+
+    with pytest.raises(RuleError, match=why):
+        _draft(panels=[panel])
+
+
+def test_a_panel_as_it_is_kept(grafana):
+    from supagent import grafana_dashboards as D
+
+    assert D._panel({"title": "Zqx note", "type": "text", "content": "Read this first."}, 1, "prom1") == {"title": "Zqx note", "type": "text", "content": "Read this first."}
+    out = D._panel({**ONE, "queries": ["zqx_requests_total", "zqx_errors_total"], "legend": "requests", "thresholds": 5, "description": "What the shop gets."}, 1, "prom1")
+    assert out["legends"] == ["requests", ""] and out["thresholds"] == [5.0] and out["description"] == "What the shop gets."
+
+
+@pytest.mark.parametrize("fault, words", [("folder", "the folder:"), ("uid", "of that UID is in Grafana already"), ("back", None), ("shape", None)])
+def test_an_approval_when_grafana_changed_meanwhile(grafana, monkeypatch, fault, words):
+    """Its folder gone or its UID taken: refused and said. Made but not read back: it stays made, and that is said."""
+    from superset.extensions import db
+
+    from supagent import grafana_dashboards as D
+    from supagent.grafana_rules import RuleError
+    from supagent.models import GrafanaAction
+
+    row = db.session.get(GrafanaAction, _draft()["drafted"])
+    real, seen = G.call, []
+
+    def call(tool, *a, **k):
+        if tool == "get_dashboard_by_uid":
+            seen.append(1)
+            if fault == "uid":
+                return {"dashboard": {}}
+            if len(seen) == 2:
+                if fault == "back":
+                    raise G.GrafanaError("away")
+                return "no dashboard"
+        return real(tool, *a, **k)
+
+    monkeypatch.setattr(G, "call", call)
+    if fault == "folder":
+        monkeypatch.setattr(D, "resolve_folder", lambda uid: (_ for _ in ()).throw(RuleError("it is gone")))
+    if words:
+        with pytest.raises(RuleError, match=words):
+            D.approve_row(row, "admin")
+        assert row.status == "failed" and row.decided_by == "admin"
+    else:
+        out = D.approve_row(row, "admin")
+        assert row.status == "created" and ("not read back" if fault == "back" else "") in str(out["differences"]) and out["differences"]

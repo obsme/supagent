@@ -152,3 +152,52 @@ def test_a_grafana_mcp_server_is_never_offered_whole(ctx, tickets_server, grafan
             "tool error: unknown MCP tool")
     finally:
         mcp_sources._CACHE.clear()
+
+
+@pytest.mark.parametrize("held, names", [('[{"name": "a", "transport": "sse"}]', ["a"]), ("{not json", []), ("{}", []), (["text", {"name": "Bad Name", "transport": "sse"}, {"name": "b", "transport": "ftp"}, {"name": "c", "transport": "stdio"}], ["c"])])
+def test_the_servers_as_an_admin_wrote_them(ctx, monkeypatch, held, names):
+    from supagent import mcp_sources as M, settings
+
+    real = settings.get
+    monkeypatch.setattr(settings, "get", lambda key: held if key == "mcp.servers" else real(key))
+    assert [s["name"] for s in M.servers()] == names
+
+
+def test_only_the_tools_wanted_and_a_header_with_the_user(configured):
+    from supagent import mcp_sources as M
+
+    configured["mcp.servers"][0]["tools"] = ["count_tickets"]
+    configured["mcp.servers"][0]["headers"] = {"X-User": "{username}"}
+    assert [t.name for t in M.tools("alice")] == ["tickets_count_tickets"]
+    assert M._connection(configured["mcp.servers"][0], "alice")["headers"] == {"X-User": "alice"}
+
+
+def test_a_check_that_fails_gives_no_tool(ctx, monkeypatch):
+    import sys
+
+    from superset.extensions import security_manager
+
+    from supagent import mcp_sources as M
+
+    monkeypatch.setattr(security_manager, "find_user", lambda **kw: 1 / 0)
+    assert M._allowed({"roles": ["Admin"]}, "alice") is False and M._allowed({}, "alice") is True
+    monkeypatch.setitem(sys.modules, "langchain_mcp_adapters.client", None)                  # not installed
+    assert M.available() is False
+
+
+@pytest.mark.parametrize("given, text", [(("a", {"more": 1}), "a"), ([{"type": "text", "text": "a"}, {"type": "text", "text": "b"}], "a\nb"), ({"n": 3}, '{"n": 3}'), ([1, 2], "[1, 2]"), (7, "7"), (ValueError("no such team"), "tool error: ValueError: no such team")])
+def test_what_a_tool_gives_as_text(monkeypatch, given, text):
+    import types
+
+    from supagent import mcp_sources as M
+
+    async def ainvoke(args):
+        if isinstance(given, Exception):
+            raise given
+        return given
+
+    schema = types.SimpleNamespace(model_json_schema=lambda: {"type": "object", "properties": {"team": {}}})
+    monkeypatch.setattr(M, "tools", lambda username: [types.SimpleNamespace(name="t_x", metadata={}, ainvoke=ainvoke, args_schema=schema, description="d")])
+    assert M.call("alice", "t_x", {}) == text and M.call("alice", "t_y", {}) == "tool error: unknown MCP tool t_y"
+    assert M.specs("alice")[0]["function"]["parameters"]["properties"] == {"team": {}}
+    assert M._schema(types.SimpleNamespace(args_schema=None)) == {"type": "object", "properties": {}}

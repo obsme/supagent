@@ -21,7 +21,8 @@
   <a class="brand" href="/" title="Back to Superset">Superset</a>
   <span class="sep" aria-hidden="true"></span>
   <nav class="tabs" aria-label="Chat">
-    {% if nav.can_chat %}<a href="{{ url_for('ChatView.index') }}" class="{{ 'on' if nav.active == 'chat' }}">Chat</a>{% endif %}
+    {% if nav.can_chat %}<a href="{{ url_for('ChatView.index') }}" class="{{ 'on' if nav.active == 'chat' }}">Chat</a>
+    <a href="{{ url_for('ChatView.map_page') }}" class="{{ 'on' if nav.active == 'map' }}">Map</a>{% endif %}
     {% if nav.can_dictionary %}<a href="{{ url_for('KnowledgeView.index') }}" class="{{ 'on' if nav.active == 'dictionary' }}">Data dictionary</a>{% endif %}
     {% if nav.is_admin %}<a href="{{ url_for('AdminView.index') }}" class="{{ 'on' if nav.active == 'admin' }}">Settings</a>
     <a href="{{ url_for('AdminView.usage') }}" class="{{ 'on' if nav.active == 'usage' }}">LLM usage</a>{% endif %}

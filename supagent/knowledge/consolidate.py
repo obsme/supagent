@@ -37,7 +37,7 @@ import unicodedata
 from collections import defaultdict
 from functools import lru_cache
 from difflib import SequenceMatcher
-from typing import Any, Callable, Iterable
+from typing import Any, Iterable
 
 from superset import db
 
@@ -742,6 +742,3 @@ def merge_suggested(by: str, category: str | None = None) -> int:
     db.session.commit()
     return n
 
-
-def _callable(x: Any) -> Callable[..., Any] | None:      # (for tests: a scripted LLM)
-    return x if callable(getattr(x, "chat", None)) else None

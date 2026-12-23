@@ -12,7 +12,7 @@ rm -rf build "$OUT" "$OUT.zip" dist/*.whl
 "$WHEEL_PY" -m pip wheel -q --no-deps -w dist .
 "$PY" lab/make_guide.py --out "$OUT"
 cp dist/supagent-$VER-py3-none-any.whl "$OUT/"
-cp examples/catalog.example.yaml INSTALL.txt "$OUT/"
+cp examples/catalog.example.yaml INSTALL.txt docs/START-HERE.md docs/USER-GUIDE.md docs/LLM-INPUT-GUIDE.md "$OUT/"   # (0.14.2: the pages too)
 [ -n "${GRAFANA_WHEELS:-}" ] && cp -r "$GRAFANA_WHEELS" "$OUT/grafana-wheels"   # (0.10.10) mcp offline
 (cd "$OUT" && find . -type f ! -name SHA256SUMS | sed "s|^./||" | sort | xargs sha256sum > SHA256SUMS)
 (cd dist && "$PY" -c "import shutil; shutil.make_archive('supagent-$VER', 'zip', '.', 'supagent-$VER')")

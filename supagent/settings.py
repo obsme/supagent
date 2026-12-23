@@ -26,6 +26,44 @@ class Spec:
 
 
 SPECS: list[Spec] = [
+    # ---- (0.13.0) the light mode: dashboards and metrics only, one or two LLM calls a question (supagent.light)
+    Spec("light.enabled", True, "bool", "Dashboards and metrics only: the chat finds the right dashboard, panel, metric "
+         "or index field, reads its values, compares them with the usual ones and says it in a few lines (one or two "
+         "LLM calls, no work plan). Off: the full agent (investigations, SQL, charts, alerts, notes), slower"),
+    Spec("light.superset", True, "bool", "Read the Superset dashboards"),
+    Spec("light.grafana", True, "bool", "Read the Grafana dashboards (needs grafana.mcp_url)"),
+    Spec("light.kibana", True, "bool", "Read the Kibana / OpenSearch Dashboards dashboards (needs osd.url); their "
+         "values are read in the OpenSearch database of Superset that has their indices"),
+    Spec("light.metrics", True, "bool", "Also read one metric or one index field asked for by its name or its meaning, "
+         "when no dashboard shows it"),
+    Spec("light.status_boards", [], "list", "Production dashboards: their titles, one per line. They answer \"how is "
+         "production?\" and make the daily report. Empty: those whose title says production, health, status or overview"),
+    Spec("light.prepare", True, "bool", "When someone opens the chat, read the production dashboards for them at once: \"how is "
+         "production?\" is then answered without waiting"),
+    Spec("light.read_seconds", 30, "int", "Seconds the panels of one question may take to be read; those not read by "
+         "then are said, never waited for"),
+    Spec("light.max_panels", 24, "int", "Panels read for one question at most (a report: all of them)"),
+    Spec("light.threads", 6, "int", "Panels read at the same time"),
+    Spec("light.max_llm_calls", 2, "int", "LLM calls for one question at most (one when the values read first are "
+         "enough)"),
+    Spec("light.llm_timeout", 120, "int", "Seconds to wait for the LLM in the light mode; after that the figures are "
+         "given without its text"),
+    Spec("light.answer_tokens", 350, "int", "Length of an answer at most, in tokens"),
+    Spec("light.context_tokens", 3000, "int", "Tokens of data given to the LLM with a question at most (the unusual "
+         "values first)"),
+    Spec("light.meaning", True, "bool", "Also search by meaning when an embedding model is set (embed.model): finds a "
+         "metric said in other words or another language"),
+    Spec("map.kinds", 10, "int", "Boxes on the Map: the kinds of things (servers, applications...) most used by the dashboards; the "
+         "others are named under it"),
+    Spec("map.show", [], "list", "Labels or fields the Map must show as a kind of thing (e.g. trader), one per line"),
+    Spec("map.hide", [], "list", "Labels or fields the Map must not show as a kind of thing, one per line"),
+    Spec("map.seconds", 8, "int", "Seconds to read what one thing of the Map is linked to; what is not read by then is said"),
+    Spec("light.refresh_minutes", 60, "int", "The list of dashboards and panels is read again every N minutes"),
+    Spec("reports.enabled", True, "bool", "Daily reports: \"send me the production status every day at 8\" in the "
+         "chat (needs Celery beat and a worker)"),
+    Spec("reports.max_per_user", 5, "int", "Reports one person may have at most"),
+    Spec("reports.catch_up_hours", 6, "int", "A report whose hour passed while the scheduler was stopped still runs "
+         "if it is at most this many hours late"),
     # ---- the LLM (OpenAI-compatible chat completions with tool calls)
     Spec("llm.base_url", "", "str", "OpenAI-compatible API base: what comes before /chat/completions, "
          "e.g. https://llm-gateway.example/v1/openai or http://llm-host:8080/v1"),
@@ -315,12 +353,17 @@ SPECS: list[Spec] = [
     Spec("learn.metrics", [], "list", "Only these metrics (patterns with *, e.g. node_*, batch_*); empty: every "
          "metric. A metric learned before that the patterns leave out is marked gone"),
     Spec("learn.metrics_exclude", [], "list", "Never these metrics (patterns with *, e.g. go_*)"),
+    Spec("learn.step_minutes", 10, "int", "(0.13.0) Minutes one step of the learning may take at most: past them it is "
+         "stopped, said in the run's log, and the next step starts"),
+    Spec("learn.essential_only", True, "bool", "(0.13.0) In the light mode, learn only what it uses: the dashboards, the "
+         "metrics and fields, the documents and the search. Off: every step of the full agent too"),
     Spec("learn.max_minutes", 30, "int", "Stop a learning run after this many minutes (the next run continues)"),
-    Spec("learn.max_objects", 20000, "int", "Metrics or indices listed per database at most"),
+    Spec("learn.max_objects", 300000, "int", "Metrics or indices listed per database at most (0.13.0: was 20,000; the "
+         "names come first, in one request; their statistics follow, the ones shown on dashboards first)"),
     Spec("learn.profile_every_days", 7, "int", "Refresh the statistics of each metric or index every N days (a "
          "rolling cycle: each day only its share; new ones at once). The list of metrics, indices and types is "
          "read every run"),
-    Spec("learn.max_requests_per_minute", 60, "int", "Requests per minute to each database while learning (one at "
+    Spec("learn.max_requests_per_minute", 180, "int", "Requests per minute to each database while learning (one at "
          "a time)"),
     Spec("learn.request_timeout", 30, "int", "Seconds before one learning request is given up"),
     Spec("learn.stop_after_errors", 5, "int", "Stop learning a database after this many failures in a row "
@@ -641,6 +684,8 @@ SPECS: list[Spec] = [
          "service an application, a database, a cache or a tool a component, a host a server), the links between "
          "them, a part's indices and metrics; compared with what exists (stated again: confirmed; the other way round "
          "or no longer stated: removal proposed); nothing a person made or refused is changed"),
+    Spec("docs.single_page", True, "bool", "Read only the page whose address was added (0.13.0): never the pages under it "
+         "nor the pages it links to. Off: a document can read a whole site, wiki space or repository"),
     Spec("docs.max_kb", 2048, "int", "Largest page or file read (KB)"),
     Spec("docs.skip_titles", r"\bdeprecated\b", "str", "Pages of a wiki or a site whose title matches this pattern "
          "(a regular expression, any case; e.g. \\bdeprecated\\b|\\barchived\\b) are not read, nor the pages they lead to "
@@ -654,6 +699,8 @@ SPECS: list[Spec] = [
     # ---- other agents (MCP server mode)
     Spec("mcp.user", "", "str", "Superset user the MCP server mode (`superset supagent mcp`, for other agents) "
          "acts as; empty: MCP_DEV_USERNAME of superset_config.py"),
+    Spec("mcp.token", "", "str", "The token other agents must send to that server (Authorization: Bearer ...). Without one it "
+         "only listens on this machine, unless started with --behind-gateway", secret=True),
     # ---- files, e-mails
     Spec("tools.export_dir", "~/superset-exports", "str", "Where images and Excel files are written"),
     Spec("tools.export_max_rows", 500000, "int", "Rows of an Excel extract at most"),
@@ -899,12 +946,37 @@ def set_value(key: str, value: Any, by: str = "") -> None:
         rows[key] = stored
 
 
+# (0.13.0) what the settings page shows first: enough to connect, choose what the chat reads and start; the others are
+# folded under "Advanced", with their defaults
+BASIC = {
+    "light.enabled", "light.superset", "light.grafana", "light.kibana", "light.status_boards", "reports.enabled",
+    "llm.base_url", "llm.model", "llm.auth", "llm.token", "llm.middleware.token_url", "llm.middleware.consumer_key",
+    "llm.middleware.consumer_secret", "llm.middleware.cert_path", "llm.middleware.key_path", "llm.middleware.scope",
+    "grafana.mcp_url", "grafana.mcp_token", "grafana.url", "osd.url", "osd.auth", "osd.user", "osd.secret",
+    "learn.enabled", "learn.hour", "docs.single_page"}
+# what the light mode reads: the other settings are the full agent's, folded apart while the light mode is on
+LIGHT_GROUPS = ("light", "map", "reports", "llm", "embed", "backup", "chats", "usage")
+LIGHT_KEYS = {
+    "agent.now", "agent.executor", "agent.celery_queue", "agent.launcher", "agent.queue_keep_days", "agent.disabled_tools",
+    "grafana.mcp_url", "grafana.mcp_token", "grafana.grafana_token", "grafana.url", "grafana.roles",
+    "grafana.timeout", "grafana.datasource", "grafana.max_dashboards", "grafana.cache_seconds", "osd.max_objects", "osd.url", "osd.auth", "osd.user", "osd.secret", "osd.header", "osd.tenant", "osd.verify_tls",
+    "osd.ca_bundle", "osd.roles", "osd.timeout", "learn.enabled", "learn.hour", "learn.days", "learn.user", "learn.history_days",
+    "learn.databases", "learn.indices", "learn.indices_exclude", "learn.one_table_each", "learn.metrics", "learn.metrics_exclude",
+    "learn.step_minutes", "learn.essential_only", "learn.max_minutes", "learn.max_objects", "learn.profile_every_days",
+    "learn.max_requests_per_minute", "learn.request_timeout", "learn.stop_after_errors", "learn.profile_hours",
+    "learn.stats_max_series", "learn.series_sample", "learn.sample_docs", "learn.fields_per_request", "learn.group_rollover",
+    "docs.allowed_domains", "docs.verify_tls", "docs.ca_bundle", "docs.single_page", "docs.max_kb", "tools.email_allowed_domains",
+    "search.vector_store", "qdrant.url", "qdrant.api_key", "qdrant.collection"}
+
+
 def describe() -> list[dict]:
-    """Every setting with its current value (secrets: only whether they are set)."""
+    """Every setting with its current value (secrets: only whether they are set). (0.13.0) `basic`: shown first; `light`:
+    the light mode reads it."""
     out = []
     for spec in SPECS:
         value = get(spec.key)
         out.append({"key": spec.key, "kind": spec.kind, "help": spec.help, "choices": list(spec.choices),
+                    "basic": spec.key in BASIC, "light": spec.key in LIGHT_KEYS or spec.key.split(".")[0] in LIGHT_GROUPS,
                     "secret": spec.secret, "default": None if spec.secret else spec.default,
                     "value": (bool(value) if spec.secret else masked(spec.key, value))})
     return out

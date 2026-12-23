@@ -16,6 +16,7 @@ import pytest
 from test_decider import lab  # noqa: F401  (the fixture: two jobs databases, a metrics database, rule, glossary)
 
 URI = os.environ.get("SUPAGENT_TEST_PG")
+SCHEMA = f"supagent_store_test_{os.getpid()}"      # its own for each run: two at once do not wipe each other's
 pytestmark = pytest.mark.skipif(not URI, reason="SUPAGENT_TEST_PG (a PostgreSQL with the extensions) is not set")
 
 
@@ -42,7 +43,7 @@ def store(lab, monkeypatch):  # noqa: F811
     from supagent.knowledge import embeddings as E, pgstore
     from supagent.knowledge.index import embed_pending
 
-    conf = {"search.store_uri": URI, "search.store_schema": "supagent_store_test", "embed.model": "fake-64",
+    conf = {"search.store_uri": URI, "search.store_schema": SCHEMA, "embed.model": "fake-64",
             "search.store": "auto", "search.chats": True}
     real = settings.get
     monkeypatch.setattr(settings, "get", lambda key: conf[key] if key in conf else real(key))
@@ -114,7 +115,7 @@ def test_an_ordinary_database_user_builds_and_searches_it(store):
         assert pgstore.maintain()["sync"]["added"] == 0                       # kept in step by that user too
     finally:
         pgstore.wipe()
-        store["conf"].update({"search.store_uri": URI, "search.store_schema": "supagent_store_test"})
+        store["conf"].update({"search.store_uri": URI, "search.store_schema": SCHEMA})
         pgstore.forget_state()
         with admin.connect() as con:
             con.execute(sa.text("DROP SCHEMA IF EXISTS supagent_store_plain CASCADE"))

@@ -16,6 +16,7 @@
 from __future__ import annotations
 
 import json
+import logging
 import os
 import re
 import sys
@@ -35,7 +36,19 @@ FAVORITE = re.compile(r"favorite", re.I)
 DATA_ALL = ("all_datasource_access", "all_database_access")
 
 
-@click.group(help="supagent: the AI agent inside Superset")
+class Commands(click.Group):
+    """What supagent itself refuses (no store, no service user, a wrong catalog...) is one line, not a stack of code."""
+
+    def invoke(self, ctx: click.Context) -> Any:
+        try:
+            return super().invoke(ctx)
+        except Exception as ex:  # pylint: disable=broad-except
+            if type(ex).__module__.split(".")[0] == "supagent":
+                raise click.ClickException(str(ex) or type(ex).__name__) from ex
+            raise
+
+
+@click.group(cls=Commands, help="supagent: the AI agent inside Superset")
 def supagent() -> None:
     pass
 
@@ -176,7 +189,8 @@ def init(viewer_data: str = "none") -> None:
                    "to Alpha, Gamma and the AI roles)")
         _init_store()
         click.echo("Next: give users their role (superset supagent grant <user> --role viewer|editor|admin), set the "
-                   "LLM, then superset supagent learn.")
+                   "LLM, then superset supagent learn. At any time, superset supagent check says what works, what is "
+                   "missing and what to do.")
         return
     role = security_manager.find_role(ROLE) or security_manager.add_role(ROLE)
     added = []
@@ -191,14 +205,21 @@ def init(viewer_data: str = "none") -> None:
     click.echo(f"role {ROLE!r} (earlier versions; kept): " + (", ".join(added) if added else "up to date"))
     for name, got in ensure_roles(viewer_data == "all").items():
         click.echo(f"role {name!r}: " + (f"{len(got)} permissions added" if got else "up to date"))
+    # what the role really has, not what was asked this time: a permission given by an earlier init is never taken away
+    role = security_manager.find_role(VIEWER_ROLE)
+    wide = sorted({p.permission.name for p in role.permissions if p.permission.name in DATA_ALL}) if role else []
+    data = ("every database (--viewer-data all)" if viewer_data == "all" else
+            f"EVERY DATABASE, given before and kept (to take it back: remove {' and '.join(wide)} from the role {VIEWER_ROLE} in "
+            "Superset's list of roles, then superset supagent settings --unset roles.viewer_data)" if wide else
+            "none given here (--viewer-data all, or a group per team)")
     click.echo(f"roles: {ADMIN_ROLE} = everything (Superset's Admin and supagent's settings); {EDITOR_ROLE} = charts, "
                f"dashboards, datasets explored, SQL Lab, the knowledge written, no settings and no deletion (Superset's "
                f"own write on a chart or a dashboard also deletes the ones the user owns); {VIEWER_ROLE} = read and "
-               f"chat, nothing changed; the data: " + ("every database (--viewer-data all)" if viewer_data == "all"
-                                                     else "none given here (--viewer-data all, or a group per team)"))
+               f"chat, nothing changed; the data: {data}")
     _init_store()
     click.echo("Next: give users the role (superset supagent grant <user>, or Superset's user list), set the LLM "
-               "(Settings page or superset supagent settings --set ...), then superset supagent learn.")
+               "(Settings page or superset supagent settings --set ...), then superset supagent learn. At any time, "
+               "superset supagent check says what works, what is missing and what to do.")
 
 
 def _init_store() -> None:
@@ -358,6 +379,26 @@ def settings_cmd(pairs: tuple[str, ...], unset: tuple[str, ...]) -> None:
     _print_settings()
 
 
+@supagent.command("check", help="Is it ready? Every source asked, one panel of each system computed, the LLM's answer, the "
+                  "workers: what works, what is missing, what to do")
+@click.option("--user", default=None, help="The user whose rights are used (default: the learning user, learn.user)")
+@with_appcontext
+def check_cmd(user: str | None) -> None:
+    from supagent import settings
+    from supagent.light import ready
+
+    own = logging.getLogger("superset")
+    level = own.level
+    own.setLevel(logging.CRITICAL)                # a source that refuses is a line of the check, not Superset's stack of code
+    try:
+        lines = ready.check(user or settings.get("learn.user") or "admin", 40)
+    finally:
+        own.setLevel(level)
+    click.echo(ready.text(lines))
+    if any(x.state == ready.BAD for x in lines):
+        raise SystemExit(1)
+
+
 @supagent.command("test-llm", help="Get a token (middleware), find the model, ask for one word")
 @click.option("--profile", is_flag=True, help="Also: thinking on and off, tool calls, prompt cache (a minute); what "
               "supagent found the server does (kept for every process) is printed in any case")
@@ -396,8 +437,9 @@ def test_llm(profile: bool) -> None:
 @click.option("--minutes", type=int, default=None, help="Time limit (default: learn.max_minutes)")
 @click.option("--plan", is_flag=True, help="Only estimate today's work (objects due, requests, minutes); learn nothing")
 @click.option("--stop", is_flag=True, help="Stop the running learning run (it keeps what it learned)")
+@click.option("--json", "as_json", is_flag=True, help="Everything the run recorded, as JSON")
 @with_appcontext
-def learn(databases: tuple[str, ...], no_llm: bool, minutes: int | None, plan: bool, stop: bool) -> None:
+def learn(databases: tuple[str, ...], no_llm: bool, minutes: int | None, plan: bool, stop: bool, as_json: bool = False) -> None:
     from supagent.knowledge.learner import learning_username, plan_learning, run_learning
 
     if stop:
@@ -427,7 +469,12 @@ def learn(databases: tuple[str, ...], no_llm: bool, minutes: int | None, plan: b
                        f"about {r['requests']} requests = {r['minutes']} min at the rate limit{over}{later}")
         return
     out = run_learning(reason="cli", databases=list(databases) or None, llm=not no_llm, max_minutes=minutes)
-    click.echo(json.dumps(out, indent=2, default=str))
+    if as_json:
+        click.echo(json.dumps(out, indent=2, default=str))
+    else:
+        from supagent.knowledge.learner import run_in_words
+
+        click.echo(run_in_words(out))
     if out.get("status") == "error":
         sys.exit(1)
 
@@ -495,13 +542,16 @@ def prompt(question: str, username: str, full: bool) -> None:
 @click.option("--replace", is_flag=True, help="Also delete the structured entries the file does not have")
 @with_appcontext
 def import_catalog_cmd(path: str, replace: bool) -> None:
-    from supagent.knowledge.catalog import import_catalog
+    from supagent.knowledge.catalog import import_catalog, unknown_sections
     from supagent.knowledge.curated import after_change, catalog_texts
 
     before = catalog_texts()
     with open(path, encoding="utf-8") as fh:
-        counts = import_catalog(fh.read(), by="cli", mode="replace" if replace else "merge")
+        text = fh.read()
+    counts, ignored = import_catalog(text, by="cli", mode="replace" if replace else "merge"), unknown_sections(text)
     click.echo(f"imported: {counts}; applied: {after_change(before)}")
+    if ignored:
+        click.echo(f"not read, no such section in a catalog: {', '.join(ignored)}", err=True)
 
 
 @supagent.command("export-catalog", help="Print the catalog: every enabled entry merged into one YAML")
@@ -1100,8 +1150,11 @@ def push_metrics_cmd() -> None:
 @supagent.command(help="Serve the tools over MCP (streamable HTTP) for other agents, as the service user")
 @click.option("--host", default="127.0.0.1", show_default=True)
 @click.option("--port", default=5009, show_default=True, type=int)
+@click.option("--tools", "which", type=click.Choice(["auto", "map", "all"]), default="auto", show_default=True,
+              help="map: the six read-only tools of the monitoring map; all: the full agent's; auto: map in the light mode")
+@click.option("--behind-gateway", is_flag=True, help="Listen beyond this machine without mcp.token: your gateway checks the callers")
 @with_appcontext
-def mcp(host: str, port: int) -> None:
+def mcp(host: str, port: int, which: str, behind_gateway: bool) -> None:
     from flask import current_app
 
     from supagent import security, tools, tools_superset  # noqa: F401
@@ -1115,8 +1168,27 @@ def mcp(host: str, port: int) -> None:
     name = service_username(security._APP)
     if not name:
         raise click.ClickException("set mcp.user (superset supagent settings --set mcp.user=<user>)")
+    from supagent import light, settings
+
+    token = str(settings.get("mcp.token") or "")
+    if not token and not behind_gateway and host not in ("127.0.0.1", "localhost", "::1"):
+        raise click.ClickException("set mcp.token first (superset supagent settings --set mcp.token=<token>): without it anyone who "
+                                   "reaches this address reads the monitoring; or --behind-gateway when a gateway checks the callers")
+    more: dict[str, Any] = {}
+    if token:
+        from starlette.middleware import Middleware
+
+        from supagent.light.mcp import NeedsToken
+
+        more["middleware"] = [Middleware(NeedsToken, token=token)]
+    if which == "map" or (which == "auto" and light.enabled()):
+        from supagent.light import mcp as own
+
+        click.echo(f"The monitoring map on http://{host}:{port}/mcp as Superset user {name!r}, read only: {', '.join(f.__name__ for f in own.TOOLS)}")
+        own.serve(security._APP).run(transport="http", host=host, port=port, stateless_http=True, show_banner=False, **more)
+        return
     server: Any = FastMCP("supagent tools")
     for tool in tools.mcp.tools.values():
         server.tool(tool.fn, name=tool.name, description=tool.description)
     click.echo(f"MCP tools on http://{host}:{port}/mcp as Superset user {name!r}: {', '.join(tools.mcp.tools)}")
-    server.run(transport="http", host=host, port=port)
+    server.run(transport="http", host=host, port=port, **more)

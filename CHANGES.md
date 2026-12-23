@@ -1,5 +1,201 @@
 # Changes
 
+## 0.14.2 — 2026-12-23
+
+**Grafana panels on OpenSearch and Elasticsearch are computed. Same tables (v23), same settings: from 0.14.x, install and restart; then "Refresh the
+dashboards" once, so that these panels are read.** The versions 0.13.0 to 0.14.1 were not published: what they brought is in this one.
+
+Both modes:
+
+* **Grafana panels on an OpenSearch or Elasticsearch datasource** were named as not read. They are now computed like a Kibana panel: count, average, sum,
+  minimum, maximum, unique count, percentiles, extended statistics, rate, ratio of two measures (an error rate), logs and raw documents (their
+  number), by terms or by filters, with the usual value, the colours and the thresholds of the panel. Grafana says how the panel is computed; the
+  figures are read through Superset's own OpenSearch database, **with the rights of the person who asks**. Said as not computed, with the reason: PPL, ES|QL
+  and DSL queries, traces, value scripts, derivatives, nested fields, a calculation on each step of time.
+* **What the LLM wanted to read and did not get is said**: when it asks for one more dashboard and that reading is not finished in its 10 seconds, the
+  answer comes with "Also wanted for this answer, not read: ..." and the reason. Proven on a Grafana made slow on purpose (25 s for each query): the answer came in
+  11 to 12 s.
+* A panel that could not be read is said under the answer with its reason, no more as a point of the LLM's list without a figure too.
+* **A source that does not answer in time is said so**; the reason shown was "ExceptionGroup: unhandled errors in a TaskGroup".
+* **An LLM server that refuses two fields of a request** (not one) made the first question fail: each refused field is left out in turn.
+
+The full agent (light mode off):
+
+* **Learning**: the usual values are saved table by table: one table that failed took back those read before it. A drafted alert whose value is not a number was
+  lost. The names of old PostgreSQL encodings (KOI8R, WIN125x) are known.
+* **Two fields that go together** (an application and its component, a component and its server) are read for every pair: with three such fields or
+  more, one pair could be read twice and another never.
+* **`learn.agent_catalog` off is obeyed**, and two passes of the agent's own catalog no longer run at once: a function hidden by another of the same name was
+  never called.
+* Functions that nothing used are removed.
+
+Measured (the lab, 2026-12-23, on this version): 4,002 unit tests passed, none failed, none skipped (with the knowledge store on a real PostgreSQL);
+they run 97.3 % of the lines of the whole package, 97.6 % of the light mode's and 97.3 % of the rest (92.3 % of the branches). Browser tests: 5 of the
+light mode passed; 25 of the full agent passed and 9 were skipped (5 of them the light mode's own), just before the last change (the LLM's points on
+panels not read). The 28 fixed questions with the LLM off: 28 right, 17.3 s at most after a restart, 2.6 s warm, 0.3 s in the middle. 10 questions
+with a local model of 35 billion parameters, just before that change too: 10 right, one call at most, 8.5 s in the middle, 15.6 s at most. A Grafana
+dashboard of 13 forms of panels on OpenSearch: 11 computed, equal to Grafana's own answers except one average that Grafana makes from a part of the
+documents (ours reads them all). Installed from the wheel on a copy of a 0.12.2 database: `init` 24 s, first learning 50 s. On a test platform
+upgraded with it: the first question of a clock hour took 35 s to its figures and said it was partial; the same one a minute later, 0.9 s.
+
+Not measured: a real source of 100,000 names; the 162-question suite of the full agent on this version.
+
+## 0.14.1 — 2026-12-23 (not published)
+
+**Install this one instead of 0.14.0: same tables (v23), same settings. What its tests found when they were brought to every part of the package.**
+
+Both modes:
+
+* **An answer is no longer lost** when the step after it ("remember that ...") fails: the answer was written, then taken back with the error of that step.
+* **The analysis is not held by what the LLM adds to it** (light mode): when it reads one more dashboard by itself, that reading has 10 s, no more the
+  30 s of the question's own figures (one analysis took 50 s); what is not read by then is said.
+* **A panel is called slow only when it is**: with `light.read_seconds` under 28, a panel not read in time was left out of the answers for an hour as
+  one that "takes more than 28 seconds".
+* A wrong page number, size, source or version in an address of the pages gives the first page, no more a server error.
+* A SQL syntax error is written without the terminal's colour codes.
+
+The full agent (light mode off):
+
+* **A dead LLM server no longer holds the learning**: each step waited for it with its retries, 20 minutes in all, and its silence was kept for a week as
+  what the server can do. It is tried once in a few seconds, said, and the learning goes on.
+* **More links read, and right**: a service named without its port in a workload's environment (`DB_HOST: orders-db`) is a link; "the gateway, not the
+  checkout, calls the catalogue" is the gateway's link (it was read as the gateway calling nobody); a queue or a database of a drawing calls no one;
+  "v1", "avro" or "public" in a Schema column is no other name of a topic.
+* **A replica asked by its name but never learned** is read with the fields of the same table in the main database: they were not given, so the
+  question had no field to filter on.
+* **Sizes**: a query that converts bytes divided by a rounded number (1.04858e+06 for 1,048,576).
+* **A page with no text** (one that a browser builds with scripts) is said so; it was marked "ok" with nothing read.
+* A chart refused for one reason gives this reason to the LLM; it was given an empty one.
+
+Measured (the lab, 2026-12-23, on this version): 3,660 unit tests passed, none failed, none skipped; they run 95.06 % of the lines of the whole package,
+97.5 % of the light mode's and 94.8 % of the rest (89.3 % of the branches). Browser tests: 5 of the light mode; 25 of the full agent passed and 9 were skipped,
+just before the two changes of the light mode's reading times. The 28 fixed questions with the LLM off: 28 right, 17.1 s at most after a restart, 2.9 s warm; in an earlier run,
+the first reading of an hour, 26 were right and the longest took 30.9 s: one came incomplete and said so ("At least 3 of 15 panels need attention (10 not compared in
+time)"), one gave 6.03 where 5.85 was expected (3.1 % off, 3 % allowed) with a panel still being read. 10 questions with a local
+model of 35 billion parameters: 10 right, one call each, 7.6 s in the middle, 15.5 s at most. Installed from the wheel on a copy of a 0.12.2 database: `init` 25 s,
+first learning 50 s.
+
+Not measured: a real source of 100,000 names; the 162-question suite of the full agent on this version. Not read: Grafana panels on OpenSearch or Elasticsearch
+datasources (they are named as not read).
+
+## 0.14.0 — 2026-12-23
+
+**The Map: what is watched and how it is connected, one thing at a time; the same answers in the chat, in the documentation and for other
+programs. No LLM call in any of them.**
+
+* **The Map page** (new tab beside Chat) draws the *kinds* of things, never their thousands of values: servers, applications, pools, teams...
+  A kind is found in what the dashboards split and filter by, and in what several sources share; `NODE`, `node`, `instance` (with its port)
+  and `SERVER` are one kind when they hold the same values, and stay apart when they do not. About ten boxes for any size of system
+  (`map.kinds`; `map.show` and `map.hide` for the ones to add or leave out), with what is unusual in the last 24 hours on top.
+* **One thing**: a search box, then a server, an application, a metric, an index or a dashboard with what it is linked to at that moment, as
+  shares ("used by applications: A 31 %, B 14 %"), or "all of them: shared" when a link says nothing; its state, the panels that show it, the
+  passage of the team's pages that names it, and where each figure was read. The links are read from the data when they are looked at, with
+  the rights of who looks: nothing is drawn by hand, stored or reviewed. "Nothing unusual" is only said once every production panel was read.
+* **Links in the chat**: "what runs on srv-3?", "which applications use POOL_03?", "who owns PAYMENTS?", "what does job PRICE wait for?", in
+  English and French, for a thing named in the question, answered from the map without the LLM. A question that asks a figure still goes to the dashboards.
+* **The documentation is written when it is opened** (Map → Documentation; Word, PDF, Markdown): the kinds, the dashboards panel by panel with
+  what they show and from which level they alert, the indices, the metrics. In the light mode nothing is built at night, stored, reviewed or
+  out of date. The full agent keeps its Context.
+* **For other programs**: in the light mode `superset supagent mcp` serves six tools that only read (`system_map`, `find`, `describe`,
+  `how_linked`, `read`, `production_status`), about 400 tokens of definitions and 700 per answer at most, with the rights of the user
+  `mcp.user`. `--tools all`: the full agent's tools, as before.
+* **Changed**: this server no longer listens beyond the machine without a token (`mcp.token`, sent as `Authorization: Bearer ...`), unless
+  started with `--behind-gateway`.
+* **Every name of a big platform**: a label or a field with more than 1,000 names kept a sample or nothing, so neither the map nor the chat knew
+  the servers of a platform of 5,000. The learning now reads all the names of servers, pods, applications... once per label (50,000 at most) or
+  field (10,000 at most, the most frequent ones); "free space on srv-4242" works. Tables v23: `supagent_names`.
+* **Fixed**: with `agent.now` set (a copy of data that ended in the past), the learning read the metrics at the clock's now and found nothing.
+* **Fixed**: the names of the metrics a panel uses held pieces of functions (`su` for `sum`, `increas` for `increase`).
+
+**Every day: what is wrong, since when, how sure**
+
+* **Production at a glance**: the empty chat shows the state of the production dashboards before anything is asked, each unusual line a question
+  to click, refreshed every two minutes (`GET /supagent/api/now`).
+* **The next question** under the last answer: why, yesterday, since Monday, what it is linked to; the choices when a name fits several things.
+  A question that names nothing ("and yesterday?", "why?") keeps the subject of the one before.
+* **Moments as people say them**, in English and French: "at 04:15", "around 9:30", "2 hours ago", "since this morning", "since Monday 14:00",
+  "this weekend", "hier soir", "depuis minuit".
+* **How sure**: every kind, name and link says *sure*, *likely* or *to confirm*, with the reason (the same values in two sources, the words of a page,
+  a name only). A name alone never makes a link sure.
+* **Better than usual** is said apart from worse than usual, and never counted as a problem.
+* **"All normal" is not said of what was not read**: when most panels could not be read, the answer begins with how many. The glance, the map, the
+  daily report and the MCP service count them the same way.
+* **A panel is counted once**, though the LLM reads it again or for another period; a count of events is a whole number.
+* **Reasons in words** ("its data orders is not in the database (any more)", "its server refuses the access"), in French too.
+
+**Reliable at size**
+
+* **Is it ready?** `superset supagent check`, or *Check everything* in the settings: every source asked, one panel of each system computed, the LLM's
+  answer, the workers, the clock: what works, what is missing, what to do.
+* **Slow panels no longer hold the answer**: once three quarters are read the others get at least 10 s more, then are read behind, and the answer says
+  which. A panel known to be slow within the hour is set apart, and still read when it is asked for alone.
+* **The past is read once an hour**: the usual values of a panel are kept for the hour, so the second question about it is fast.
+* **The light learning** learns the labels and fields of what the dashboards show, and the others by their name: `learn` prints what it did in words
+  (`--json` for everything) and says at each step where it is.
+* **The commands say what is wrong in one line**: no store, no service user, a wrong catalog gave a stack of code. `import-catalog` names the sections of
+  a file that no one reads: a rule written there was lost without a word.
+* **Fixed**: after `init --viewer-data all`, a later `init` printed that no data was given to the viewers, though they still read every database. It
+  now says so, and how to take it back.
+* **Fixed**: a SQL query was read as PromQL when the dictionary could not be read (`SELECT` and `FROM` taken for tables).
+* On a phone the conversations fold behind a button.
+
+Measured (the lab, 2026-12-23, on this version): 3,244 unit tests passed, none failed; they run 89.1 % of the lines of the whole package, 96.8 % of the
+light mode's and 88.2 % of the rest. Browser tests: 5 of the light mode, 25 of the full agent. The 28 fixed questions with the LLM off: 28 right, 0.3 s
+in the middle, 2.6 s at most when the sources are warm; an hour's first reading takes up to 20 s. 10 questions with a local model of 35 billion parameters: 10 right, 15.5 s in the
+middle, one call each at most. Installed from the wheel on a copy of a 0.12.2 database: `init` 29 s, first learning 47 s. On 981 dashboards of 9,808
+panels and 100,000 metrics (a played platform): learned in 50 s with 397 requests. On 60,000 metrics, 400 indices, 5,000 servers and 20,000 pods (110,000
+rows, a temporary database, the source's answers played): the names kept in 0.9 s, the map built in 2.4 s and 125 MB, a search in 0.01 s, one server in
+0.03 s, the documentation of 300 dashboards in 0.2 s. On the lab's data one thing takes 1 to 3 s, almost all of it the sources' own time.
+
+Not measured: a real source of 100,000 names; the 162-question suite of the full agent on this version. Not read: Grafana panels on OpenSearch or
+Elasticsearch datasources (they are named as not read).
+
+## 0.13.1 — 2026-12-23
+
+**Install this one instead of 0.13.0: same tables, same settings, two corrections.**
+
+* **Fixed, a wrong figure**: a metric that no dashboard shows is known by its name only; "node_load5 of srv-7" gave the average of every server without a word. Its
+  labels are now read live, a server is found under the label that names it there (`instance`, with or without its port), and what a figure
+  cannot be filtered or split by is written in its title. Same for a field of an index.
+* **Fixed, a count too sure**: when the usual values of some panels were not read in time, the headline still gave "5 of 15 panels need attention" and called those panels
+  normal; only the last lines said it. It now says "At least 5 of 15 (8 not compared in time)", and never calls normal what was not compared.
+
+Measured (the lab, 2026-12-22): unit tests 2,685 passed, 16 skipped; the 28 fixed questions with the LLM off, on a dictionary the light mode learned alone: 27 right
+(one average 3.1 % off, for 3 % allowed). Not run again on 0.13.1: the questions with the LLM (it now reads one line more when a comparison was cut) and the browser tests.
+
+## 0.13.0 — 2026-12-23
+
+**The light mode, on by default: dashboards and metrics only, at most two LLM calls, a daily report.**
+
+* **The chat** finds the dashboard, panel, metric or field in a card index (100,000 names in about a second), reads the values itself, in
+  parallel (Superset, Grafana through its MCP server, Kibana), compares them with the same hours of the 4 weeks before, and gives the LLM
+  1,000 to 3,000 tokens to explain. The figures are shown before the LLM answers, and without it when it is down. A number the LLM writes that
+  was not read is removed. `light.enabled` off brings the full agent back.
+* **Lists are lists**: a list written right under a sentence, as LLMs do, was shown as one paragraph with dashes (chat and exported files).
+* **A peak is not compared with an average**: the text says "usual peak" or "usual average".
+* **An empty panel is not "not read"**: it is listed apart, and the list under a summary shows the server the text names.
+* **Honest when slow**: a reading cut by the time limit is said ("2 of 2 panels need attention (13 not read)"), never kept for the next
+  question, and finished in the background. While the chat page is open the production dashboards are read again before their ten minutes
+  are over.
+* **Daily reports**: asked in the chat ("send me the production status every day at 8:00") or with the Daily reports button; in their own
+  conversation and by e-mail; what changed since the last one.
+* **The wiki: one page**, never the pages under it (`docs.single_page`, on). A whole Confluence space is refused.
+* **The learning ends**: each step in its own thread with a time limit, names written in bulk, no LLM call (`learn.essential_only`, on). Up to
+  0.12.2 a database of 100,000 names went on after its time was up (one query and one commit per metric), then waited for the LLM's
+  descriptions. `learn.max_objects` 20,000 -> 300,000.
+* **The Settings page**: the settings that matter first, the limits folded under Advanced, the full agent's under More settings.
+* **Fixed**: the summary of an answer marked Helpful that fails no longer fails again in its error handler (an undefined name).
+* Tables v22: `supagent_board_card`, `supagent_report`.
+* New guide: `docs/LLM-INPUT-GUIDE.md`, what to give an LLM with more than 100,000 metrics and fields.
+
+Measured (gate G-0.13.0, the lab, 2026-12-22, a local Qwen3.6-35B-A3B): unit tests 2,667 passed, 16 skipped; browser tests: 3 of the light
+mode, 29 of the full agent with the light mode off, all passed. 28 fixed questions with the LLM off: 27 right, both with nothing in the caches
+(30 s at most) and with warm caches (0.2 s in the middle, 2 s at most); the other one gives an average 3.1 % from the reference for a limit of
+3 %. 10 of them with the LLM: 10 right, one call each at most, 12 s in the middle, 17 s at most.
+
+Not measured: the 162-question suite of the full agent. Its prompts and tools are unchanged; the code that runs an answer and the learning
+are not.
+
 ## 0.12.2 — 2026-12-05
 
 **The two agent settings measured in 0.12.1 keep the LLM server's prompt cache; measured again, still off.**

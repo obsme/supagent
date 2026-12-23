@@ -68,6 +68,9 @@ class LLMError(Exception):
 # Llama, Mistral, DeepSeek...
 # --------------------------------------------------------------------------- #
 PROFILE_KEY = "llm_profile"
+DOWN_S = 600.0                   # background work tries a server found dead once per call, without retries, this long
+_DOWN: dict[str, float] = {}     # base URL -> when it was last found not reachable (this process)
+PROBE_CALL_S = 120.0             # one call of the learning's probe at most, its retries included
 PROFILE_DAYS = 7                 # probed again by the nightly learning after this many days
 PROFILE_READ_S = 60.0            # a process reads the stored profile again at most this often
 _PROFILE: dict[str, Any] = {"read_at": {}, "value": None}
@@ -609,10 +612,15 @@ class LLM:
             except requests.exceptions.ReadTimeout as ex:    # it has the question and did not answer in time: asking
                 raise LLMError(f"LLM {self.base}: no answer within {self.cfg.timeout} s") from ex   # again doubles it
             except requests.exceptions.RequestException as ex:
-                if attempt < len(RETRY_DELAYS) and in_time(RETRY_DELAYS[attempt]):
+                # (0.14.0) each step of a learning waited three minutes for the same dead server: once is enough. An
+                # answer someone waits for keeps its retries.
+                known = getattr(_BACKGROUND, "on", False) and time.time() - _DOWN.get(self.base, 0.0) < DOWN_S
+                if not known and attempt < len(RETRY_DELAYS) and in_time(RETRY_DELAYS[attempt]):
                     time.sleep(RETRY_DELAYS[attempt])
                     continue
+                _DOWN[self.base] = time.time()
                 raise LLMError(f"LLM {self.base} not reachable: {ex}") from ex
+            _DOWN.pop(self.base, None)
             if r.status_code == 401 and self.cfg.auth == "middleware" and not renewed:
                 renewed = True                   # the token expired early or was revoked: once more
                 continue
@@ -675,34 +683,35 @@ class LLM:
         for _attempt in range(EMPTY_RETRIES + 1):
             t0 = time.time()
             try:
-                try:
-                    r = self._request("POST", "/chat/completions", data=json.dumps(body))
-                except LLMError as ex:
-                    said = str(ex)
-                    if not re.search(r"HTTP (400|422)", said) or CONTEXT_ERROR.search(said):
-                        raise                                    # (a context too long is no refused field)
-                    if body.get("tool_choice") == "required" and re.search(r"tool.?choice|required", said, re.I):
-                        _CHOICE[self.base] = False               # a server that only knows "auto"
-                        _learned(self.base, self.model, "tool_choice_required", False)
-                        body["tool_choice"] = "auto"
-                    elif body.get("tool_choice") == "none" and re.search(r"tool.?choice|none", said, re.I):
-                        _NONE[self.base] = False                 # a server without "none": no tools then
-                        _learned(self.base, self.model, "tool_choice_none", False)
-                        body.pop("tool_choice")
-                        body.pop("tools", None)
-                    elif "reasoning_effort" in body and re.search(r"reasoning.?effort", said, re.I):
-                        _EFFORT[self.base] = False               # a server or gateway without it
-                        _learned(self.base, self.model, "reasoning_effort", False)
-                        body.pop("reasoning_effort")
-                    elif "chat_template_kwargs" in body and re.search(
-                            r"chat.?template|template.?kwargs|unknown|unrecogni[sz]ed|extra.?(?:field|input|argument|param)"
-                            r"|additional.?propert|not (?:permitted|allowed)", said, re.I):   # (0.11.0) only when the
-                        _TEMPLATE_KWARGS[self.base] = False      # error says so: a gateway that refuses unknown fields
-                        _learned(self.base, self.model, "template_kwargs", False)
-                        body.pop("chat_template_kwargs")
-                    else:
-                        raise
-                    r = self._request("POST", "/chat/completions", data=json.dumps(body))
+                r = None
+                while r is None:                                 # (0.14.2) each refused field in turn: a gateway that refused
+                    try:                                         # two of them failed the first question
+                        r = self._request("POST", "/chat/completions", data=json.dumps(body))
+                    except LLMError as ex:
+                        said = str(ex)
+                        if not re.search(r"HTTP (400|422)", said) or CONTEXT_ERROR.search(said):
+                            raise                                    # (a context too long is no refused field)
+                        if body.get("tool_choice") == "required" and re.search(r"tool.?choice|required", said, re.I):
+                            _CHOICE[self.base] = False               # a server that only knows "auto"
+                            _learned(self.base, self.model, "tool_choice_required", False)
+                            body["tool_choice"] = "auto"
+                        elif body.get("tool_choice") == "none" and re.search(r"tool.?choice|none", said, re.I):
+                            _NONE[self.base] = False                 # a server without "none": no tools then
+                            _learned(self.base, self.model, "tool_choice_none", False)
+                            body.pop("tool_choice")
+                            body.pop("tools", None)
+                        elif "reasoning_effort" in body and re.search(r"reasoning.?effort", said, re.I):
+                            _EFFORT[self.base] = False               # a server or gateway without it
+                            _learned(self.base, self.model, "reasoning_effort", False)
+                            body.pop("reasoning_effort")
+                        elif "chat_template_kwargs" in body and re.search(
+                                r"chat.?template|template.?kwargs|unknown|unrecogni[sz]ed|extra.?(?:field|input|argument|param)"
+                                r"|additional.?propert|not (?:permitted|allowed)", said, re.I):   # (0.11.0) only when the
+                            _TEMPLATE_KWARGS[self.base] = False      # error says so: a gateway that refuses unknown fields
+                            _learned(self.base, self.model, "template_kwargs", False)
+                            body.pop("chat_template_kwargs")
+                        else:
+                            raise
                 try:
                     data = r.json()
                     msg = data["choices"][0]["message"]
@@ -793,12 +802,16 @@ class LLM:
         return out
 
     def _probe_call(self, body: dict) -> tuple[dict, str | None]:
-        """One call of the probe, sent as it is (no room added): (its answer, None) or ({}, the error)."""
+        """One call of the probe, sent as it is (no room added): (its answer, None) or ({}, the error the server gave).
+        (0.14.0) A server that is not there, or does not answer in time, tells nothing of what it does: LLMError, and
+        nothing is kept of the probe (it was, for a week, after twenty minutes of retries)."""
         try:
             r = self._request("POST", "/chat/completions", data=json.dumps({"model": self.model, "temperature": 0,
                                                                               **body}))
             return r.json(), None
         except (LLMError, ValueError) as ex:
+            if isinstance(ex, LLMError) and not re.search(r"HTTP \d{3}", str(ex)):
+                raise
             return {}, str(ex)[:300]
 
     def _context_size(self) -> int | None:
@@ -929,7 +942,14 @@ def ensure_profile() -> dict | None:
             prof.get("model") == client.model and prof.get("at") and "context" in prof and \
             datetime.datetime.utcnow() - datetime.datetime.fromisoformat(str(prof["at"])) < \
             datetime.timedelta(days=PROFILE_DAYS)
-        return prof if fresh else client.probe()
+        if fresh:
+            return prof
+        there, why = reachable(client.base)              # (0.14.0) one try of a few seconds: a dead server held the learning
+        if not there:
+            _DOWN[client.base] = time.time()
+            raise LLMError(why)
+        with bounded(client, PROBE_CALL_S):
+            return client.probe()
     except Exception as ex:  # pylint: disable=broad-except   (the learning goes on without it)
         log.info("supagent: the LLM not profiled: %s", str(ex)[:300])
         return None

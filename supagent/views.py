@@ -71,7 +71,9 @@ def render_markdown(text: str) -> str:
     import markdown
     import nh3
 
-    html = markdown.markdown(text or "", extensions=["tables", "fenced_code", "sane_lists"])
+    from supagent.export import list_breaks
+
+    html = markdown.markdown(list_breaks(text), extensions=["tables", "fenced_code", "sane_lists"])
     return nh3.clean(html, tags=SAFE_TAGS, attributes=SAFE_ATTRS, link_rel="noopener noreferrer")
 
 
@@ -145,12 +147,6 @@ def _apply(kind: str, **kw: Any) -> dict:
             "objects": set(kw.get("ids") or []) if kind == "objects" else set(),
             "llm_context": kind == "llm_context"}
     return apply.run(jobs).get("catalog") or {}
-
-
-def _embed_few(out: dict[str, int]) -> None:
-    from supagent.knowledge.index import embed_few
-
-    embed_few(out)
 
 
 def _catalog_changed(before: dict) -> dict:
@@ -279,6 +275,44 @@ def _can_delete() -> bool:
         return False
 
 
+def _boards_state() -> dict[str, Any]:
+    """(0.13.0) For the settings page: each system's dashboards read (how many, when, the error) and every title."""
+    from superset import db
+
+    from supagent.light import NAMES, SYSTEMS, cards, configured, enabled, switched_on
+    from supagent.models import BoardCard
+
+    try:
+        st = cards.state()
+        busy = cards._claims(st)
+        panel = (BoardCard.panel != "").label("is_panel")
+        kept = {(s, bool(p)): n for s, p, n in db.session.query(BoardCard.system, panel, sa.func.count()).group_by(BoardCard.system, panel)}
+        titles = [t for (t,) in db.session.query(BoardCard.board_title).filter(BoardCard.panel == "").distinct().order_by(
+            BoardCard.board_title).limit(3000) if t]
+        return {"light": enabled(), "titles": titles, "systems": [
+            {"system": s, "name": NAMES[s], "on": switched_on(s), "configured": configured(s),
+             "dashboards": kept.get((s, False), 0), "panels": kept.get((s, True), 0), "reading": s in busy,
+             **{k: (st.get(s) or {}).get(k) for k in ("at", "error", "listed", "failed", "why", "left", "over", "broken")}} for s in SYSTEMS]}
+    except Exception as ex:  # pylint: disable=broad-except   (the settings are shown all the same)
+        db.session.rollback()
+        return {"light": False, "titles": [], "systems": [], "error": str(ex)[:300]}
+
+
+def _light_questions() -> list[str]:
+    """(0.13.0) The questions the empty chat offers: about the dashboards this user may see."""
+    try:
+        from supagent.light.agent import LightAgent
+
+        agent = LightAgent(g.user.username)
+        boards = agent._status_boards() or agent._boards(most=2)
+        names = [b.board_title for b in boards[:2]]
+        return ["How is production?"] + [f"Analyse {n}" for n in names] + (
+            [f"What was unusual on {names[0]} yesterday?"] if names else []) + \
+            ["Which dashboards do you know?", "Send me the production report every day at 8:00"]
+    except Exception:  # pylint: disable=broad-except   (never an empty page for a suggestion)
+        return ["Which dashboards do you know?"]
+
+
 def _nav(active: str) -> dict:
     from superset.extensions import security_manager
 
@@ -376,13 +410,109 @@ class ChatView(BaseView):
                               "feedback": "write", "file": "read", "cancel": "write", "result_xlsx": "read",
                               "memory": "read", "add_memory": "write", "delete_memory": "write", "edit_memory": "write",
                               "search_chats": "read", "notes": "read", "add_note": "write", "change_note": "write",
-                              "delete_note": "write", "promote_note": "write", "sharing": "share"}
+                              "delete_note": "write", "promote_note": "write", "sharing": "share",
+                              # (0.13.0) the daily reports: each user's own
+                              "reports": "read", "prepare_boards": "read", "production_now": "read", "map_page": "read", "map_read": "read", "map_find": "read", "map_doc": "read", "map_doc_file": "read", "add_report": "write", "change_report": "write", "delete_report": "write",
+                              "run_report": "write"}
     template_folder = os.path.join(HERE, "templates")
 
     @expose("/")
     @has_access
     def index(self) -> Any:
-        return self.render_template("supagent/chat.html", nav=_nav("chat"))
+        from supagent import light
+
+        if light.enabled():
+            from supagent.light.agent import prepare
+
+            prepare(g.user.username)
+        return self.render_template("supagent/chat.html", nav=_nav("chat"), light=light.enabled(),
+                                    light_ask=_light_questions() if light.enabled() else [])
+
+    @expose("/map")
+    @has_access
+    def map_page(self) -> Any:
+        """(0.14.0) The map: the kinds of things that are watched, one thing and what it is linked to (light.entities)."""
+        from supagent.light.agent import prepare
+
+        prepare(g.user.username)                                    # its colours: the production dashboards' state
+        return self.render_template("supagent/map.html", nav=_nav("map"))
+
+    @expose("/api/map", methods=("GET",))
+    @has_access_api
+    def map_read(self) -> Response:
+        from supagent.light import entities
+
+        ref = (request.args.get("ref") or "").strip()[:300]
+        if not ref:
+            return _json(entities.overview(g.user.username))
+        got = entities.about(ref, g.user.username)
+        if got is None:
+            return _json({"message": " ".join(("The map has nothing of this name that you may see.", entities.unlisted(entities.Viewer(g.user.username)))).strip()}, 404)
+        return _json(got)
+
+    @expose("/api/map/find", methods=("GET",))
+    @has_access_api
+    def map_find(self) -> Response:
+        from supagent.light import entities
+
+        return _json({"found": entities.find(
+            (request.args.get("q") or "")[:100], g.user.username, 60 if request.args.get("kind") else 12, (request.args.get("kind") or "")[:80])})
+
+    @expose("/api/map/doc", methods=("GET",))
+    @has_access_api
+    def map_doc(self) -> Response:
+        """The documentation, written now from the map and the dashboards for what this user may see (light.docs)."""
+        from supagent.light import docs
+
+        sections, about = docs.book(g.user.username)
+        return _json({"about": about, "sections": [{"key": s.key, "title": s.title, "html": render_markdown(s.markdown),
+                                                    "parts": [{"title": t, "html": render_markdown(m)} for t, m in s.parts]} for s in sections]})
+
+    @expose("/api/map/doc.<fmt>", methods=("GET",))
+    @has_access_api
+    def map_doc_file(self, fmt: str) -> Response:
+        from supagent import export as X
+        from supagent.light import docs
+        from supagent.textsafe import content_disposition
+
+        if fmt not in ("md", "docx", "pdf"):
+            abort(404)
+        title, now = "Monitoring documentation", dt.datetime.now()
+        sections, _about = docs.book(g.user.username)
+        if fmt == "md":
+            data, mime = docs.markdown(sections, title).encode(), "text/markdown; charset=utf-8"
+        else:
+            doc = docs.document(sections, title, g.user.username, now)
+            data, mime = (X.to_pdf(doc), "application/pdf") if fmt == "pdf" else (
+                X.to_docx(doc), "application/vnd.openxmlformats-officedocument.wordprocessingml.document")
+        return Response(data, mimetype=mime, headers={"Content-Disposition": content_disposition("attachment", f"monitoring-{now:%Y-%m-%d}.{fmt}"),
+                                                      "X-Content-Type-Options": "nosniff", "Cache-Control": "private, no-store"})
+
+    @expose("/api/prepare", methods=("POST",))
+    @has_access_api
+    def prepare_boards(self) -> Response:
+        """The chat page is still open: the production dashboards are kept ready for its next question (light mode)."""
+        from supagent import light
+
+        if light.enabled():
+            from supagent.light.agent import prepare
+
+            prepare(g.user.username)
+        return _json({"ok": True})
+
+    @expose("/api/now", methods=("GET",))
+    @has_access_api
+    def production_now(self) -> Response:
+        """(0.14.0) Production at a glance, for the empty chat: from what is ready, nothing is read and the LLM is not asked."""
+        from supagent import light
+
+        if not light.enabled():
+            return _json({"level": "off"})
+        from supagent.light.agent import prepare
+        from supagent.light.glance import glance
+
+        prepare(g.user.username)
+        return _json(glance(g.user.username))
 
     # ---- conversations of the caller only
     @staticmethod
@@ -735,6 +865,89 @@ class ChatView(BaseView):
         _sync_chunks("memory:")
         return _json({"deleted": mem_id})
 
+    # ---- (0.13.0) the daily reports of the caller
+    @staticmethod
+    def _report(rid: int) -> Any:
+        from superset import db
+
+        from supagent.models import Report
+
+        r = db.session.get(Report, rid)
+        if r is None or r.user_id != g.user.id:
+            abort(404)
+        return r
+
+    @expose("/api/reports", methods=("GET",))
+    @has_access_api
+    def reports(self) -> Response:
+        from supagent.light import reports as R
+        from supagent.light import setting
+
+        return _json({"reports": [R.to_json(r) for r in R.of_user(g.user.id)], "running": R.running(),
+                      "enabled": bool(setting("reports.enabled", True)) and bool(setting("light.enabled", True)),
+                      "can_email": bool(R._address(g.user.id)), "server_time": dt.datetime.now().strftime("%H:%M")})
+
+    @expose("/api/reports", methods=("POST",))
+    @has_access_api
+    def add_report(self) -> Response:
+        """A report from the page's form: {time: "08:00", days: [0..6], email: true}; it reads the production dashboards."""
+        from supagent.light import reports as R
+
+        body = _body()
+        at = R.time_of(str(body.get("time") or "08:00"))
+        if at is None:
+            return _json({"error": "write the time like 08:00"}, 400)
+        days = [int(d) for d in body.get("days") or [] if str(d).isdigit() and int(d) < 7]
+        try:
+            r, _again = R.create(g.user.id, at[0], at[1], days, [], body.get("language") == "French",
+                                 R._address(g.user.id) if body.get("email") else None)
+        except ValueError as ex:
+            return _json({"error": str(ex)}, 400)
+        return _json({"report": R.to_json(r)})
+
+    @expose("/api/reports/<int:rid>", methods=("POST",))
+    @has_access_api
+    def change_report(self, rid: int) -> Response:
+        from superset import db
+
+        from supagent.light import reports as R
+
+        r, body = self._report(rid), _body()
+        if "enabled" in body:
+            r.enabled = bool(body["enabled"])
+        if body.get("time"):
+            at = R.time_of(str(body["time"]))
+            if at is None:
+                return _json({"error": "write the time like 08:00"}, 400)
+            r.hour, r.minute = at
+            now = dt.datetime.now()
+            r.last_day = now.date().isoformat() if (now.hour, now.minute) >= at else None
+        if "email" in body:
+            r.email = R._address(g.user.id) if body["email"] else None
+        db.session.commit()
+        return _json({"report": R.to_json(r)})
+
+    @expose("/api/reports/<int:rid>", methods=("DELETE",))
+    @has_access_api
+    def delete_report(self, rid: int) -> Response:
+        """The schedule goes; the reports already made stay in their conversation."""
+        from superset import db
+
+        db.session.delete(self._report(rid))
+        db.session.commit()
+        return _json({"deleted": rid})
+
+    @expose("/api/reports/<int:rid>/run", methods=("POST",))
+    @has_access_api
+    def run_report(self, rid: int) -> Response:
+        from supagent.light import reports as R
+        from supagent.tasks import dispatch_answer
+
+        r = self._report(rid)
+        mid = R.open_message(r)
+        dispatch_answer(mid)
+        return _json({"conversation_id": r.conversation_id, "message_id": mid})
+
     # ---- notes (0.7): written in a few seconds by any user, for the team or for themselves; read in the chat's
     # Notes drawer and the Data dictionary; found by the agent with their author and day (not verified)
     @expose("/api/notes", methods=("GET",))
@@ -888,9 +1101,11 @@ class ChatView(BaseView):
         if reason and value == -1 and m.feedback == -1:          # the reason of a Not helpful given before
             m.feedback_reason = reason
             db.session.commit()
+            from supagent import light
             from supagent.tasks import dispatch_memory
 
-            dispatch_memory(m.id)                    # what it says about the data: to the memory
+            if not light.enabled():
+                dispatch_memory(m.id)                # what it says about the data: to the memory
             return _json({"feedback": m.feedback, "feedback_reason": m.feedback_reason, "example_kept": False,
                           "recipes": 0})
         m.feedback = value if value in (-1, 1) else None
@@ -914,6 +1129,10 @@ class ChatView(BaseView):
                                            tools=[s.get("tool") for s in m.steps or [] if s.get("tool") != "understood"]))
                     kept = True
         db.session.commit()
+        from supagent import light
+
+        if light.enabled():                          # (0.13.0) counted; nothing is learned from it, no LLM call
+            return _json({"feedback": m.feedback, "feedback_reason": m.feedback_reason, "example_kept": False, "recipes": 0})
         from supagent.governed.gate import confirm
 
         confirm(m.id, {1: "helpful", -1: "not_helpful"}.get(value))   # the decider's route of it teaches (Helpful)
@@ -962,12 +1181,7 @@ class ChatView(BaseView):
 
 def _page_args(default_size: int = 50) -> tuple[int, int]:
     """The page (from 0) and its size asked by a list of the pages."""
-    try:
-        page = max(0, _int(request.args.get("page"), 0))
-        size = min(200, max(5, _int(request.args.get("size"), default_size)))
-    except ValueError:
-        page, size = 0, default_size
-    return page, size
+    return max(0, _int(request.args.get("page"), 0)), min(200, max(5, _int(request.args.get("size"), default_size)))
 
 
 def _visible_databases() -> set[int]:
@@ -1166,7 +1380,9 @@ class KnowledgeView(_RecipesMixin, BaseView):
     @expose("/")
     @has_access
     def index(self) -> Any:
-        return self.render_template("supagent/dictionary.html", nav=_nav("dictionary"))
+        from supagent.light import enabled
+
+        return self.render_template("supagent/dictionary.html", nav=_nav("dictionary"), light=enabled())
 
     @staticmethod
     def _sources() -> dict[int, Any]:
@@ -1219,7 +1435,7 @@ class KnowledgeView(_RecipesMixin, BaseView):
         q = db.session.query(KObject).filter(KObject.source_id.in_(list(sources) or [-1]))
         args = request.args
         if args.get("source"):
-            q = q.filter(KObject.source_id == int(args["source"]))
+            q = q.filter(KObject.source_id == _int(args["source"], -1))
         if args.get("kind"):
             q = q.filter(KObject.kind == args["kind"])
         if args.get("parent"):
@@ -1244,8 +1460,8 @@ class KnowledgeView(_RecipesMixin, BaseView):
             like = f"%{text}%"
             q = q.filter(KObject.name.ilike(like) | KObject.description.ilike(like) | KObject.parent.ilike(like))
         total = q.count()
-        page = max(0, int(args.get("page") or 0))
-        size = min(200, max(10, int(args.get("size") or 50)))
+        page = max(0, _int(args.get("page"), 0))
+        size = min(200, max(10, _int(args.get("size"), 50)))
         from sqlalchemy import case, func
 
         group = func.coalesce(func.nullif(KObject.parent, ""), KObject.name)     # an index, then its fields
@@ -1505,10 +1721,7 @@ class KnowledgeView(_RecipesMixin, BaseView):
 
         from supagent.models import KObject, Source
 
-        try:
-            dbid = _int(request.args.get("database"), 0)
-        except ValueError:
-            return _json({"error": "database is a number"}, 400)
+        dbid = _int(request.args.get("database"), 0)
         if dbid not in _visible_databases():
             return _json({"tables": []})
         src = db.session.query(Source).filter(Source.database_id == dbid).first()
@@ -2005,16 +2218,6 @@ class KnowledgeView(_RecipesMixin, BaseView):
 
 # the Context's pages in reading order: the overviews first, then the applications, the glossary, the rules; the
 # technical side: its overview, the data sources, the inventories, the links between databases
-CONTEXT_FIRST = ("overview", "architecture", "application-", "glossary", "rules-and-facts", "data-sources-",
-                 "inventory-", "links-")
-
-
-def _context_rank(slug: str | None) -> int:
-    slug = slug or ""
-    for i, word in enumerate(CONTEXT_FIRST):
-        if slug == word or (word.endswith("-") and slug.startswith(word)):
-            return i
-    return len(CONTEXT_FIRST)
 
 
 def _obj_row(o: Any, sources: dict[int, Any]) -> dict:
@@ -2037,7 +2240,7 @@ class AdminView(BaseView):
     # (0.9.6) write: the settings (an admin's); read: the knowledge the dictionary's pages read (an editor's too);
     # edit: the knowledge written (an editor's); delete: the knowledge deleted (an admin's)
     method_permission_name = {
-        "index": "write", "get_settings": "write", "put_settings": "write", "test_llm": "write", "test_source": "write", "hosts_data": "write", "learn": "write",
+        "index": "write", "refresh_boards": "write", "check_everything": "write", "get_settings": "write", "put_settings": "write", "test_llm": "write", "test_source": "write", "hosts_data": "write", "learn": "write",
         "classify_now": "write", "backups": "write", "backup_file": "write", "backup_restore": "write", "backup_upload": "write",
         "stop_learning": "write", "runs": "write", "status": "write", "usage": "write", "usage_data": "write",
         "entries": "read", "entry_history": "read", "export_catalog": "read", "team_memory": "read", "docs": "read",
@@ -2163,7 +2366,10 @@ class AdminView(BaseView):
         pieces = self._doc_pieces()
         rows = (db.session.query(Doc, sa.func.length(Doc.content), _page_count())                 # (0.10.12) a wiki's
                 .options(defer(Doc.content), defer(Doc.pages)).order_by(Doc.id.desc()).all())    # text, (0.11.0) and its
-        return _json({"docs": [self._doc_json(d, pieces, int(n or 0), int(k or 0)) for d, n, k in rows]})   # pages'
+        from supagent.knowledge.docs import single_page
+
+        return _json({"single_page": single_page(),
+                      "docs": [self._doc_json(d, pieces, int(n or 0), int(k or 0)) for d, n, k in rows]})   # pages'
         #                                                                                       list when it is long
 
     @expose("/api/docs", methods=("POST",))
@@ -2180,11 +2386,12 @@ class AdminView(BaseView):
                 created_by=g.user.username, max_pages=max(1, min(_int(body.get("max_pages"), 1), MAX_DOC_PAGES)),
                 refresh_days=max(1, _int(body.get("refresh_days"), 7)))
         if kind == "url":
-            from supagent.knowledge.docs import configure
+            from supagent.knowledge.docs import configure, refuse_space
 
             d.url = str(body["url"]).strip()
             try:
                 check_url(d.url)
+                refuse_space(d.url)
                 configure(d, body)                         # how it is read, its sign-in (the secret encrypted)
             except DocError as ex:
                 return _json({"error": str(ex)}, 400)
@@ -2221,7 +2428,7 @@ class AdminView(BaseView):
         read and its sign-in (an empty secret keeps the saved one; a site read with a sign-in is read again)."""
         from superset import db
 
-        from supagent.knowledge.docs import DocError, check_url, configure
+        from supagent.knowledge.docs import DocError, check_url, configure, refuse_space
         from supagent.models import Doc
 
         d = db.session.get(Doc, doc_id)
@@ -2244,6 +2451,7 @@ class AdminView(BaseView):
                 if str(body.get("url") or "").strip():
                     d.url = str(body["url"]).strip()
                     check_url(d.url)
+                    refuse_space(d.url)
                 if any(k in body for k in ("reader", "auth", "secret") + DOC_OPTIONS) or d.url != before:
                     configure(d, body, previous_url=before)
         except (DocError, ValueError) as ex:
@@ -2513,7 +2721,9 @@ class AdminView(BaseView):
     @expose("/")
     @has_access
     def index(self) -> Any:
-        return self.render_template("supagent/admin.html", nav=_nav("admin"))
+        from supagent import light
+
+        return self.render_template("supagent/admin.html", nav=_nav("admin"), light=light.enabled())
 
     @expose("/usage")
     @has_access
@@ -2559,7 +2769,27 @@ class AdminView(BaseView):
         from supagent import settings
 
         with settings.memo():                          # (0.10.9.1) the stored settings read once
-            return _json({"settings": settings.describe(), "budget": _budget_report()})
+            return _json({"settings": settings.describe(), "budget": _budget_report(), "boards": _boards_state()})
+
+    @expose("/api/boards", methods=("POST",))
+    @has_access_api
+    def refresh_boards(self) -> Response:
+        """(0.13.0) Read the lists of dashboards again now: what each system answers, in words."""
+        from supagent.light import cards
+
+        cards.sync(seconds=45)
+        return _json({"boards": _boards_state()})
+
+    @expose("/api/check", methods=("POST",))
+    @has_access_api
+    def check_everything(self) -> Response:
+        """(0.14.0) Is it ready? Every source really asked, one panel of each system computed (light.ready)."""
+        if not _is_admin():
+            return _json({"error": "only an admin checks the sources"}, 403)
+        from supagent.light import ready
+
+        lines = ready.check(g.user.username)
+        return _json({"summary": ready.summary(lines), "ready": all(x.state != ready.BAD for x in lines), "lines": [x.to_json() for x in lines]})
 
     @expose("/api/settings", methods=("POST",))
     @has_access_api
@@ -2763,7 +2993,7 @@ class AdminView(BaseView):
 
         from supagent.models import KObject
 
-        page, size = _page_args(15)
+        page, size = _page_args(6)
         total = db.session.query(Run).count()
         rows = db.session.query(Run).order_by(Run.id.desc()).offset(page * size).limit(size).all()
         counts = dict(db.session.query(Change.run_id, func.count(Change.id))
@@ -2865,7 +3095,7 @@ class AdminView(BaseView):
 
         before = catalog_texts()
         try:
-            e = restore_entry(eid, int(_body().get("version") or 0), by=g.user.username)
+            e = restore_entry(eid, _int(_body().get("version"), 0), by=g.user.username)
         except CatalogError as ex:
             return _json({"error": str(ex)}, 404)
         return _json({"entry": self._entry_json(e), "applied": _catalog_changed(before)})
@@ -3326,10 +3556,7 @@ class AdminView(BaseView):
                     continue
                 found.append((i, c, v, status))
             found.sort(key=lambda r: (bool(text) and not r[2].lower().startswith(text), place[r[1]], r[2].lower()))
-            try:
-                limit = min(max(_int(request.args.get("limit"), BRIEF_VALUES), 1), BRIEF_VALUES)
-            except ValueError:
-                limit = BRIEF_VALUES
+            limit = min(max(_int(request.args.get("limit"), BRIEF_VALUES), 1), BRIEF_VALUES)
             return _json({"facets": [{"id": i, "facet": c, "value": v, "status": st} for i, c, v, st in found[:limit]],
                           "capped": len(found) > limit, "total": len(found)})
         if request.args.get("q"):

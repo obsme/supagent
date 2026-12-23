@@ -1111,6 +1111,8 @@ DENIABLE = ("calls", "sends_to", "reads_from", "uses", "runs_on", "monitors")   
 NEGATED = re.compile(r"\b(?:never|not|no\s+longer|no\s+more|cannot|neither|nor|used\s+to|formerly|previously|"
                      r"nunca|jam[aá]s|ya\s+no|ne\s+\w+\s+(?:pas|plus|jamais)|n['’]\w+\s+(?:pas|plus|jamais)|nie|"
                      r"nicht|kein\w*|n[aã]o)\b|\bnon(?=\s)|n['’]t\b", re.I)
+# (0.14.1) "the gateway, not the checkout, forwards to X": the "not" is of the other part, the gateway does forward
+NOT_THAT_ONE = re.compile(r",\s*(?:and\s+)?(?:not|never)\s+[^,;:.]{1,60},", re.I)
 # (0.10.5) a sentence opening on a verb is a step ("Query Loki via Grafana", "check X through Y"); a part that
 # collects or receives through another gets from it ("Loki collects the logs from every node via promtail")
 IMPERATIVE = re.compile(r"(?i)\W*(?:\*\*[^*]+\*\*:?\s*)?(?:query|check|look|see|use|open|search|run|find|inspect|grep|browse|"
@@ -1174,6 +1176,9 @@ def diagram_free(text: str) -> str:
     return "\n".join(out)
 
 
+# (0.14.1) in a "Schema" column, a version or a format ("v1", "avro", "public"): no other name of the topic or the store
+NO_ALIAS = re.compile(r"(?i)v(?:ersion)?[-. ]?\d[\w.-]*|avro|json(?:[-_ ]?schema)?|protobuf|proto|xml|xsd|csv|parquet|text|yes|no|none|"
+                      r"public|dbo|default|n/a|tbd")
 FLOW_SOURCE = re.compile(r"(^|-)(rabbitmq|rabbit|kafka|nats|activemq|artemis|pulsar|sqs|kinesis|queue|broker|mq|redis|"
                          r"mysql|mariadb|postgres|postgresql|pgsql|mongo|mongodb|cassandra|db|database|elasticsearch|"
                          r"opensearch|s3|minio|bucket|storage)(-|$)", re.I)   # (0.10.4) what is read, never calls
@@ -2503,8 +2508,10 @@ def facts_of(unit: dict[str, Any], owner: str | None, names: Names, own: dict[st
                 fact(me, "calls", _host_part(hp, names), "part", m.start(), conf=0.8)
     # diagrams: drawn on a page (kept with it) or written in a text (Mermaid, PlantUML)
     edges = list((unit["meta"] or {}).get("diagram_edges") or [])
-    for d in G.in_text(text):
+    held: set[str] = set()                                # (0.14.1) drawn as a queue or a database: it calls no one,
+    for d in G.in_text(text):                             # whatever its name ("queue "orders-placed" as q")
         edges += d["edges"]
+        held |= {norm(x) for x in d.get("stores") or []}
     def boxed(x: str) -> str:
         bare = re.sub(r"\s*\([^)]*\)\s*", " ", x).strip()
         known = names.part(x) or own.get(norm(x)) or names.part(bare) or own.get(norm(bare))
@@ -2539,7 +2546,8 @@ def facts_of(unit: dict[str, Any], owner: str | None, names: Names, own: dict[st
             elif norm(pa) in SHIPPERS | {"promtail", "fluentd"}:
                 verb = "sends_to"
         pos = max(0, text.find(a))
-        if verb == "calls" and FLOW_SOURCE.search(norm(pa)) and not FLOW_SOURCE.search(norm(pb)):
+        if verb == "calls" and (FLOW_SOURCE.search(norm(pa)) or norm(a) in held) and \
+                not (FLOW_SOURCE.search(norm(pb)) or norm(b) in held):
             fact(pb, "reads_from", pa, "part", pos, src="diagram", conf=0.85)   # (0.10.4) "queue --> worker": the
             continue                                      # worker takes from the queue; a store or a broker calls no one
         fact(pa, verb, pb, "part", pos, src="diagram", conf=0.85)
@@ -2771,7 +2779,8 @@ def facts_of(unit: dict[str, Any], owner: str | None, names: Names, own: dict[st
                         if not role or not re.search(r"\w", value) or (role == "runs_on" and inside_row):
                             continue
                         if role == "alias":               # (0.10.10) a store's name inside it (its schema), never
-                            if re.fullmatch(r"[A-Za-z][\w.-]{1,40}", value) and norm(value) != norm(part) and \
+                            if re.fullmatch(r"[A-Za-z][\w.-]{1,40}", value) and not NO_ALIAS.fullmatch(value) and \
+                                    norm(value) != norm(part) and \
                                     not (names.service(value) or own.get(norm(value))):   # the application's name
                                 fact(part, "alias", value, "part", r0, conf=0.7)
                             continue
@@ -3031,7 +3040,11 @@ def facts_of(unit: dict[str, Any], owner: str | None, names: Names, own: dict[st
                         said = next((x for x in outside if x[2] == subj and x[0] < c0), None)
                 scope = said[0] if said else max(0, s.rfind(": ", 0, c0) + 1)
                 scope = max(scope, s.rfind(": ", scope, c0) + 1, s.rfind("; ", scope, c0) + 1)   # (0.10.5) "X never
-                if NEGATED.search(s[scope:c1]):          # talks to a database: they ask Y": the "never" is not Y's
+                said_no = s[scope:c1]
+                for aside in NOT_THAT_ONE.finditer(s, scope, c0):
+                    if any(aside.start() < x[0] < aside.end() for x in outside):
+                        said_no = said_no.replace(aside.group(0), " ")
+                if NEGATED.search(said_no):              # talks to a database: they ask Y": the "never" is not Y's
                     if subj and verb in DENIABLE:             # (0.10.4) "X never calls Y", "X used to read Y": no
                         end = min([i for i in (s.find(":", c1), s.find(";", c1)) if i >= 0] + [stop])   # (0.10.5) in
                         #   its clause: "never talk to a database directly: they ask quotes" denies no quotes

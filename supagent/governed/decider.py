@@ -444,14 +444,20 @@ def _describe_tables(tables: dict[str, Candidate]) -> None:
     for t in tables.values():
         per_db.setdefault(t.database_id, []).append(t)
     srcs = {dbid: db.session.query(Source).filter(Source.database_id == dbid).first() for dbid in per_db}
-    for dbid, cands in sorted(per_db.items(), key=lambda kv: srcs[kv[0]] is None):   # the learned ones first
+
+    def as_its_twin(c: Candidate) -> None:                # not learned there: what its twin says
+        twin = tables.get(f"data:{c.extra.get('twin')}:{c.table}")
+        if twin is not None:
+            c.kind, c.about, c.ai = twin.kind, twin.about, twin.ai
+            c.extra.update({k: v for k, v in twin.extra.items() if k not in c.extra})
+
+    # (0.14.1) the tables described by their twin last: a database asked but never learned has its row of
+    # supagent_source too (the resolver makes it), so "no row" never told that a table is not learned
+    for dbid, cands in sorted(per_db.items(), key=lambda kv: (srcs[kv[0]] is None, any(c.extra.get("twin") for c in kv[1]))):
         src = srcs[dbid]
-        if src is None:                                   # not learned: what its twin says
+        if src is None:
             for c in cands:
-                twin = tables.get(f"data:{c.extra.get('twin')}:{c.table}")
-                if twin is not None:
-                    c.kind, c.about, c.ai = twin.kind, twin.about, twin.ai
-                    c.extra.update({k: v for k, v in twin.extra.items() if k not in c.extra})
+                as_its_twin(c)
             continue
         rows = (db.session.query(KObject).filter(KObject.source_id == src.id, KObject.kind.in_(("index", "metric")),
                                                  KObject.name.in_([c.table for c in cands]),
@@ -460,6 +466,7 @@ def _describe_tables(tables: dict[str, Candidate]) -> None:
         for c in cands:
             o = objs.get(c.table)
             if o is None:
+                as_its_twin(c)
                 continue
             c.kind = o.kind
             c.about = (o.description or o.backend_help or "")[:300]
@@ -829,8 +836,10 @@ def table_info(c: Candidate, ref: str) -> TableInfo:
                   time_field=str(c.extra.get("time_field") or ""), time_range=list(c.extra.get("time_range") or []),
                   metric_type=str(c.extra.get("metric_type") or ""), unit=str(c.extra.get("unit") or ""))
     src = db.session.query(Source).filter(Source.database_id == c.database_id).first()
-    if src is None and c.extra.get("twin"):              # not learned: the twin's fields and labels
-        src = db.session.query(Source).filter(Source.database_id == c.extra["twin"]).first()
+    if c.extra.get("twin") and (src is None or db.session.query(KObject.id).filter(
+            KObject.source_id == src.id, KObject.kind == c.kind, KObject.name == c.table,
+            KObject.gone_at.is_(None)).first() is None):  # not learned there (0.14.1: by its table, not its database's
+        src = db.session.query(Source).filter(Source.database_id == c.extra["twin"]).first()    # row): its twin's
     if src is None:
         return t
     child = "field" if c.kind == "index" else "label"

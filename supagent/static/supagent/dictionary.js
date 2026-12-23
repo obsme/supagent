@@ -897,6 +897,7 @@
     var h = (location.hash || "").replace(/^#/, "");
     if (/^open\//.test(h)) { openRef(decodeURIComponent(h.slice(5))); return; }
     if (h && mainOf(h)) { show(h, true); return; }
+    if (document.querySelector(".dict.light")) { show("docs", true); return; }   // (0.13.0) the light mode: its page of the wiki
     if (state.admin && D.reviewWaiting) {
       D.reviewWaiting().then(function (n) { show(n ? "review" : "catalog", true); }, function () { show("catalog", true); });
       return;

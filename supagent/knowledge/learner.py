@@ -134,7 +134,13 @@ def _publish_apart(run_id: int, stats: dict[str, Any]) -> None:
         with db.engine.begin() as con:
             if con.dialect.name == "postgresql":
                 con.execute(text("SET LOCAL lock_timeout = '5s'"))
-            con.execute(t.update().where(t.c.id == run_id).values(stats=copy.deepcopy(stats)))
+            elif con.dialect.name == "sqlite":           # (0.14.0) one writer at a time, often this step's own session: it
+                con.execute(text("PRAGMA busy_timeout = 200"))      # waited for itself at each beat, five seconds or more
+            try:
+                con.execute(t.update().where(t.c.id == run_id).values(stats=copy.deepcopy(stats)))
+            finally:
+                if con.dialect.name == "sqlite":
+                    con.execute(text("PRAGMA busy_timeout = 5000"))
     except Exception as ex:  # pylint: disable=broad-except   (the next beat, or the step's end, says it)
         log.debug("supagent learn: run %s: its progress was not saved: %s", run_id, str(ex)[:200])
 
@@ -215,6 +221,31 @@ def step_counts(res: dict[str, Any]) -> dict[str, Any]:
             "history_pending", "gone", "requests", "errors", "last_error", "fallbacks", "complete", "stopped",
             "error", "changes")
     return {k: res[k] for k in keys if k in res and res[k] not in (None, {}, [])}
+
+
+def run_in_words(out: dict[str, Any]) -> str:
+    """(0.14.0) A finished run for a person: its state, a line per step, what was left and why (the command `learn`)."""
+    run_id = out.get("run")
+    row = db.session.get(Run, run_id) if run_id else None
+    stats = dict((row.stats if row is not None else None) or {})
+    if out.get("status") == "skipped" or row is None:
+        return f"Nothing learned: {out.get('reason') or out.get('error') or out.get('status') or 'no run was made'}"
+    took = f" in {(row.finished_at - row.started_at).total_seconds():.0f} s" if row.finished_at and row.started_at else ""
+    lines = [f"Learning run {run_id}: {row.status}{took}" + (f". {row.error}" if row.error else "")]
+    for s in stats.get("steps") or []:
+        told = [f"{v:,} {k.replace('_', ' ')}" for k, v in s.items() if isinstance(v, int) and not isinstance(v, bool) and v and k not in ("seconds", "of", "listed", "due", "new") and "." not in k][:5]
+        wrong = s.get("interrupted") or s.get("error") or (s.get("last_error") if s.get("errors") else None)
+        lines.append(f"  {'!' if wrong else '-'} {s.get('step')}{' (' + str(s['database']) + ')' if s.get('database') else ''}: "
+                     f"{s.get('seconds', 0):g} s{', ' + ', '.join(told) if told else ''}{'; ' + str(wrong)[:200] if wrong else ''}")
+    left = [n for n, why in (stats.get("skipped") or {}).items() if str(why).startswith("not in learn.databases")]
+    for name, why in (stats.get("skipped") or {}).items():
+        if name not in left:
+            lines.append(f"  ! {name}: not learned: {why}")
+    if left:                                                     # a choice of the settings, not a fault
+        lines.append(f"  not chosen in the settings (learn.databases), so not learned: {', '.join(left)}")
+    if stats.get("note"):
+        lines.append(f"  {stats['note']}")
+    return "\n".join(lines)
 
 
 def changes_by_type(run_id: int, source_id: int) -> dict[str, int]:
@@ -311,12 +342,60 @@ def run_learning(reason: str = "manual", databases: list[str] | None = None, llm
     while answers are being computed (supagent.priority)."""
     from supagent.llm import background, llm_task
 
+    from supagent.light.learning import essential
+
+    if essential():                                 # (0.13.0) the light mode: what its chat uses, no LLM call
+        return _run_essential(reason, databases, max_minutes)
     with background(), llm_task("learn"):
         if llm:                                     # (0.10.7) a server not profiled (or a week ago): profiled first
             from supagent.llm import ensure_profile
 
             ensure_profile()
         return _run_learning(reason, databases, llm, max_minutes)
+
+
+def _run_essential(reason: str, databases: list[str] | None, max_minutes: int | None) -> dict[str, Any]:
+    """(0.13.0) The light mode's run (light.learning): the same row, Stop button and list of steps as the full one."""
+    from supagent.knowledge.stopping import LearningStopped, watching
+    from supagent.light.learning import run_steps
+    from supagent.security import acting_as
+
+    busy = running_run()
+    run_id = _start_run(reason) if busy is None else None
+    if run_id is None:
+        busy = busy or running_run()
+        return {"run": busy.id if busy else None, "status": "skipped",
+                "reason": f"run {busy.id} is still {busy.status}" if busy else "another run started at the same time"}
+    stats: dict[str, Any] = {"databases": {}, "mode": "light"}
+    steps = Steps(run_id, stats)
+    t0, status, error = time.time(), "error", None
+    log.info("supagent learn: run %s started (%s, light mode)", run_id, reason)
+    try:
+        with watching(run_id):
+            username = learning_username()
+            stats["user"] = username
+            with acting_as(username):
+                status = run_steps(run_id, username, databases, steps, stats,
+                                   t0 + 60 * int(max_minutes or settings.get("learn.max_minutes")))
+        if stats.get("failed_steps"):
+            error = "not finished: " + "; ".join(stats["failed_steps"]) + " (why: its step below)"
+    except LearningStopped:
+        db.session.rollback()
+        status, error = "stopped", "stopped by an admin"
+        steps.interrupted(error)
+    except Exception as ex:  # pylint: disable=broad-except
+        db.session.rollback()
+        log.exception("supagent learn: run %s failed", run_id)
+        error = "".join(traceback.format_exception_only(type(ex), ex))[-2000:]
+        steps.interrupted(error)
+    stats["seconds"] = round(time.time() - t0, 1)
+    stats.pop("now", None)
+    db.session.query(Run).filter(Run.id == run_id).update(
+        {"status": status, "error": error, "stats": json.loads(json.dumps(stats, default=str)), "finished_at": dt.datetime.utcnow()},
+        synchronize_session=False)
+    db.session.commit()
+    log.info("supagent learn: run %s: %s in %s s%s", run_id, status, stats["seconds"], f": {error}" if error else "")
+    return {"run": run_id, "status": status, "error": error, **stats}
 
 
 def _run_learning(reason: str, databases: list[str] | None, llm: bool, max_minutes: int | None) -> dict[str, Any]:

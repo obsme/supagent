@@ -110,7 +110,7 @@ Content-Security-Policy (Talisman nonces).
 ```bash
 # the Python of Superset's virtualenv
 PY=$(head -1 "$(command -v superset)" | sed 's/^#!//')
-$PY -m pip install supagent-0.12.2-py3-none-any.whl           # Superset 6.1: nothing else to install
+$PY -m pip install supagent-0.14.2-py3-none-any.whl           # Superset 6.1: nothing else to install
 ```
 
 One line in `superset_config.py` registers it. It holds no logic:
@@ -127,6 +127,7 @@ Then, once, and again after each upgrade of the package:
 ```bash
 superset supagent init        # tables supagent_*, permissions, the roles AI Admin, AI Editor, AI Viewer (idempotent)
 superset supagent grant alice --role editor     # or give the role in Superset's user list (viewer, editor, admin)
+superset supagent check       # (0.14.0) every source, the LLM, the workers really tried: what works, what is missing, what to do
 ```
 
 Restart the web server, the Celery workers and beat.
@@ -152,6 +153,32 @@ row level security filters and dashboards keep them), the AI roles' users moved 
 then on `superset init` makes Editor (Alpha and SQL Lab without deleting, with the knowledge written) and Viewer
 (Gamma without anything that changes something, with the chat) where it made Alpha and Gamma. `--undo` gives Alpha,
 Gamma and the AI roles back, every user's roles as they were. INSTALL.txt, *From 0.9.6.5 to 0.9.6.6*.
+
+## Upgrade from 0.14.1 to 0.14.2
+
+pip install the wheel on every host and restart (tables unchanged, v23; no setting changes), then *Settings → What the chat does → Refresh the
+dashboards* once: the Grafana panels on OpenSearch or Elasticsearch datasources are computed, through Superset's own OpenSearch database and with the
+rights of the person who asks. Measured: 4,002 unit tests passed, 97 % of the lines of both modes; 28 of 28 fixed questions right (17.3 s at most after a restart, 2.6 s warm); 10 of 10 with a local model of 35 billion parameters.
+
+## Upgrade from 0.14.0 to 0.14.1
+
+pip install the wheel on every host and restart (tables unchanged, v23; no setting changes).
+
+## Upgrade from 0.13 to 0.14
+
+Back up Superset's database, pip install the wheel on every host, run `superset supagent init` once (tables v23: one more, `supagent_names`),
+restart the web server, the workers and beat. Then *Settings → What the chat does → Refresh the dashboards*, *Daily learning → Learn now*, and
+`superset supagent check` (or *Is it ready? → Check everything*). New: the **Map** of what is watched and how it is connected, the state of production on
+the empty chat, how sure each link is and why. In the light mode `superset supagent mcp` serves the six read-only tools of the map (`--tools all`:
+the full agent's) and does not listen beyond the machine without `mcp.token`, unless started with `--behind-gateway`. Going back: install the wheel
+of 0.13 and restart. One page: [docs/START-HERE.md](docs/START-HERE.md).
+
+## Upgrade from 0.12.2 to 0.13.0
+
+pip install the wheel on every host, run superset supagent init once (tables v22), restart the web server, the workers and beat. **The light
+mode is on after the upgrade**: the chat reads dashboards and metrics only. To keep the full agent, turn *Settings → What the chat does → light
+mode* off. Then choose the production dashboards there, *Refresh the dashboards*, and *Learn now*. Going back to 0.12.2 needs no change of
+the tables (two more, not read by it). User guide: *The light mode*.
 
 ## Upgrade from 0.12.1 to 0.12.2
 
@@ -2534,14 +2561,15 @@ superset supagent conversations [--user U] [--limit N]                   the cha
 superset supagent conversations --delete ID [--delete ID ...] --yes      deleted (without --yes: what would
                                                                          go); --user U --all --yes: all of U's
 superset supagent push-descriptions [--labels] | push-metrics            catalog -> datasets
-superset supagent mcp [--host 127.0.0.1 --port 5009]                     the tools for other agents
+superset supagent mcp [--host 127.0.0.1 --port 5009] [--tools map|all]   the tools for other agents
 ```
 
 ## Other agents (MCP)
 
-`superset supagent mcp` serves the same tools over MCP (streamable HTTP) for another agent. It
-acts as the Superset user `mcp.user` (default `MCP_DEV_USERNAME`). Keep it on localhost or
-behind your gateway.
+`superset supagent mcp` serves tools over MCP (streamable HTTP) for another agent: in the light mode the six
+read-only tools of the monitoring map (0.14.0), else, or with `--tools all`, the full agent's. It acts as the Superset
+user `mcp.user` (default `MCP_DEV_USERNAME`). It listens beyond localhost only with a token (`mcp.token`) or, with
+`--behind-gateway`, when your gateway checks the callers.
 
 ## Operations
 

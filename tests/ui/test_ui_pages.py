@@ -93,6 +93,8 @@ def test_the_chat_page_and_its_panels(page):
     _open(page, "/supagent/")
     for sel in ("#question", "#send", "#new-chat", "#toggle-convs", "#open-memory", "#open-notes", "#messages"):
         assert page.locator(sel).count() == 1, sel
+    if page.locator("#open-reports").count():
+        pytest.skip("the light mode is on: it hides the memory and the notes (test_ui_light.py looks at its page)")
     page.click("#open-memory")
     page.wait_for_selector("#memory-drawer:not([hidden])", timeout=WAIT)
     assert page.locator("#memory-text").is_visible() and page.locator("#memory-save").is_visible()
@@ -246,6 +248,7 @@ def test_the_settings_page_every_section(page):
 
 def test_the_restore_panel_opens_and_says_what_is_missing(page):
     _open(page, "/supagent/admin/")
+    page.evaluate("document.getElementById('more-settings').open = true")      # (0.13.0) folded there
     page.click("#restore-open")
     page.wait_for_selector("#restore-panel:not([hidden])", timeout=WAIT)
     assert page.locator("#restore-name option").count() >= 1
@@ -258,6 +261,7 @@ def test_the_restore_panel_opens_and_says_what_is_missing(page):
 
 def test_the_backups_and_runs_lists(page):
     _open(page, "/supagent/admin/")
+    page.evaluate("document.getElementById('more-settings').open = true")      # (0.13.0) folded there
     page.wait_for_selector("#backups tbody tr", timeout=WAIT)
     page.wait_for_selector("#runs tbody tr, #runs tr", timeout=WAIT)
     assert page.locator("#backup-dir").text_content().strip()

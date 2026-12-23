@@ -117,7 +117,7 @@ def run(seconds: float = 60.0) -> dict[str, Any]:
             else:
                 st.pop("usual", None)
             m.stats = st
-        db.session.commit()
+            db.session.commit()                  # (0.14.2) each on its own: one not read took back the ones before it
     finally:
         for c in conns.values():
             try:

@@ -175,3 +175,14 @@ def test_a_total_minus_its_part_over_an_inner_join_is_not_linked(monkeypatch):
     assert definitions.unlinked(q, [total, inner, part]) is None          # the part read through the join: linked
     apart = definitions.unlinked(q, [total, 'SELECT SUM("REFUND_EUR") FROM "returns"'])
     assert apart and "one INNER JOIN for both keeps only the rows that have a part" in apart[1]
+
+
+def test_a_query_is_not_read_as_promql_when_the_dictionary_cannot_be_read(monkeypatch):
+    from supagent.knowledge import rulecheck
+
+    def down(names):
+        raise RuntimeError("no database")
+
+    monkeypatch.setattr(rulecheck, "dictionary_names", down)
+    assert rulecheck._tables('SELECT count(*) FROM "orders" WHERE a = 1') == {"orders"}
+    assert rulecheck._tables("sum(rate(shop_orders_total[5m]))") == {"shop_orders_total"}

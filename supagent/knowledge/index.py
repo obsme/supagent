@@ -1114,8 +1114,9 @@ def _index_once(deadline: float | None = None, progress: Callable[[str], None] |
         log.warning("supagent: the pieces of the documents read: %s", ex)
     try:                                       # what the documents state (0.10): the units whose text changed
         from supagent.knowledge import understand
+        from supagent.light.learning import essential
 
-        if settings.get("knowledge.understand"):
+        if settings.get("knowledge.understand") and not essential():    # (0.13.0) the light mode reads no such fact
             beat("what the documents state")
             now = time.time()                  # (0.11.8.3) within its share of the reading's time: the units left
             until = now + max(UNDERSTAND_MIN_S, UNDERSTAND_SHARE * ((deadline or now) - now)) if deadline else None

@@ -1,6 +1,9 @@
 # supagent user guide
 
-For supagent 0.11.0 on Apache Superset 6.1.
+For supagent 0.14.2 on Apache Superset 6.1.
+
+**Start here: [The light mode](#the-light-mode-new-in-0130-on-by-default).** It is on by default since 0.13.0. The other sections describe the
+full agent, which comes back when *Settings → What the chat does → light mode* is off.
 
 This guide explains every page, button and setting of supagent, and how to use them. It is written for the
 people who use the chat, the people who look after the agent's knowledge, and the administrators who run it.
@@ -10,9 +13,11 @@ Each section can be read on its own:
 * people who curate the knowledge (Editors): sections 3, 6 and 9;
 * administrators: every section, especially 4, 5, 7, 8 and 9.
 
-Installation and upgrades are not covered here: see `INSTALL.txt` and `README.md` in the delivery.
+Installation and upgrades are not covered here: see [START-HERE.md](START-HERE.md) (one page), `INSTALL.txt` and `README.md`.
 
 ## Contents
+
+* [The light mode](#the-light-mode-new-in-0130-on-by-default)
 
 1. [What supagent is, and the three roles](#1-what-supagent-is-and-the-three-roles)
 2. [Quick start for a user: the chat](#2-quick-start-for-a-user-the-chat)
@@ -23,6 +28,141 @@ Installation and upgrades are not covered here: see `INSTALL.txt` and `README.md
 7. [What is cleaned automatically, and when](#7-what-is-cleaned-automatically-and-when)
 8. [Command line reference](#8-command-line-reference)
 9. [Troubleshooting and FAQ](#9-troubleshooting-and-faq)
+
+---
+
+## The light mode (new in 0.13.0, on by default)
+
+The chat does one thing, fast: **it reads your dashboards and metrics and says what is unusual**. It reads Superset, Grafana and Kibana
+(OpenSearch Dashboards). It creates and changes nothing.
+
+Grafana panels are computed on Prometheus or Mimir and, since 0.14.2, on **OpenSearch or Elasticsearch** datasources: counts, averages, sums,
+percentiles, rates, ratios, logs. The figures of the last ones are read through Superset's own OpenSearch database, with your rights. What is not computed (PPL,
+ES|QL and DSL queries, traces, value scripts, derivatives, calculations on each step of time) is named with its reason.
+
+### Open the chat: production at a glance (0.14.0)
+
+Before you ask anything, the empty chat shows the state of the production dashboards: *8 of 15 panels need attention*, or *Nothing unusual*. Under
+it, the panels to look at, the worst first, each with its figure and its usual value; then what happened at the same time, and what is better than
+usual. **Click a line: its question is asked.** Nothing is read twice for this and the LLM is not used. The page follows production as long as it
+stays open (every two minutes).
+
+### What to ask
+
+| You want | Write |
+|---|---|
+| The state of production | *How is production?* |
+| What happened together | *Why did it happen?* (after an answer) |
+| One dashboard | *Analyse Shop servers* |
+| One name | *Any problem on QUEUE_A?*, *free space on srv-12* |
+| Another period | *And yesterday?*, *yesterday evening*, *since Monday*, *the weekend*, *last 6 hours*, *2026-09-24 08:00 to 12:00* |
+| One moment | *What happened at 04:15?*, *errors 2 hours ago*, *yesterday at 14h*: half an hour on each side |
+| A ranking | *Failed jobs by application yesterday* |
+| The list | *Which dashboards do you know?* |
+| A daily report | *Send me the production report every day at 8:00* |
+
+French works the same way (*Comment va la production ?*, *et hier soir ?*, *depuis lundi*).
+
+### How to read an answer
+
+1. **The state**, for example "8 of 15 panels need attention". It is computed, not written by the LLM.
+2. **Two or three sentences** by the LLM: what happened at the same time, what to look at first.
+3. **The figures**: the average, the *usual* value, the peak and its time, the last value.
+4. **What is normal**, and **what was not read** with the reason.
+5. **The source**: the dashboards, with links, and the exact period.
+
+*Usual* is the median of the same hours of the 4 weeks before; with less than 3 weeks of history, of the same hours of the days before. A panel
+needs attention when a value is well above or below its usual one, when its peak is higher than the peaks of those weeks, or when it crosses the
+panel's own threshold. **Fewer errors, a shorter duration or more free space than usual is not a problem**: it is said apart, *Better than usual*.
+
+An answer does not wait for one slow panel: when most of them are read, it comes, names the ones still being read, and finishes them behind.
+Ask again a minute later: they are there.
+
+The figures appear first, the sentences a few seconds later. When the LLM does not answer, the figures are complete without it. A number
+that the LLM writes and that was not read is removed from its text, and the answer says so.
+
+**What to ask next** is under the last answer, one click each: why it happened, the day before, since Monday, what the thing is linked to.
+
+### Daily reports
+
+Ask in the chat, or use the **Daily reports** button. A report arrives in its own conversation: the state, a summary, what changed since the
+last report, a line per dashboard, the unusual figures. The button runs a report now, pauses it, deletes it, or adds the e-mail. Reports need a
+Celery worker (beat, or the worker's own clock): the page says when none runs.
+
+### The Map and the documentation (0.14.0)
+
+The **Map** tab shows what is watched and how it is connected. A box is a *kind* of thing (servers, applications, pools...), with how many there
+are and how many are unusual in the last 24 hours. Point at a box to see its links; click it to see its values.
+
+Type a name in the search box (or press `/`): a server, an application, a metric, an index, a dashboard. You see that one thing in the middle and
+around it what it is linked to *now*, with the share of each and where it was read. **All of them: shared** means the link tells nothing: every
+server runs every pool. *Ask: Any problem on ...?* puts the question in the chat. The address of the page can be sent to a colleague; they see what
+their own rights allow.
+
+The same questions work in the chat: *what runs on srv-3?*, *which applications use POOL_03?*, *who owns PAYMENTS?*, *what does job PRICE wait for?* Name the thing in the question.
+Then *any problem on it?* gives its figures.
+
+**Documentation** (second tab of the page) is written when you open it, from the dashboards and the map: nothing to build or to keep up to date.
+Filter it with the box on the left; download it as Word, PDF or Markdown.
+
+A kind is missing, or one is of no use? *Settings → What the chat does*: `map.show`, `map.hide` (the name of its label or field, one per line), `map.kinds`
+(how many boxes).
+
+### How sure is it? (0.14.0)
+
+Every link and every group of names on the map comes with a word and its reason, the same in the chat, in the documentation and for other programs:
+
+| Word | Means | Example of the reason |
+|---|---|---|
+| **sure** | Several proofs that do not depend on each other agree | seen together in 2 indices and on 4 panels |
+| **likely** | One proof | seen together in one index |
+| **to confirm** | Only the names look alike | the same name, no value in common |
+
+The proofs are the names two sources share, the documents and the series that hold both, the panels that use both, and the pages of your team
+that name both. The LLM decides none of them. To make a *to confirm* sure, add a dashboard panel or a wiki page that uses both names; to remove
+a kind that is wrong, put it in `map.hide`.
+
+### The map for other programs (MCP)
+
+`superset supagent mcp` serves the map to other agents and projects, read only: `system_map` (start here), `find`, `describe`, `how_linked`, `read` (figures
+for a question in words) and `production_status`. The answers are short texts written by code, made for a small local model. It acts as the user
+`mcp.user`: give that user only the databases and dashboards the other projects may see. Before it listens beyond the machine, set `mcp.token`; callers
+send it as `Authorization: Bearer <token>`, over HTTPS when they are on another machine.
+
+### Settings for an administrator
+
+The Settings page shows what matters first; the limits and the full agent's settings are folded under each card's *Advanced* and under *More
+settings*.
+
+| Step | Where |
+|---|---|
+| 1. Connect the LLM | *LLM* |
+| 2. Connect Grafana (its MCP server) and Kibana | *Grafana*, *OpenSearch Dashboards* |
+| 3. Choose the systems, and the **production dashboards** (3 to 5 titles) | *What the chat does* |
+| 4. **Refresh the dashboards**, then **Learn now** | *What the chat does*, *Daily learning* |
+| 5. Add the wiki page of your team | *Wiki page and documents* |
+
+* **Is it ready?** At the top of the page, **Check everything** asks each source, computes one panel of each system, times the LLM and looks for the
+  workers: one line each, with what to do when it is not green. The same on the command line: `superset supagent check`.
+* **Wiki: one page.** Only the page whose address you add is read, never the pages under it. The address of a whole Confluence space is
+  refused. (`docs.single_page`)
+* **Learning.** Dashboards, names, types and units, then the search index: no LLM call. Each step has its own time limit; a step that fails or
+  hangs is reported with its reason and the next ones go on. Every step is in the run's log.
+
+### When something is wrong
+
+| You see | Do |
+|---|---|
+| "I found no dashboard or metric for ..." | Use a word of the panel's title, or ask for the list. New dashboard: *Refresh the dashboards* |
+| A panel under "Not read" | The reason is written next to it (no access, no data in this period, too slow) |
+| "their OpenSearch indices are in no database of Superset you may use" | A Grafana or Kibana panel reads an index that no OpenSearch database of Superset gives you: add it, or its access |
+| "Also wanted for this answer, not read: ..." | The LLM asked for one more dashboard and it did not come in 10 seconds: ask about that dashboard |
+| "The AI service did not answer" | Settings → LLM → *Test*. The figures shown are right |
+| No "usual" value | Not one earlier day of history for this panel |
+| A figure is missing and you do not know why | Settings → *Check everything* |
+| No report at the hour | The *Daily reports* drawer says whether a scheduler runs |
+
+The reasons behind this design, and how to do the same with more than 100,000 metrics and fields: [LLM-INPUT-GUIDE.md](LLM-INPUT-GUIDE.md).
 
 ---
 
@@ -1242,6 +1382,7 @@ own size.
 | `tools.brief_crossings` | off | Not measured yet: `check_health` also shows the thresholds crossed too briefly to be a breach |
 | `mcp.servers` | [] | Other MCP servers whose tools the agent may use: a JSON list of `{name, transport, url or command/args, headers, description, tools, write, allow_write, roles}` (needs `pip install "supagent[graph]"`) |
 | `mcp.user` | (empty) | The Superset user that `superset supagent mcp` (the agent's tools served to other agents) acts as; empty: `MCP_DEV_USERNAME` of `superset_config.py` |
+| `mcp.token` | (empty) | The token other agents must send to that server (`Authorization: Bearer ...`); without one it only listens on this machine, unless started with `--behind-gateway` |
 | `chats.keep_days` | 0 | Delete the chats nobody used for this many days (0: keep every chat); what they taught stays |
 
 ### 4.7 Grafana
@@ -1251,6 +1392,8 @@ The team's Grafana, read through its MCP server (`mcp-grafana` run with `-t stre
 watches them in investigations. It drafts alert rules and dashboards only when writes are on, and an Admin approves
 each one in To review; it never changes or deletes what exists in Grafana. Which dashboards it reads: *Data
 dictionary → Documents and sites → Dashboards and visualizations*.
+
+A service account with the role **Viewer** is enough to read, panels on OpenSearch or Elasticsearch datasources included (0.14.2).
 
 **Test the connection** (save first) says whether the MCP server answers, or what is wrong.
 
@@ -1690,7 +1833,7 @@ user may see (default: the learning user, `learn.user`).
 | `roles [--apply] [--undo] [--force]` | Without an option: what would change to have only Admin, Editor and Viewer (and what stops it). `--apply` does it (a copy of every user's roles is kept); `--undo` goes back; `--force` even when row-level security filters or dashboards name a role that goes |
 | `settings [--set KEY=VALUE ...] [--unset KEY ...]` | Shows every setting (secrets: only whether set), or changes some; `--unset` removes a saved value (the setting then comes from `superset_config.py`, the environment or its default) |
 | `test-llm [--profile]` | Gets a token (middleware), finds the model, asks for one word, says what supagent adapts to the LLM; `--profile` also measures thinking, tool calls and the prompt cache (a minute) and prints both profiles' sizes |
-| `mcp [--host HOST] [--port 5009]` | Serves the agent's tools over MCP (streamable HTTP) for other agents, as the user `mcp.user` (needs `fastmcp`). By default it listens on this host only; keep it there or behind your gateway |
+| `mcp [--host HOST] [--port 5009] [--tools auto\|map\|all] [--behind-gateway]` | Serves the tools over MCP (streamable HTTP) for other agents, as the user `mcp.user` (needs `fastmcp`): the six read-only tools of the map in the light mode (`map`), the full agent's otherwise (`all`). It listens on this host only, unless `mcp.token` is set or a gateway checks the callers |
 
 **Learning and the Context**
 

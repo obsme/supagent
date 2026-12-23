@@ -17,12 +17,15 @@ from __future__ import annotations
 import datetime as dt
 import hashlib
 import json
+import logging
 import re
 from typing import Any
 
 from superset import db
 
 from supagent.models import QueryStat, Recipe
+
+log = logging.getLogger(__name__)
 
 QUERY_TOOLS = ("execute_sql", "promql_query")
 USED = ("helpful", "confirmed")      # the learned answers that are listed and used

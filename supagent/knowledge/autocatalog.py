@@ -320,10 +320,6 @@ def team_memory() -> dict[str, list[str]]:
 # --------------------------------------------------------------------------- #
 # definitions quoted from the documents
 # --------------------------------------------------------------------------- #
-def _squash(text: str) -> str:
-    return " ".join((text or "").split()).lower()
-
-
 def _human_terms() -> set[str]:
     terms: set[str] = set()
     for e in db.session.query(Entry).filter(Entry.classification == "glossary", Entry.deleted_at.is_(None),
@@ -498,12 +494,13 @@ def _run(llm_docs: bool = True, parts: tuple[str, ...] = ("formulas", "team_memo
     if not _RUNNING.acquire(timeout=300):
         return {"note": "busy: another pass is running"}
     try:
-        return _run(llm_docs, parts)
+        return _passes(llm_docs, parts)          # (0.14.2: it had the name of this function, which it hid: the setting and
+        #                                          the lock were never looked at)
     finally:
         _RUNNING.release()
 
 
-def _run(llm_docs: bool, parts: tuple[str, ...]) -> dict[str, Any]:
+def _passes(llm_docs: bool, parts: tuple[str, ...]) -> dict[str, Any]:
     out: dict[str, Any] = {"at": dt.datetime.utcnow().isoformat(timespec="seconds")}
     jobs = [("formulas", formulas), ("team_memory", team_memory)]
     if llm_docs and settings.get("learn.agent_catalog_docs"):

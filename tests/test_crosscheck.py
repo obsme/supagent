@@ -73,3 +73,44 @@ def test_a_second_opinion_never_runs_the_classic_agent(app, monkeypatch):
             out = g._n_classic({"question": "Create a chart", "history": [], "trace": [], "why": "charts"})
             g.close()
     assert out == {"answer": ""} and called == [] and g.way == "classic: charts"
+
+
+def test_a_second_opinion_run_whole(ctx, monkeypatch):
+    """The governed agent asked the same question, its queries' rows read; one that fails leaves the answer as it was, a Stop stops."""
+    import types
+
+    from supagent import crosscheck as C, settings
+    from supagent.agent import Cancelled
+    from supagent.governed import pipeline
+
+    seen = []
+
+    class Agent:
+        way = "count"
+
+        def __init__(self, username, **kw):
+            self.llm, self.second_opinion = types.SimpleNamespace(cfg=types.SimpleNamespace(timeout=900)), False
+
+        def ask(self, question, history):
+            seen.append((question, self.second_opinion, self.llm.cfg.timeout))
+            if isinstance(Agent.gives, BaseException):
+                raise Agent.gives
+            return Agent.gives, [{"status": "done", "tool": "count", "result": "5,939 rows"}, {"status": "done", "tool": "plan", "result": "777"}, {"status": "error", "tool": "count", "result": "888"}]
+
+        def close(self):
+            seen.append("closed")
+
+    monkeypatch.setattr(pipeline, "GovernedAgent", Agent)
+    real = settings.get
+    monkeypatch.setattr(settings, "get", lambda k: {"agent.cross_check": True, "agent.cross_check_seconds": 30}.get(k, real(k)))
+    trace = [{"tool": "execute_sql", "status": "done"}]
+    Agent.gives = "It is **6,100**."
+    text, found = C.check("alice", "How many failed?", [], "**5,939** failed.", trace)
+    assert found["verdict"] == "agree" and text == "**5,939** failed." and seen[-1] == "closed" and seen[0][1] is True
+    Agent.gives = RuntimeError("the LLM is away")
+    text, found = C.check("alice", "How many failed?", [], "**5,939** failed.", trace)
+    assert text == "**5,939** failed." and found == {"verdict": "undecided", "why": "RuntimeError: the LLM is away"} and seen[-1] == "closed"
+    Agent.gives = Cancelled("stopped")
+    with pytest.raises(Cancelled):
+        C.check("alice", "How many failed?", [], "**5,939** failed.", trace)
+    assert C._number("1.2.3") is None

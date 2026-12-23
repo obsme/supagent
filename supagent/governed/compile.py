@@ -144,7 +144,7 @@ def measure_sql(m: Measure, t: TableInfo, found: dict[str, list[Any]] | None = N
     if m.unit and m.fn not in ("count", "count_distinct", "share") and not (m.fn == "formula" and m.unit == "percent"):
         f = factor(unit_of(t, m.field, m), m.unit)       # the value times f is in the unit asked
         if f != 1.0:
-            expr = f"({expr}) / {1 / f:g}" if f < 1 else f"({expr}) * {f:g}"
+            expr = f"({expr}) / {1 / f:.15g}" if f < 1 else f"({expr}) * {f:.15g}"   # (0.14.1: 1048576, not 1.04858e+06)
     return expr
 
 

@@ -343,7 +343,8 @@ def _value_now(ds: str, expr: str) -> list[float] | None:
     if not vals:
         for m in re.finditer(r'"(?:Value|value)"\s*:\s*(-?[\d.]+(?:e[+-]?\d+)?)', text):
             vals.append(float(m.group(1)))
-    return vals
+    return [v for v in vals if math.isfinite(v)]          # (0.14.2) a ratio with nothing below it (NaN) is no value: PostgreSQL
+    #                                                       refuses it in the draft's preview, and the draft was lost
 
 
 def draft(*, title: str, query: str, operator: str, threshold: float, hold: str = "5m", severity: str = "",

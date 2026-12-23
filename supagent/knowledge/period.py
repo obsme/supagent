@@ -882,8 +882,3 @@ def refusal(question: str, tool: str, args: dict, today: dt.date | None = None,
                 f"covers only {min(inside):%H:%M} to {max(inside):%H:%M}. Use {day:%Y-%m-%d} 00:00 to {end:%Y-%m-%d} "
                 "00:00. If only that part of the day is meant, send this same call again unchanged.")
     return None
-
-
-def describe(question: str, today: dt.date) -> dict[str, Any]:
-    return {"days": days_named(question, today), "period": has_period(question, today),
-            "whole_day": whole_day(question, today)}

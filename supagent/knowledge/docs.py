@@ -1044,8 +1044,24 @@ def _limit() -> int:
     return int(settings.get("docs.max_kb")) * 1024
 
 
+def single_page() -> bool:
+    """(0.13.0) Only the page whose address was added is read (docs.single_page): never the pages under it nor the ones
+    it links to, whatever number the document was added with."""
+    return bool(settings.get("docs.single_page"))
+
+
+SPACE_REFUSED = ("this is the address of a whole Confluence space: open the page you want read, copy its address and add that "
+                 "one (one page is read per address, setting docs.single_page)")
+
+
+def refuse_space(url: str) -> None:
+    """(0.13.0) A space's address said at once when it is added, not after a reading."""
+    if single_page() and (confluence_target(url) or {}).get("kind") == "space":
+        raise DocError(SPACE_REFUSED)
+
+
 def _max_pages(doc: Doc) -> int:
-    return max(1, int(doc.max_pages or 1))
+    return 1 if single_page() else max(1, int(doc.max_pages or 1))
 
 
 def _skip_title() -> Any:
@@ -1225,13 +1241,20 @@ def _read_web(doc: Doc, sign: SignIn | None) -> tuple[Pages, str, int]:
             pages.append((url, title, text, {"modified": dated["modified"]}) if dated.get("modified") else
                          (url, title, text))
         else:
+            if single_page():
+                raise DocError(f"{_where(url)}: this page has no text to read")
             skipped += 1                               # (0.10.6.1) no text: not kept, its links followed
             _not_read(_where(url), title, "no text (its links followed)")
+        if single_page():                              # (0.13.0) this page and no other
+            return pages, pages[0][1] or start, skipped
         todo += [_on_site(link, start) for link in links
                  if _same_site(link, start) and urlparse(link).path.startswith(folder)
                  and _on_site(link, start) not in seen]
     _left_unread(len({u.split("#")[0] for u in todo} - seen))
-    return pages, (pages[0][1] if pages else "") or start, skipped
+    if not pages:                                      # (0.14.1) "ok" with nothing read: taken for a page the agent knows
+        raise DocError(f"{_where(start)}: no text to read on this page nor on those it links to (a page a browser builds "
+                       "with scripts has none)")
+    return pages, pages[0][1] or start, skipped
 
 
 CONFLUENCE = [
@@ -1341,6 +1364,9 @@ def _read_confluence(doc: Doc, sign: SignIn | None) -> tuple[Pages, str, int]:
     if t is None:
         raise DocError(f"{_where(doc.url or '')}: not the address of a Confluence page or space (…/display/SPACE/Page, "
                        "…/spaces/SPACE/pages/ID/…, …/pages/viewpage.action?pageId=ID, …/display/SPACE)")
+    only = single_page()                             # (0.13.0) this page and no other
+    if only and t["kind"] == "space":
+        raise DocError(SPACE_REFUSED)
     want, limit = _max_pages(doc), _limit()
     calls = _Calls(want * 4 + 40)
     pages: list[tuple[str, str, str, dict[str, Any]]] = []
@@ -1541,6 +1567,11 @@ def _read_confluence(doc: Doc, sign: SignIn | None) -> tuple[Pages, str, int]:
             else:
                 pages.append((url, str(item.get("title") or f"page {pid}"), text, meta))
             title = title or str(item.get("title") or "")
+            if only:                                   # (0.13.0) neither the pages under it nor its links
+                if not pages:
+                    raise DocError(f"{url}: this page has no text to read" if not text.strip() else
+                                   f"{url}: this page is larger than docs.max_kb ({limit // 1024} KB)")
+                break
             list_children(pid, space)                  # the pages under it, then its links
             queue.extend(x for x in linked if not (x[0] == "id" and x[1] in seen))
     except _OutOfCalls:
@@ -2228,7 +2259,7 @@ def _keep_read_log(doc: Doc, reader: str, got: dict[str, Any]) -> None:
     links_v = LINKS_V if doc.status == "ok" else before
     value = json.dumps({"at": doc.fetched_at.isoformat() if doc.fetched_at else None, "reader": reader,
                         "status": doc.status, "read": int(got.get("read") or 0), "max_pages": want,
-                        "limit_reached": int(got.get("read") or 0) >= want and reader != "bitbucket",
+                        "limit_reached": int(got.get("read") or 0) >= want and reader != "bitbucket" and not single_page(),
                         "left": int(got.get("left") or 0), "not_read": int(got.get("not_read") or 0),
                         "skipped": got.get("skipped") or [], **({"links_v": links_v} if links_v else {})})
     if row is None:

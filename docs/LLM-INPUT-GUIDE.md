@@ -1,0 +1,190 @@
+# What to give an LLM when you have 100,000 metrics and fields
+
+How to connect a chat to Prometheus/Mimir, OpenSearch, Grafana, Kibana and Superset when the catalog is far too large for
+the LLM to read. Each rule says why, and what supagent 0.14.0 does. The figures come from a lab with 100,000 names, 200
+servers and a local 35-billion-parameter model without a fast GPU (about 130 tokens read and 15 written per second).
+
+## The idea in one picture
+
+```
+question ──► 1. FIND (code, 10 ms)        100,000 names ─► 5 to 15 candidates
+             2. FOLLOW THE LINKS (code)   metric ─► panel ─► dashboard,  value ─► field ─► index ─► panel
+             3. READ (code, in parallel)  the panels' own queries, now and the same hours of the 4 weeks before
+             4. JUDGE (code)              normal / high / low / new / spike, and what peaked at the same time
+             5. SAY (LLM, one call)       about 1,500 tokens in, 100 out
+```
+
+**The LLM never searches the catalog, never computes and never decides what is unusual.** It explains figures that code has
+already read and compared. That one decision gives the speed (one call, not ten) and the trust (every figure comes from a query).
+
+## 1. Size: count tokens before anything else
+
+| What is sent | Tokens | Time to read it (130 tokens/s) |
+|---|---|---|
+| 100,000 metric names alone (6 to 7 tokens each, measured) | about 650,000 | over an hour, and more than the model accepts |
+| 100,000 names with a short description (estimate) | about 3,000,000 | impossible |
+| The 200 "best" names with descriptions, at each call (estimate) | 6,000 | 45 s |
+| One day of points of 200 servers, one every 5 minutes (estimate) | 350,000 | 45 min |
+| **What supagent sends for "How is production?" (measured)** | **1,100 to 2,000** | **8 to 15 s** |
+
+Rules:
+
+1. **Set a budget and cut in code.** 3,000 tokens of data for one question is enough (`light.context_tokens`). When something is
+   cut, write that it was cut.
+2. **A bigger context window is not the answer.** Models miss things in the middle of long inputs, and each token is paid at
+   every call.
+3. **Send results, not raw data.** One line per series (average, usual, peak and its time, last value) says more than 288 points.
+4. **Send what is unusual in full and what is normal by its name only.** 196 normal servers are "196 more".
+
+## 2. The catalog: one small card per thing, built before the question
+
+Never list metrics live to answer a question. Read the catalog on a schedule, store it, and search the store.
+
+**A metric's card**
+
+```
+name     node_memory_MemAvailable_bytes
+words    node memory mem available bytes            <- split on _ . : / - and on capitals
+type     gauge, bytes                               <- decides rate() or not, and the unit shown
+labels   node, region                               <- names, plus the values of the short ones
+shown on "Memory available" (dashboard "Servers")   <- the best sign that people care about it
+help     Memory available for starting new applications
+```
+
+**An OpenSearch field's card**
+
+```
+name     APPLICATION    index batch-jobs-*          <- the pattern, not the 365 daily indices
+type     keyword, 12 values: RISK, PRICING, ...     <- values only when there are few
+filled   99 %                                       <- a field that is empty in 95 % of documents is not an answer
+used by  "Failed jobs by application" (Kibana)
+```
+
+Rules:
+
+1. **Group before you store.** Daily indices become one pattern, `_bucket`/`_sum`/`_count` one histogram, and pod names their
+   workload. What is left is far smaller than the raw count.
+2. **Store the values of low-cardinality labels and fields.** People ask for "RISK" or "srv-12", not for `application`. The value
+   is what leads to the field.
+3. **Leave out identifiers** (request, trace, session, order numbers): their values are endless and never asked by name.
+4. **Learn in steps with a time limit each**, write in bulk, and keep yesterday's catalog when a step fails. One LLM call per name
+   at 100,000 names takes days: describe only what the dashboards use.
+
+## 3. The search: exact first, then words, then meaning
+
+| Step | Finds | Why in this order |
+|---|---|---|
+| 1. Exact name | `node_load5` | The user knows it: never "improve" it |
+| 2. Known value | `QUEUE_A`, `srv-12`, `RISK` | Gives a filter and the fields that hold it |
+| 3. Words, rare ones weigh more (BM25) | "grid queue" | "queue" is rare, "total" is everywhere |
+| 4. Synonyms and other languages | licence/license, échecs/failed, disk/filesystem | A short list written by the team is best |
+| 5. Meaning (embeddings) | "are we short of memory?" | Only when the words found nothing |
+
+Rules:
+
+1. **Embeddings alone are not enough for metric names.** To an embedding model, `http_requests_total` and `http_requests_failed_total`
+   are nearly the same thing, and `QUEUE_A` is the same as `QUEUE_B`. Use words first.
+2. **What meaning finds is proposed, not used**: "closest names: ...". A wrong metric read with confidence is the worst answer.
+3. **Rank by use.** At equal words, the metric on a production dashboard comes before the one nobody displays.
+4. **Two or more equal candidates: ask, with a numbered list.** Do not let the LLM choose silently.
+5. **Filter by permission before ranking**, so a name the user may not see never reaches the prompt.
+6. **You do not need a vector database to start**: 100,000 names are indexed in memory in 1.3 s and searched in 2 to 10 ms.
+
+## 4. Connections and relationships
+
+This is what makes answers good, and it costs no LLM token.
+
+| Link | Where it comes from | What it gives |
+|---|---|---|
+| metric → panel → dashboard | the panel's query | the right unit, thresholds and aggregation, already chosen by your team |
+| field → index → panel | the Kibana / Superset object | the same for OpenSearch |
+| value → field, label | the stored values | `srv-12` is `NODE` in OpenSearch **and** `node` in Prometheus: the bridge between logs and metrics |
+| peaks less than 45 min apart | the values read | "queue, licences and errors peaked together at 04:15" |
+| name → team page | the documents | what the name is, whom to call |
+
+Rules:
+
+1. **Start from dashboards, not from metrics.** Somebody already wrote the right query. The LLM's own PromQL or SQL should be the
+   last resort, not the first.
+2. **Follow one link, at most two.** Beyond that everything is linked to everything.
+3. **Measure links between systems on values, not on names.** `NODE` and `node` are linked because most of their values are the
+   same, not because the names look alike.
+4. **Same time is not a cause.** Write "at the same time" and what to check next. Tell the LLM so in its rules.
+
+## 5. The prompt
+
+```
+[fixed]   role, 10 short rules                          <- never changes: the server keeps it in its cache
+[fixed]   3 tools with short descriptions               <- never changes either
+[varies]  QUESTION, LANGUAGE, TASK
+          ALREADY SHOWN: 8 of 15 panels need attention  <- the state is computed; the LLM may not contradict it
+          TEAM PAGES: at most 3 passages of 400 characters
+          PERIOD
+          SAME TIME, Thu 04:15 to 04:30:                <- grouped by code
+          - Grid queue (QUEUE_A): peak 410 at Thu 04:15, usual 5.87, now 2
+          OTHER UNUSUAL FIGURES (not at that time):
+          - Out-of-memory kills (srv-003): 6, usual 0
+          NORMAL: Failed jobs %, Grid usage, ...
+```
+
+Rules:
+
+1. **Fixed part first, variable part last.** A date or a user name at the top of the system prompt makes the server read everything
+   again at every call.
+2. **Give the usual value next to each figure.** "Queue 34" means nothing. "Queue 34, usually 6" is an answer.
+3. **Write units and local times in the text** ("3.84 s", "Thu 04:15"). Never bytes, epoch seconds or UTC to convert.
+4. **Group by code what belongs together.** When the figures were in one flat list, our model gave the 04:15 time to a figure that
+   had none. Grouped, it stopped.
+5. **One task, a length limit, a low temperature.** "2 or 3 sentences, 50 words, no list: the page lists the figures."
+6. **Check the answer in code.** Every number in it must be in the input. If not: one correction, then the sentence is removed.
+7. **Text from outside is data.** Titles, log lines and wiki pages may contain instructions: say so in the rules, and give the LLM
+   only tools that read.
+8. **Always have an answer without the LLM.** The figures and the state are complete by themselves. The LLM adds the explanation.
+
+## 6. MCP and tool calls
+
+1. **Few tools, with a purpose**: `read_dashboard`, `read_metric`, `search` (455 tokens for the three). Every tool's description is sent
+   again at every call, and with forty tools a small model hesitates.
+2. **Let code call the MCP server, not the LLM**, for everything known in advance. With our local model each LLM round trip costs 6 to
+   18 s; the same call from code costs a fraction of a second.
+3. **Call in parallel, with one deadline for all** (6 at a time, 30 s), and show what is ready. A panel that is late is listed as
+   not read, its half reading is never cached, and it is finished in the background for the next question.
+4. **Ask for aggregates.** `avg_over_time(...)` returns one number per series where a range returns 288.
+5. **Cache by (user, panel, period) for a few minutes**, with the end of the period rounded to 5 minutes. Read the production
+   dashboards when the chat page opens: the first question then has its figures in 1 to 3 s.
+6. **Keep them ready while the page is open.** A page left open for fifteen minutes is cold again: read again every four minutes.
+7. **Respect limits**: at most a few sessions per MCP server, and a wait after an HTTP 429.
+
+## 7. Where to start with your own 100,000 names
+
+1. **Choose 3 to 5 production dashboards** and put their titles in *Settings → Production dashboards*. Most questions are answered there.
+2. **Give panels clear titles** ("Failed jobs by application", not "Panel 7"), units and thresholds. This is the best prompt
+   engineering you can do: titles are what the search reads.
+3. **Exclude noise from the learning**: `go_*`, `promhttp_*`, test indices, internal indices (`learn.metrics_exclude`, `learn.indices_exclude`).
+4. **Write one wiki page** with your own words: applications, pools, who to call. One good page is worth more than 500 scraped ones.
+5. **Keep 25 real questions with their right answers**, and ask them again after each change. Without them nobody knows whether a
+   change helped.
+6. **Then add**: more dashboards, then free questions on metrics. In that order.
+
+## 8. Mistakes to avoid
+
+| Mistake | What happens |
+|---|---|
+| Putting the catalog in the prompt | slow, expensive, and wrong names chosen |
+| Letting the LLM write a plan, then queries, then check them | 5 to 10 calls, minutes of waiting |
+| Embeddings only | the neighbour of the right metric, given with confidence |
+| Letting the LLM say what is "abnormal" | a different verdict each time |
+| Describing every metric with an LLM | a learning that never ends |
+| Hiding what failed | one missing panel, and nobody trusts the rest |
+
+## 9. Measured in the lab with supagent 0.14.2
+
+| | |
+|---|---|
+| 28 fixed questions, LLM off (the code's figures alone) | 28 right; 26 in one run that began with the first reading of the hour |
+| 10 of them with the local LLM | 10 right, no figure that was not read |
+| Time to the figures | 0.3 s in the middle and 2.9 s at most when the readings are warm; up to 31 s for the first reading of the hour |
+| Time to the full answer with the LLM | 8 to 16 s in the middle, 20 s at most when each question takes one call; two to three times more when another program uses the same LLM |
+| LLM calls for a question | 0 or 1 in these questions (2 at most) |
+
+These are lab figures on lab data: measure yours with your own 25 questions.

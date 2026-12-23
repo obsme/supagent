@@ -627,8 +627,9 @@ def now() -> dt.datetime:
 
 
 def _short_error(ex: Exception) -> str:
-    lines = [ln.strip() for ln in str(ex).splitlines()[1:]]
-    return "\n".join(ln for ln in lines if ln and not ln.startswith("For further information"))[:1500]
+    whole = [ln.strip() for ln in str(ex).splitlines() if ln.strip()]
+    lines = whole[1:] or whole or [type(ex).__name__]     # (0.14.1) an error of one line is that line (it was said empty)
+    return "\n".join(ln for ln in lines if not ln.startswith("For further information"))[:1500]
 
 
 def _sort_entries(values: list) -> list:
@@ -3304,9 +3305,7 @@ LIST_ITEM = re.compile(r"^\s*(?:\d+[.)]|[-*•])\s+\S")
 def announced_plan(answer: str) -> str | None:
     """An answer that is only a plan: "I'll do this in three steps:" then the list of steps, and nothing
     done (the model wrote what it would do instead of calling the tools). Its first line, or None."""
-    lines = [ln for ln in (answer or "").strip().splitlines()]
-    while lines and not lines[-1].strip():
-        lines.pop()
+    lines = (answer or "").strip().splitlines()
     items = 0
     while lines and LIST_ITEM.match(lines[-1]):
         items += 1

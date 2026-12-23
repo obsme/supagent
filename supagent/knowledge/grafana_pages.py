@@ -581,11 +581,7 @@ def pages(explainer: Any = None, budget: int = 0, deadline: float | None = None,
                     try:
                         text = _explain(explainer, str(b["uid"]), h, brief)
                         stats["explained"] = stats.get("explained", 0) + 1
-                    except Exception as ex:  # pylint: disable=broad-except   (the page is written without it)
-                        from supagent.knowledge.stopping import LearningStopped
-
-                        if isinstance(ex, LearningStopped):
-                            raise
+                    except Exception:  # pylint: disable=broad-except   (the page is written without it)
                         stats["explain_errors"] = stats.get("explain_errors", 0) + 1
                 else:
                     stats["explanations_left"] = stats.get("explanations_left", 0) + 1

@@ -182,12 +182,15 @@ def plantuml(text: str, name: str = "") -> dict[str, Any]:
     aliases: dict[str, str] = {}
     holds: dict[str, list[str]] = {}
     stack: list[str] = []
+    stores: list[str] = []                                  # (0.14.1) the boxes drawn as a queue or a database
     for line in (text or "").splitlines()[:5000]:
         m = re.match(r"^\s*(?:component|node|database|queue|actor|participant|rectangle|cloud|frame|package)\s+"
                      r"(\"[^\"]+\"|\[[^\]]+\]|[\w.-]+)(?:\s+as\s+([\w.-]+))?", line, re.I)
         if m:
             key = m.group(2) or m.group(1).strip('"[]')
             aliases[key] = _plant_name(m.group(1))
+            if re.match(r"\s*(?:database|queue)\b", line, re.I):
+                stores.append(aliases[key])
             if stack:
                 holds.setdefault(stack[-1], []).append(key)
             if line.rstrip().endswith("{"):
@@ -206,7 +209,7 @@ def plantuml(text: str, name: str = "") -> dict[str, Any]:
                     key = inner[0] if len(inner) == 1 else ""
                 ends.append(aliases.get(key, _plant_name(key)) if key else "")
             edges.append((ends[0], ends[1], _clean(m.group(3) or "")))
-    return _result("PlantUML", name, list(dict.fromkeys([x for e in edges for x in e[:2] if x])), edges)
+    return {**_result("PlantUML", name, list(dict.fromkeys([x for e in edges for x in e[:2] if x])), edges), "stores": stores}
 
 
 def _result(kind: str, name: str, nodes: list[str], edges: list[tuple[str, str, str]]) -> dict[str, Any]:

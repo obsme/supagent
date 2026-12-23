@@ -187,12 +187,12 @@ def category_pairs(conn: Any, index: str, fields: list[Any], sample_docs: int) -
         if cat is not None:
             cats.append((cat, f))
     out: list[dict[str, Any]] = []
-    for i, (pc, pf) in enumerate(cats):
-        for cc, cf in cats[i + 1:]:
-            if pc == cc or len(out) >= PAIR_FIELDS:
+    for i, first in enumerate(cats):
+        for second in cats[i + 1:]:
+            if first[0] == second[0] or len(out) >= PAIR_FIELDS:
                 continue
-            if rank(cc) < rank(pc):
-                (pc, pf), (cc, cf) = (cc, cf), (pc, pf)
+            (pc, pf), (cc, cf) = (second, first) if rank(second[0]) < rank(first[0]) else (first, second)   # (0.14.2: swapped
+            #                       in the loop's own names, the fields after it were paired with the wrong one)
             body = {"size": 0, "terminate_after": sample_docs, "aggs": {"p": {
                 "terms": {"field": pf.agg_field, "size": PAIR_TERMS},
                 "aggs": {"c": {"terms": {"field": cf.agg_field, "size": PAIR_TERMS}}}}}}
@@ -285,7 +285,10 @@ def profile_index(conn: Any, index: str, meta: Any) -> tuple[dict[str, Any], dic
     return info, fstats
 
 
-def learn_indices(run: Run, source: Source, database: Any, deadline: float, progress: Any = None) -> dict[str, Any]:
+def learn_indices(run: Run, source: Source, database: Any, deadline: float, progress: Any = None,
+                  only: list[str] | None = None) -> dict[str, Any]:
+    """Learn the indices of an osagg database until `deadline`. (0.13.0) `only`: these tables, already listed by the light
+    learning, the others not looked at."""
     from supagent.tools import _connection
 
     include, exclude = settings.get("learn.indices"), settings.get("learn.indices_exclude")
@@ -322,6 +325,9 @@ def learn_indices(run: Run, source: Source, database: Any, deadline: float, prog
                 log.warning("supagent learn: one table each: %s", ex)
             out["same_documents"] = sum(len(s.get("names") or []) + len(s.get("parts") or []) for s in said.values())
         out["computed_described"] = describe_computed(source.id)      # (what the connector says of its own columns)
+        if only is not None:                           # (0.13.0) what the dashboards show
+            wanted = set(only)
+            objects, listed_all = {n: i for n, i in objects.items() if n in wanted}, False
         seen_idx = {("", n) for n in objects}          # the listing is complete: gone indices are known
         seen_fields: set[tuple[str, str]] = set()
 

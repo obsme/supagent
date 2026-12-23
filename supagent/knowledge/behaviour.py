@@ -129,7 +129,7 @@ def run(seconds: float = 120.0) -> dict[str, Any]:
         ix.stats = st
         out["tables"] += 1
         out["services"] += len(usual["services"])
-    db.session.commit()
+        db.session.commit()                      # (0.14.2) each on its own: a table not read took back the ones before it
     out["seconds"] = round(time.time() - t0, 1)
     return out
 

@@ -105,7 +105,9 @@ def detect_codec(engine: Any) -> str | None:
             return None
     try:
         import codecs
+        import re
 
+        enc = re.sub(r"^WIN(?=\d)", "cp", re.sub(r"^KOI8(?=[RU]$)", "KOI8-", enc))      # (0.14.2) PostgreSQL's own names
         return None if codecs.lookup(enc).name == "utf-8" else codecs.lookup(enc).name
     except LookupError:
         log.warning("supagent: unknown database encoding %r: text is written as it is", enc)

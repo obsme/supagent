@@ -44,7 +44,7 @@
     "learn.profile_hours": "Statistics window (hours)", "learn.llm_descriptions": "LLM descriptions",
     "learn.history_days": "Keep the learning's history (days)",
     "backup.keep_days": "Remove backups older than (days)", "backup.upload_max_mb": "Largest backup file brought (MB)",
-    "mcp.user": "User of the MCP server mode",
+    "mcp.user": "User of the MCP server mode", "mcp.token": "Token other agents must send",
     "tools.export_dir": "Export directory", "tools.export_max_rows": "Excel rows at most",
     "tools.email_allowed_domains": "Allowed e-mail domains", "tools.keep_days": "Keep answer files (days)",
     "tools.max_file_mb": "Largest file kept (MB)", "agent.celery_queue": "Celery queue",
@@ -59,7 +59,19 @@
     "memory.prompt_chars": "Characters of memories per question", "chats.keep_days": "Keep chats (days, 0: always)",
     "agent.queue_keep_days": "Keep delivered queue messages (days, 0: always)",
     "context.enabled": "Context every night", "context.hour": "Context hour",
-    "context.max_llm_calls": "LLM calls per Context build"
+    "context.max_llm_calls": "LLM calls per Context build",
+    /* (0.13.0) the light mode */
+    "light.enabled": "Dashboards and metrics only (fast)", "light.superset": "Read Superset", "light.grafana": "Read Grafana",
+    "light.kibana": "Read Kibana", "light.status_boards": "Production dashboards (one title per line)", "reports.enabled": "Daily reports",
+    "light.metrics": "Single metrics and fields too", "light.prepare": "Read production when the chat opens",
+    "light.read_seconds": "Time to read the panels (s)", "light.max_panels": "Panels per question", "light.threads": "Panels read at once",
+    "light.max_llm_calls": "LLM calls per question", "light.llm_timeout": "Wait for the LLM (s)", "light.answer_tokens": "Length of an answer (tokens)",
+    "light.context_tokens": "Data given to the LLM (tokens)", "light.meaning": "Search by meaning too",
+    "map.kinds": "Boxes on the map", "map.show": "Always show as a kind (one per line)", "map.hide": "Never show as a kind (one per line)",
+    "map.seconds": "Time to read the links (s)", "light.refresh_minutes": "Dashboards read again every (minutes)", "reports.max_per_user": "Reports per person",
+    "reports.catch_up_hours": "A late report is still made within (hours)", "learn.step_minutes": "Time limit of one step (minutes)",
+    "learn.essential_only": "Only what the chat uses", "learn.one_table_each": "One table for names of the same documents",
+    "docs.single_page": "Only the page added", "docs.verify_tls": "Check TLS certificates", "docs.ca_bundle": "CA bundle (PEM file)"
   };
 
   function status() {
@@ -83,6 +95,7 @@
     });
   }
 
+  var BY_LINE = ["light.status_boards"];
   function input(spec) {
     var id = "s-" + spec.key.replace(/\./g, "-");
     var v = spec.value;
@@ -96,6 +109,9 @@
     } else if (spec.secret) {
       node = el("input", { type: "password", id: id, autocomplete: "new-password",
                            placeholder: v ? "set — leave empty to keep it" : "not set" });
+    } else if (BY_LINE.indexOf(spec.key) >= 0) {            // (0.13.0) titles: one per line, they may hold commas
+      node = el("textarea", { id: id, rows: "3", spellcheck: "false" });
+      node.value = (v || []).join("\n");
     } else if (spec.kind === "json" || spec.key === "agent.extra_instructions") {
       node = el("textarea", { id: id, rows: "3", spellcheck: "false" });
       node.value = spec.kind === "json" ? JSON.stringify(v || {}, null, 0) : (v || "");
@@ -148,13 +164,78 @@
       var groups = box.dataset.group.split(" "), pre = box.dataset.prefix || "";
       if (only && !groups.some(function (g) { return only.indexOf(g) >= 0; })) return;
       box.innerHTML = "";
-      list.forEach(function (s) {
-        if (groups.indexOf(s.key.split(".")[0]) >= 0 && s.key.indexOf(pre) === 0) box.appendChild(fieldRow(s));
-      });
+      var mine = list.filter(function (s) { return groups.indexOf(s.key.split(".")[0]) >= 0 && s.key.indexOf(pre) === 0; });
+      if (box.dataset.prefix) { mine.forEach(function (s) { box.appendChild(fieldRow(s)); }); return; }      // the sizes: whole
+      // (0.13.0) the basics, then the others folded (in the page all the same: values() reads them); the ones the light
+      // mode never reads apart
+      var light = (specs["light.enabled"] || {}).value !== false;
+      mine.filter(function (s) { return s.basic; }).forEach(function (s) { box.appendChild(fieldRow(s)); });
+      fold(box, "Advanced", mine.filter(function (s) { return !s.basic && (!light || s.light); }));
+      fold(box, "Full agent only (not used now)", mine.filter(function (s) { return !s.basic && light && !s.light; }));
     });
+    addBoard();
     authVisibility();
     renderBudget(budget);
   }
+
+  var opened = {};                                     // the folds opened, kept when a card is drawn again
+  function fold(box, title, list) {
+    if (!list.length) return;
+    var changed = list.filter(function (s) { return !s.secret && JSON.stringify(s.value) !== JSON.stringify(s.default); }).length;
+    var key = box.dataset.group + title;
+    var d = el("details", { class: "advanced", open: opened[key] ? "open" : null, ontoggle: function () { opened[key] = d.open; } }, [
+      el("summary", { text: title + " (" + list.length + (changed ? ", " + changed + " changed" : "") + ")" }),
+      el("div", { class: "fields" }, list.map(fieldRow))]);
+    box.appendChild(d);
+  }
+
+  /* (0.13.0) what was read of each system, and the titles to choose the production dashboards from */
+  var boards = { titles: [], systems: [] };
+  function renderBoards(b) {
+    boards = b || boards;
+    var box = $("boards-state");
+    box.innerHTML = "";
+    (boards.systems || []).forEach(function (x) {
+      var used = x.on && x.configured, had = x.dashboards ? S.num(x.dashboards) + " dashboards, " + S.num(x.panels || 0) + " panels" : "";
+      var said = !x.on ? "off" : !x.configured ? "no address yet (its card below)" : x.error ? "not read: " + x.error + (had ? " (kept from before: " + had + ")" : "") :
+        x.at ? (had || "no dashboard") + ", read " + S.when(new Date(x.at * 1000).toISOString()) : "not read yet";
+      // what is missing is said, with why: a dashboard nobody finds in the chat is one that was not read
+      var missing = !used || x.error ? [] : [
+        x.left ? S.num(x.left) + " of " + S.num(x.listed) + " still to read: goes on by itself" : "",
+        x.failed ? S.num(x.failed) + " could not be read (" + x.why + ")" : "",
+        x.over ? S.num(x.over) + " past the most read" : "",
+        x.broken ? S.num(x.broken) + (x.broken > 1 ? " panels" : " panel") + " not understood" : ""].filter(Boolean);
+      box.appendChild(el("div", { class: "board-state" + (used && x.error ? " bad" : used && x.at ? " ok" : "") }, [
+        el("strong", { text: x.name }), document.createTextNode(" " + said + (used && x.reading ? " · being read now" : "")),
+        missing.length ? el("div", { class: "board-missing", text: missing.join(" · ") }) : null].filter(Boolean)));
+    });
+    addBoard();
+  }
+  function addBoard() {
+    var area = $("s-light-status_boards");
+    if (!area || !(boards.titles || []).length) return;
+    var old = $("board-add"), sel = el("select", { id: "board-add", "aria-label": "Add a production dashboard" },
+      [el("option", { value: "", text: "Add a dashboard…" })].concat(boards.titles.map(function (t) { return el("option", { value: t, text: t }); })));
+    if (old) old.remove();
+    sel.addEventListener("change", function () {
+      var have = area.value.split("\n").map(function (x) { return x.trim(); }).filter(Boolean);
+      if (sel.value && have.indexOf(sel.value) < 0) have.push(sel.value);
+      area.value = have.join("\n");
+      sel.value = "";
+    });
+    area.parentNode.appendChild(sel);
+  }
+  $("boards-refresh").addEventListener("click", function () {
+    var btn = this, res = $("boards-result");
+    btn.disabled = true; res.textContent = "reading the dashboards…"; res.className = "result";
+    S.admin("POST", "boards", {}).then(function (r) {
+      btn.disabled = false;
+      var bad = ((r.boards || {}).systems || []).filter(function (x) { return x.on && x.configured && x.error; });
+      res.textContent = r.error || (bad.length ? bad.map(function (x) { return x.name; }).join(", ") + " could not be read" : "read");
+      res.className = "result " + (r.error || bad.length ? "bad" : "good");
+      if (r.boards) renderBoards(r.boards);
+    });
+  });
 
   /* (0.10.9.1) the profile in use, the model's window, the estimate and its warnings; each size box shows its
      profile's own size in grey, and what is in use when a setting for both profiles decides it */
@@ -200,7 +281,7 @@
       var spec = specs[k];
       var v;
       if (spec.kind === "bool") v = node.checked;
-      else if (spec.kind === "list") v = node.value.split(",").map(function (x) { return x.trim(); }).filter(Boolean);
+      else if (spec.kind === "list") v = node.value.split(BY_LINE.indexOf(k) >= 0 ? "\n" : ",").map(function (x) { return x.trim(); }).filter(Boolean);
       else if (spec.kind === "json") { try { v = JSON.parse(node.value || "{}"); } catch (e) { v = node.value; } }
       else v = node.value;
       if (spec.secret && !v) return;
@@ -211,7 +292,7 @@
     return out;
   }
 
-  function loadSettings() { return S.admin("GET", "settings").then(function (d) { renderSettings(d.settings || [], d.budget); }); }
+  function loadSettings() { return S.admin("GET", "settings").then(function (d) { renderSettings(d.settings || [], d.budget); renderBoards(d.boards); }); }
 
   var STEP_WORDS = { listed: "listed", "new": "new", due: "due", profiled: "profiled", not_due: "not due", metrics: "metrics",
     indices: "indices", labels: "labels", fields: "fields", families: "families", requests: "requests", errors: "errors",
@@ -295,7 +376,9 @@
         if (st.during) parts.push("AI descriptions while reading: " + S.num(st.during.written) + " written by the LLM in " +
           S.num(st.during.requests) + " calls (" + S.num(st.during.tokens) + " tokens), " + S.num(st.during.copied) +
           " copied from the same name");
-        Object.keys(st.skipped || {}).forEach(function (name) { parts.push(name + ": not learned: " + st.skipped[name]); });
+        Object.keys(st.skipped || {}).forEach(function (name) {
+          if (st.mode === "light" && /^not in /.test(st.skipped[name])) return;      // (0.13.0) left out by an admin's own list
+          parts.push(name + ": not learned: " + st.skipped[name]); });
         if (r.kind === "classify") {                         // a classification run: what it read, what it proposed
           var cl = st.classified || {}, seed = cl.seeded || {};
           if (seed.values_read) parts.push(S.num(seed.values_read) + " values read in the data (" + S.num(seed.fields_read || 0) + " fields and labels)");
@@ -364,6 +447,22 @@
       });
     });
   });
+  /* (0.14.0) everything an answer needs, really tried: a line each, with what to do */
+  var STATE = { ok: "\u2713 works", warn: "! look", bad: "\u2715 to correct", off: "off" };
+  $("check-all").addEventListener("click", function () {
+    var btn = this, res = $("check-result"), box = $("checks");
+    btn.disabled = true; res.className = "result"; res.textContent = "asking every source, 25 seconds at most\u2026";
+    S.admin("POST", "check", {}).then(function (r) {
+      btn.disabled = false;
+      res.textContent = r.error || r.summary; res.className = "result " + (r.error || !r.ready ? "bad" : "good");
+      box.hidden = !r.lines;
+      box.replaceChildren.apply(box, (r.lines || []).map(function (x) {
+        return el("li", { class: "check is-" + x.state }, [el("span", { class: "check-state", text: STATE[x.state] }), el("strong", { text: x.name }),
+          el("span", { class: "check-said" }, [x.said, x["do"] ? el("em", { text: x["do"] }) : ""])]);
+      }));
+    });
+  });
+
   $("test-llm").addEventListener("click", function () {
     var res = $("llm-result");
     res.textContent = "asking the LLM…";
@@ -545,7 +644,7 @@
   backups();
   // ---------------------------------------------------------------- the knowledge: in the Data dictionary
   var dictUrl = document.body.dataset.dictionaryUrl || "";
-  [["go-review", "review"], ["go-catalog", "catalog"], ["go-memory", "memory"], ["go-docs", "docs"]].forEach(function (x) {
+  [["go-review", "review"], ["go-catalog", "catalog"], ["go-memory", "memory"], ["go-docs", "docs"], ["go-docs-page", "docs"]].forEach(function (x) {
     $(x[0]).href = dictUrl + "#" + x[1];
   });
   S.admin("GET", "review?limit=1").then(function (d) {

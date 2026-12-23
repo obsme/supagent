@@ -404,6 +404,12 @@ def _read(plan: Any, pack: Any) -> list[str]:
 def make_agent(username: str, **kw: Any) -> Agent:
     """The agent of the installation's pipeline (agent.pipeline); classic when the governed one cannot load."""
     from supagent import agent as classic                 # looked up now: the classic agent as it is at this time
+    from supagent import light
+
+    if light.enabled():                                   # (0.13.0) dashboards and metrics only: one or two LLM calls
+        from supagent.light.agent import LightAgent
+
+        return LightAgent(username, **kw)
 
     if (settings.get("agent.pipeline") or "classic") == "governed":
         try:
