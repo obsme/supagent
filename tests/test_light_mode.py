@@ -189,7 +189,7 @@ def test_production_is_answered_with_the_codes_figures_under_the_llms_sentences(
     assert "Normal: Orders per hour" in answer and "[Shop overview](https://grafana.example.com/d/b1)" in answer
     assert "Battery" not in answer and agent.calls == 1 and len(llm.asked) == 1
     asked = llm.asked[0][0][1]["content"]
-    assert "ALREADY SHOWN: 2 of 3 panels need attention" in asked and "TASK: the page already lists" in asked
+    assert "ALREADY SHOWN: 2 of 3 panels need attention" in asked and "TASK: these figures are already listed" in asked
     assert [t["tool"] for t in trace] == ["find", "read_dashboard", "explain"]
 
 
@@ -468,7 +468,7 @@ def test_the_page_added_is_used_when_it_names_the_thing(light, monkeypatch):
     assert found[0].title == "Payments runbook" and "payments desk" in found[0].text and not pages.find(["ROBOTIX"], ["unknown", "thing"])
     llm = Talk("CARDPAY errors peaked at 31.4% at 04:15. Switch to BANKPAY and call the payments desk.")
     answer, _t, _g = _ask(monkeypatch, "How is production?", llm)
-    assert "TEAM PAGES" in llm.asked[0][0][1]["content"] and "Team pages: [Payments runbook](https://wiki.example.com/pay)" in answer
+    assert "TEAM DOCUMENTS" in llm.asked[0][0][1]["content"] and "Team pages: [Payments runbook](https://wiki.example.com/pay)" in answer
     answer, _t, _g = _ask(monkeypatch, "How is production?", Talk("A peak at 04:15."))
     assert "Team pages" not in answer                               # given, not used: no source
 

@@ -156,6 +156,49 @@ def _around(moment: dt.datetime, now: dt.datetime, midnight: dt.datetime, french
     return Window(moment - AROUND, min(moment + AROUND, now), f"{day}{'vers' if french else 'around'} {moment:%H:%M}")
 
 
+EARLIER = re.compile(r"\b(hour|day|week|month|period|heure|jour|semaine|mois|periode)s? (?:just )?(?:before|earlier|d'avant|avant|precedente?|plus tot)\b|"
+                     r"\b(?:previous|preceding|prior|precedente?) (hour|day|week|month|period|heure|jour|semaine|mois|periode)\b")
+SPAN = {"hour": 60, "heure": 60, "day": 1440, "jour": 1440, "week": 10080, "semaine": 10080, "month": 43200, "mois": 43200}
+
+
+def earlier(question: str, last: Window, french: bool = False) -> Window | None:
+    """(0.15.0) "and the week before?" after an answer: the period before the one it was about; None: nothing like it is asked."""
+    m = EARLIER.search(" ".join(norm((question or "").replace("’", "'")).split()))
+    if m is None:
+        return None
+    length = last.end - last.start
+    unit = dt.timedelta(minutes=SPAN.get(m.group(1) or m.group(2), 0)) or length
+    start, end = (last.start - unit, last.start) if unit >= length else (last.start - unit, last.end - unit)
+    return Window(start, end, dated(start, end, french))
+
+
+_DATE = r"(?:(\d{4})-(\d{1,2})-(\d{1,2})|(\d{1,2})/(\d{1,2})(?:/(\d{4}))?|(?:\w{3,9}\.? )?(\d{1,2}) ([a-zéû]{3,9})\.?(?: (\d{4}))?)(?:[ t]+(\d{1,2}):(\d{2})(?::\d{2})?)?"
+SPAN_WRITTEN = re.compile(_DATE + r"\s*(?:to|au|a|until|/|-|–)\s*" + _DATE, re.I)
+
+
+def written(text: str, about: Window, now: dt.datetime, french: bool = False) -> Window:
+    """(0.15.0) A period the LLM writes for a reading. It was given the one of the question by its dates, and writes them back in its
+    own way ("23/09 to 24/09", which a person would mean as two whole days): the same dates are that same period."""
+    m = SPAN_WRITTEN.search(norm(text or ""))
+    if m:
+        def day(at: int, clock: dt.datetime) -> tuple[bool, dt.datetime | None]:
+            g = m.groups()[at:at + 11]
+            month = int(g[1] or g[4] or 0) or next((i for i, names in enumerate(MONTHS, 1) if any(norm(n)[:3] == (g[7] or "")[:3] for n in names)), 0)
+            try:
+                d = dt.datetime(int(g[0] or g[5] or g[8] or clock.year), month, int(g[2] or g[3] or g[6]), int(g[9] or 0), int(g[10] or 0))
+            except (TypeError, ValueError):
+                return False, None
+            return g[9] is not None, d
+        (at_a, a), (at_b, b) = day(0, about.start), day(11, about.end)
+        if a and b:
+            if (a if at_a else a.date()) == (about.start.replace(second=0) if at_a else about.start.date()) and \
+                    (b if at_b else b.date()) == (about.end.replace(second=0) if at_b else about.end.date()):
+                return about
+            if at_a and at_b and a < b:
+                return Window(a, min(b, now), dated(a, min(b, now), french)) if a < now else about
+    return read(text, now, french) or about
+
+
 def read(question: str, now: dt.datetime, french: bool = False) -> Window | None:
     """The period the question names, None when it names none."""
     from supagent.knowledge.period import period_window

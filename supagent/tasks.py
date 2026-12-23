@@ -23,6 +23,7 @@ _PING: dict[str, Any] = {"at": 0.0, "ok": False}
 REPORTS_KEY = "supagent-reports"
 BEAT_KEY = "supagent-learn-tick"
 TAKEOVER_S = 15.0              # auto: a question no worker started in this time is answered here
+TAKEOVER_LIGHT_S = 1.5         # (0.14.3) the same for the light mode: its whole answer takes less than those 15 seconds
 
 
 @celery_app.task(name="supagent.answer", soft_time_limit=1800, time_limit=1900, ignore_result=True,
@@ -367,10 +368,18 @@ def dispatch_answer(message_id: int) -> str:
                 msg.task_id = res.id
                 db.session.commit()
             if mode == "auto":                # no worker started it in time: this web server answers
-                _in_thread(_take_over, message_id, delay=TAKEOVER_S)
+                _in_thread(_take_over, message_id, delay=takeover_s())
             return "celery"
     _in_thread(run_answer, message_id)
     return "thread"
+
+
+def takeover_s() -> float:
+    """How long a question waits for a worker before this web server answers it: a worker at work on a learning run (or on a
+    document) left every question 15 seconds without a word."""
+    from supagent.light import enabled
+
+    return TAKEOVER_LIGHT_S if enabled() else TAKEOVER_S
 
 
 def _take_over(message_id: int) -> None:

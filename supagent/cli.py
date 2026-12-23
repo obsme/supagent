@@ -628,8 +628,8 @@ def ask(question: str, user: str, steps: bool, pipeline: str | None) -> None:
     with acting_as(user):
         agent = {"classic": Agent, "governed": GovernedAgent}[pipeline](user) if pipeline else make_agent(user)
         try:
-            if agent.superset.error:
-                click.echo(f"(note: {agent.superset.error})", err=True)
+            if error := getattr(getattr(agent, "superset", None), "error", None):      # (0.14.3) the light agent has no Superset tools
+                click.echo(f"(note: {error})", err=True)
             answer, trace = agent.ask(question)
         finally:
             agent.close()

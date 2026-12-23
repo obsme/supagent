@@ -78,8 +78,8 @@ def read(ctx, lab):
     from supagent.light.window import Window
     from supagent.security import acting_as
 
-    def do(name, where=None, user="admin", end=NOW, hours=24, usual=True, deadline=None, named=False):
-        s = R.Shared(Window(end - dt.timedelta(hours=hours), end, "last 24 hours", named), NOW, deadline=deadline, where=where or {})
+    def do(name, where=None, user="admin", end=NOW, hours=24, usual=True, deadline=None, named=False, back=False):
+        s = R.Shared(Window(end - dt.timedelta(hours=hours), end, "last 24 hours", named), NOW, deadline=deadline, where=where or {}, back=back)
         with acting_as(user):
             return R.read_chart(card(5, "superset", name, panel_id=str(lab[0].get(name, name))), s, usual)
 
@@ -165,3 +165,141 @@ def test_moments_and_counts_as_the_databases_write_them(ctx):
     assert R._moment(True) is None and R._moment(1e30) is None and R._moment("soon") is None and R._moment(NOW) == NOW
     assert R._is_count({"aggregate": "COUNT"}) and R._is_count("Nombre de jobs") and not R._is_count({"sqlExpression": "SUM(a)/COUNT(*)"}) and not R._is_count("mean")
     assert R._plain([__import__("decimal").Decimal("1.5"), "a"]) == [1.5, "a"]
+
+
+def metrics_by_sql(monkeypatch):
+    """The table is taken for a Prometheus metric, and no Prometheus answers."""
+    from supagent import tools
+    from supagent.light import reading as R
+
+    def none(_database):
+        raise RuntimeError("no Prometheus here")
+    monkeypatch.setattr(R, "_of_metrics", lambda ds: True)
+    monkeypatch.setattr(tools, "_promagg_connection", none)
+
+
+def test_a_metric_is_dated_from_short_moments_never_from_five_weeks(read, monkeypatch):
+    """(0.14.3) The first and last sample of five weeks took a minute on Prometheus, and every panel waited for it."""
+    from supagent.light import reading as R
+
+    plain, asked, real = read("runs"), [], R._extent
+
+    def extent(ds, tc, start, end):
+        asked.append((start, end))
+        return real(ds, tc, start, end)
+    metrics_by_sql(monkeypatch)
+    monkeypatch.setattr(R, "_extent", extent)
+    r = read("runs")                                                                     # (no Prometheus behind this table: asked by SQL)
+    assert [(x.name, x.value, x.usual, x.verdict) for x in r.lines] == [(x.name, x.value, x.usual, x.verdict) for x in plain.lines]
+    assert len(asked) == 3 and max(e - s for s, e in asked) <= DAY                        # its end (nothing in 14 minutes), its period, the oldest usual one
+    late = read("runs", end=NOW + dt.timedelta(hours=6))
+    assert late.until == "2026-09-24 23:15" and {x.name: x.value for x in late.lines}["RISK"] == 384.0
+
+
+def test_a_metric_that_stopped_and_one_with_nothing(read, monkeypatch):
+    from supagent.light import reading as R
+
+    real = R._extent
+    metrics_by_sql(monkeypatch)
+    monkeypatch.setattr(R, "_extent", lambda ds, tc, a, b: (None, None) if b > NOW - DAY else real(ds, tc, a, b))
+    r = read("level none")
+    assert r.status == "stale" and "some in the same period of the weeks before" in r.reason
+    monkeypatch.setattr(R, "_extent", lambda *a: (None, None))
+    r = read("level none")
+    assert r.status == "empty" and "nor in the same period of the two weeks before" in r.reason
+
+
+def test_a_young_metric_is_compared_with_the_periods_it_has(read, monkeypatch):
+    from supagent.light import reading as R
+
+    real, born = R._extent, [NOW - 9 * DAY]
+
+    def extent(ds, tc, start, end):
+        return real(ds, tc, max(start, born[0]), end) if end > born[0] else (None, None)
+    metrics_by_sql(monkeypatch)
+    monkeypatch.setattr(R, "_extent", extent)
+    r = read("mean")
+    assert r.against == "days" and r.compared                                            # one week only: the days before
+    born[0] = NOW - dt.timedelta(hours=3)
+    r = read("mean")
+    assert r.lines and r.lines[0].value == pytest.approx(120.0)                          # its first sample is not known: nothing is invented
+
+
+def test_a_metric_born_in_the_period_is_compared_with_nothing(read, monkeypatch):
+    """A count reads an empty past as 0: every figure of a metric three hours old was "new, usually 0"."""
+    from supagent.light import reading as R
+
+    real, born = R._extent, [NOW - dt.timedelta(hours=3)]
+
+    def extent(ds, tc, start, end):
+        return real(ds, tc, max(start, born[0]), end) if end > born[0] else (None, None)
+    metrics_by_sql(monkeypatch)
+    monkeypatch.setattr(R, "_extent", extent)
+    for hours in (3, 30):
+        born[0] = NOW - dt.timedelta(hours=hours)
+        r = read("runs")
+        assert r.lines and not r.compared and {x.verdict for x in r.lines} == {""}
+    # a metric of some hours of the day, none at the start of a usual period: known since the end of the oldest one that has it
+    monkeypatch.setattr(R, "_extent", lambda ds, tc, a, b: (a, b) if b - a > dt.timedelta(hours=1) or b == NOW else (None, None))
+    r = read("runs")
+    assert r.compared and {x.name: x.verdict for x in r.lines}["RISK"] == "high"
+
+
+def test_prometheus_is_asked_itself_unless_rules_apply(ctx, lab, monkeypatch):
+    from types import SimpleNamespace as NS
+
+    from superset import security_manager
+    from superset.connectors.sqla.models import SqlaTable
+    from superset.extensions import db
+
+    from supagent import tools
+    from supagent.light import reading as R
+    from supagent.light.window import Window
+    from supagent.security import acting_as
+
+    said, closed = [], []
+
+    def query(text, ms):
+        said.append((text, ms))
+        if fail:
+            raise RuntimeError("away")
+        return [NS(points=[(ms, "12")])] if ms > int((NOW - 15 * DAY).timestamp() * 1000) else []
+    fail = False
+    conn = NS(client=NS(query=query), zone=NS(utc_ms=lambda m: int(m.timestamp() * 1000)), close=lambda: closed.append(1))
+    monkeypatch.setattr(tools, "_promagg_connection", lambda d: conn)
+    monkeypatch.setattr(security_manager, "get_rls_filters", lambda ds: [])
+    ds, w = db.session.get(SqlaTable, lab[0]["jobs"]), Window(NOW - DAY, NOW, "last 24 hours")
+    with acting_as("admin"):
+        first, last = R._edges(ds, "ts", w, NOW)
+        assert last == NOW and first == R.on_the_hour(w.before(1), w).start and closed == [1]
+        assert said[0][0] == 'count(last_over_time({__name__="jobs"}[864s]))' and len(said) == 5   # the end, then four weeks, the oldest first
+        fail = True
+        said.clear()
+        first, last = R._edges(ds, "ts", w, NOW)                                         # it does not answer: SQL, and not waited for again
+        assert (first, last) == (R.on_the_hour(w.before(4), w).start, NOW - dt.timedelta(minutes=15)) and len(said) == 1
+        said.clear()
+        monkeypatch.setattr(security_manager, "get_rls_filters", lambda ds: [NS(id=1, group_key=None, clause="app = 'RISK'")])
+        assert R._edges(ds, "ts", w, NOW)[1] == NOW - dt.timedelta(minutes=15) and not said      # rules: read as this user, by SQL
+
+
+# ---- (0.15.0) a table of business dates: a date and no hour
+@pytest.fixture()
+def by_day(lab):
+    """The same jobs, dated by their day; asked at 14:00, today holds 14 of its 24 hours."""
+    base = lab[1]
+    base.execute("create table kept as select * from jobs")
+    base.execute("delete from jobs where ts >= '2026-09-24 14:00:00'")
+    base.execute("update jobs set ts = substr(ts, 1, 10) || ' 00:00:00'")
+    base.commit()
+    yield
+    base.execute("delete from jobs")
+    base.execute("insert into jobs select * from kept")
+    base.execute("drop table kept")
+    base.commit()
+
+
+def test_a_chart_on_dates_without_hours_is_read_by_whole_days(read, by_day):
+    r = read("runs", {"app": "PAY"}, end=dt.datetime(2026, 9, 24, 14))
+    assert [(x.name, x.value, x.usual, x.verdict) for x in r.lines] == [("PAY", 96.0, 96.0, "normal")] and (r.days, r.open, r.until) == ("23/09", False, "")
+    r = read("runs", {"app": "PAY"}, end=dt.datetime(2026, 9, 24, 14), hours=14, named=True)      # "today"
+    assert [(x.value, x.usual) for x in r.lines] == [(56.0, None)] and r.open and not r.compared

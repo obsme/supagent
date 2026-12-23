@@ -118,7 +118,7 @@ Rules:
 [fixed]   3 tools with short descriptions               <- never changes either
 [varies]  QUESTION, LANGUAGE, TASK
           ALREADY SHOWN: 8 of 15 panels need attention  <- the state is computed; the LLM may not contradict it
-          TEAM PAGES: at most 3 passages of 400 characters
+          TEAM DOCUMENTS: at most 3 passages of 400 characters
           PERIOD
           SAME TIME, Thu 04:15 to 04:30:                <- grouped by code
           - Grid queue (QUEUE_A): peak 410 at Thu 04:15, usual 5.87, now 2

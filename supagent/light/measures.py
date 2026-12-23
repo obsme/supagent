@@ -20,7 +20,7 @@ from typing import Any
 from superset import db
 
 from supagent.light.reading import (ENOUGH, LINES, WEEKS, Line, Reading, Shared, _apart, _fit, _legend, _level_line, _no_data, _who, keep_past, on_the_hour, past,
-                                    _quoted, _same, _settle, _sort, _step, judge_peak, stands_out, usual_windows)
+                                    _quoted, _same, _settle, _sort, _step, judge_peak, stands_out, usual_windows, whole_days)
 from supagent.light.reading import _ident as _series
 from supagent.light.window import Window
 
@@ -35,8 +35,36 @@ AGGS = ("avg", "sum", "max", "min", "count", "p95", "distinct")
 SAID = {"avg": "average", "sum": "sum", "max": "maximum", "min": "minimum"}
 
 
+def how_of(agg: Any) -> tuple[str | None, list[list[Any]], list[list[Any]]]:
+    """(the calculation, the conditions [[field, "=" or "!=", [values]]], the part counted of a share in %) of a measure: a word
+    ("p95"), or what the form of a question to the data holds (0.15.0)."""
+    if isinstance(agg, dict):
+        return (None if agg.get("part") else agg.get("agg") or None), list(agg.get("only") or []), list(agg.get("part") or [])
+    return agg or None, [], []
+
+
+def told_of(only: list[list[Any]]) -> str:
+    return " and ".join(f"{k} {'is not' if op == '!=' else '='} {' or '.join(v)}" for k, op, v in only)
+
+
+def _matcher(k: str, op: str, values: list[str]) -> str:
+    """A condition on a label, in PromQL."""
+    if len(values) == 1:
+        return f'{k}{op}"{_quoted(values[0])}"'
+    return f'{k}{"=~" if op == "=" else "!~"}"{_quoted("|".join(re.escape(v) for v in values))}"'
+
+
+def _condition(k: str, op: str, values: list[str]) -> str:
+    """A condition on a field, in SQL."""
+    if len(values) == 1:
+        return f"{_ident(k)} {'=' if op == '=' else '<>'} {_text(values[0])}"
+    return f"{_ident(k)} {'IN' if op == '=' else 'NOT IN'} ({', '.join(map(_text, values))})"
+
+
 def unit_of(name: str, unit: str | None, metric_type: str | None = None) -> str | None:
     """A metric's unit: learned, else said by its name."""
+    if re.fullmatch(r"[A-Z]{3}", str(unit or "")):            # EUR, USD
+        return str(unit)
     u = str(unit or "").lower()
     if u and u not in ("count", "none", "unknown"):
         return {"seconds": "s", "milliseconds": "ms", "ratio": "percentunit", "percent": "percent"}.get(u, u)
@@ -50,13 +78,14 @@ def unit_of(name: str, unit: str | None, metric_type: str | None = None) -> str 
 
 def _labels_of(obj: Any) -> dict[str, int]:
     """The metric's labels and how many values each has (0: not known)."""
+    from supagent.light.entities import _number
     from supagent.models import KObject
 
     out = {str(x): 0 for x in (obj.stats or {}).get("labels") or []}
     for name, stats in db.session.query(KObject.name, KObject.stats).filter(
             KObject.source_id == obj.source_id, KObject.kind == "label", KObject.parent == obj.name,
             KObject.gone_at.is_(None)):
-        out[str(name)] = int((stats or {}).get("cardinality") or 0)
+        out[str(name)] = _number((stats or {}).get("cardinality"))      # (">=200" for a label too large to be listed whole)
     return out
 
 
@@ -82,6 +111,9 @@ def labels_now(obj: Any) -> list[str]:
         return []
 
 
+DULL = {"cpu", "core", "mode", "quantile"}             # they say nothing of who it is: only when there is no other
+
+
 def _split(labels: dict[str, int], series: int | None) -> list[str]:
     """How a metric with many series is shown when the question does not say: by its best label (few values, a name
     people use), alone when it has none."""
@@ -90,7 +122,7 @@ def _split(labels: dict[str, int], series: int | None) -> list[str]:
         for x in fit:
             if x.lower() == name:
                 return [x]
-    return sorted(fit, key=lambda x: labels[x])[:1]
+    return sorted(fit, key=lambda x: (x.lower() in DULL or x.startswith("__"), labels[x]))[:1]
 
 
 def _real(name: str, known: dict[str, int] | list[str]) -> str | None:
@@ -172,31 +204,40 @@ def read_metric(obj: Any, shared: Shared, by: list[str] | None = None, agg: str 
 
 
 def _metric(conn: Any, r: Reading, known: tuple[str, str, str | None, int | None], labels: dict[str, int], shared: Shared,
-            by: list[str] | None, agg: str | None, usual: bool, whose: tuple = ()) -> Reading:
+            by: list[str] | None, agg: Any, usual: bool, whose: tuple = ()) -> Reading:
     name, kind, own_unit, series = known
+    r.lowest = isinstance(agg, dict) and bool(agg.get("lowest"))
+    agg, only, share = how_of(agg)
     w = shared.window
     a, b = conn.zone.utc_ms(w.start), conn.zone.utc_ms(w.end)
     if not labels:                                            # no dashboard shows it: its name was learned, not its labels
         labels = {x: 0 for x in conn.client.label_names([name], a, b) if x != "__name__"}
     where, missing = _found(conn, name, labels, shared, a, b) if labels else (dict(shared.where), [])     # (no data: said below)
     split = [x for x in (_alike(c, labels) for c in by or []) if x and x != "le"]
-    if not split and not by and not where and (series or 0) > 12:
+    if not split and not by and not where and not only and not share and (series or 0) > 12:
         split = _split({k: v for k, v in labels.items() if k not in where}, series)
-    match = "{" + ", ".join(f'{k}="{_quoted(v)}"' for k, v in where.items()) + "}" if where else ""
+    parts = [f'{k}="{_quoted(v)}"' for k, v in where.items()]
+    cond = [_matcher(k, op, v) for k, op, v in only]
+    match, counted = ("{" + ", ".join(x) + "}" if x else "" for x in (parts + cond, parts + cond + [_matcher(*c) for c in share]))
     unit = unit_of(name, own_unit, kind)
     counter = kind == "counter" or name.endswith("_total") or (kind in ("histogram", "summary") and
                                                                name.endswith(("_count", "_sum")))
     per = f" by ({', '.join(split)})" if split else ""
     total = False
-    if name.endswith("_bucket") and "le" in labels:
+    if share:                                                 # a part of the whole, in %: 0 for what has none of them
+        inside = f"sum{per} (increase({name}{counted}[__WINDOW__]))" if counter else f"sum{per} ({name}{counted})"
+        whole = f"sum{per} (increase({name}{match}[__WINDOW__]))" if counter else f"sum{per} ({name}{match})"
+        expr, total, unit = f"100 * ({inside} or 0 * {whole}) / {whole}", counter, "percent"
+        r.title = f"{name}, share of {told_of(share)}"
+    elif name.endswith("_bucket") and "le" in labels:
         inner = ", ".join(["le"] + split)
         expr = f"histogram_quantile(0.95, sum by ({inner}) (rate({name}{match}[__STEP__])))"
         r.title = f"{name[:-7]}, 95th percentile"
-    elif counter and unit in ("s", "bytes", "ms"):
+    elif counter and (unit in ("s", "bytes", "ms") or agg == "per_second"):
         expr = f"sum{per} (rate({name}{match}[__STEP__]))"
         r.title = f"{name}, per second"
-        unit = {"bytes": "binBps", "s": "seconds per second"}.get(unit, unit)
-        if name.endswith(("cpu_seconds_total",)) and "mode" in labels and "mode" not in where:
+        unit = {"bytes": "binBps", "s": "seconds per second"}.get(unit, unit or "per second")
+        if name.endswith(("cpu_seconds_total",)) and "mode" in labels and "mode" not in where and "mode" not in split and all(k == "mode" and op == "!=" for k, op, _v in only):
             idle = "{" + ", ".join([f'{k}="{_quoted(v)}"' for k, v in where.items()] + ['mode="idle"']) + "}"
             expr, unit = f"1 - avg{per} (rate({name}{idle}[__STEP__]))", "percentunit"
             r.title = f"{name}, CPU busy"
@@ -208,6 +249,8 @@ def _metric(conn: Any, r: Reading, known: tuple[str, str, str | None, int | None
         expr = f"{how}{per} ({name}{match})" if split or (not where and (series or MANY + 1) > 12) or agg else f"{name}{match}"
         r.title = name + (f", {how}" if expr.startswith(how) else "")
     r.unit, r.level = unit, not total
+    if only:
+        r.title += " where " + told_of(only)
     if split:
         r.title += f" by {', '.join(split)}"
     _said(r, shared.where, missing, [c for c in by or [] if c != "le"], split)
@@ -239,7 +282,7 @@ def _metric(conn: Any, r: Reading, known: tuple[str, str, str | None, int | None
     r.query = expr.replace("__WINDOW__", f"{w.seconds}s").replace("__STEP__", f"{max(300, 2 * step)}s")
     found = ask(w)
     if not found:
-        return _no_data(r, None, lambda k: bool(ask(w.before(k)))) if not where else _none(r, where)
+        return _no_data(r, None, lambda k: bool(ask(w.before(k)))) if not where and not only else _none(r, where, only)
     lines: dict[tuple, Line] = {}
     for lab, pts in found:
         name_ = named(lab, len(found) == 1)
@@ -265,7 +308,7 @@ def _metric(conn: Any, r: Reading, known: tuple[str, str, str | None, int | None
                 r.against = "days"
             else:
                 seen = weeks
-    _settle(r, lines, [v for v, _p in seen], lambda _k: total)
+    _settle(r, lines, [v for v, _p in seen], lambda _k: total and not share)
     if not total and len(seen) >= ENOUGH and any(stands_out(x) for x in lines.values()):
         for key, line in lines.items():
             if stands_out(line):
@@ -274,9 +317,9 @@ def _metric(conn: Any, r: Reading, known: tuple[str, str, str | None, int | None
     return r
 
 
-def _none(r: Reading, where: dict[str, str]) -> Reading:
+def _none(r: Reading, where: dict[str, str], only: list[list[Any]] = ()) -> Reading:
     r.status = "empty"
-    r.reason = "no data in this period for " + ", ".join(f"{k} = {v}" for k, v in where.items())
+    r.reason = "no data in this period for " + ", ".join([f"{k} = {v}" for k, v in where.items()] + ([told_of(only)] if only else []))
     return r
 
 
@@ -296,10 +339,13 @@ def read_field(obj: Any, shared: Shared, by: list[str] | None = None, agg: str |
     from supagent.security import can_use_database
     from supagent.tools import _run
 
+    planned, lowest = isinstance(agg, dict), isinstance(agg, dict) and bool(agg.get("lowest"))
+    agg, only, share = how_of(agg)
     index = obj.name if obj.kind == "index" else obj.parent
     r = Reading(system="field", board="", board_title="", title=index if obj.kind == "index" else f"{index}.{obj.name}")
     source = db.session.get(Source, obj.source_id)
     database = db.session.get(Database, source.database_id) if source is not None else None
+    r.lowest = lowest
     if database is None or not can_use_database(database):
         r.status, r.reason = "skipped", "you may not query its database"
         return r
@@ -341,7 +387,9 @@ def read_field(obj: Any, shared: Shared, by: list[str] | None = None, agg: str |
     number = obj.kind == "field" and str(obj.data_type or "").lower() in NUMBERS
     how = agg if agg in AGGS else None
     f = _ident(obj.name)
-    if obj.kind == "field" and not number and how != "distinct":
+    if share:
+        measure, what, count = f"100.0 * COUNT(*) FILTER (WHERE {' AND '.join(_condition(*c) for c in share)}) / COUNT(*)", f"share of {told_of(share)}", False
+    elif obj.kind == "field" and not number and how != "distinct":
         split = [obj.name] if obj.name not in where else split      # the documents per value of a word
         measure, what, count = "COUNT(*)", "documents", True
     elif obj.kind == "index" or how == "count":
@@ -353,16 +401,17 @@ def read_field(obj: Any, shared: Shared, by: list[str] | None = None, agg: str |
     else:
         how = how or "avg"
         measure, what, count = f"{how.upper()}({f})", f"{SAID[how]} of {obj.name}", how == "sum"
-    r.title = f"{what} in {index}" + (f" where {' and '.join(f'{k} = {v}' for k, v in where.items())}" if where else "") + (
+    said = [f"{k} = {v}" for k, v in where.items()] + ([told_of(only)] if only else [])
+    r.title = f"{what} in {index}" + (f" where {' and '.join(said)}" if said else "") + (
         f" by {', '.join(split)}" if split else "")
     _said(r, shared.where, missing, by or [], split)
-    r.unit = unit_of(obj.name, obj.unit) if number and not count else None
-    cond = "".join(f" AND {_ident(k)} = {_text(v)}" for k, v in where.items())
+    r.unit = "percent" if share else unit_of(obj.name, obj.unit) if number and not count and how != "distinct" else None
+    cond = "".join(f" AND {_ident(k)} = {_text(v)}" for k, v in where.items()) + "".join(f" AND {_condition(*c)}" for c in only)
     cols = ", ".join(_ident(x) for x in split)
 
     def sql(win: Window) -> str:
         return (f"SELECT {cols + ', ' if cols else ''}{measure} AS v FROM {_ident(index)} WHERE {t} >= '{win.start:%Y-%m-%d %H:%M:%S}'"
-                f" AND {t} < '{win.end:%Y-%m-%d %H:%M:%S}'{cond}" + (f" GROUP BY {cols} ORDER BY v DESC" if cols else ""))
+                f" AND {t} < '{win.end:%Y-%m-%d %H:%M:%S}'{cond}" + (f" GROUP BY {cols} ORDER BY v {'ASC' if lowest else 'DESC'}" if cols else ""))
 
     whole: dict[dt.datetime, bool] = {}                      # a period -> all its names were read
 
@@ -381,10 +430,31 @@ def read_field(obj: Any, shared: Shared, by: list[str] | None = None, agg: str |
 
     first, last = shared.once(("field", obj.source_id, index), ends)
     w = shared.window
+
+    def newest(b: dt.datetime, a: dt.datetime | None = None) -> Any:
+        from supagent.light.reading import _moment
+
+        _c, rows, _cut = _run(database, f"SELECT MAX({t}) AS b FROM {_ident(index)} WHERE {t} > '{a or w.before(WEEKS + 1).start:%Y-%m-%d %H:%M:%S}' AND {t} < '{b:%Y-%m-%d %H:%M:%S}'", 1, extract=False)
+        return _moment(rows[0][0]) if rows else None
+    daily = whole_days(r, w, first, last, shared.now, lambda a, b: newest(b, a) is not None, newest)
+    w = daily or w
     if last is None or last < w.start:
         return _no_data(r, last, lambda k: bool(sum(ask(w.before(k)).values())))
-    w = _fit(r, w, last)
+    w = daily or _fit(r, w, last)
+    usual = usual and not r.open
     r.query = sql(w)
+    if planned:                                              # (0.15.0) osagg says how it would do it before it does it
+        from supagent.light.asking import Refused, explained
+
+        try:
+            plan = explained(database, r.query)
+        except Refused:
+            raise
+        except Exception as ex:  # pylint: disable=broad-except   (an osagg that explains nothing: the query runs, with the same checks)
+            db.session.rollback()
+            log.info("supagent: a query was not explained: %s", str(ex)[:200])
+            plan = ""
+        r.query = f"-- {plan}\n{r.query}" if plan else r.query
     now = {k: v for k, v in ask(w).items()}
     befores, all_there = [], []
     for win in usual_windows(r, w, first) if usual else ():
@@ -393,8 +463,10 @@ def read_field(obj: Any, shared: Shared, by: list[str] | None = None, agg: str |
             befores.append(got)
             all_there.append(whole[win.start])
     if not now or (count and not split and not now.get((what,))):
-        if where:
-            return _none(r, where)
+        if planned and count and any(sum(b.values()) for b in befores):      # (0.15.0) the index has records, none like this: that is 0, against its usual
+            now = {} if split else {(what,): 0.0}
+        elif where or only:
+            return _none(r, where, only)
     _settle(r, {k: Line(name=", ".join(k), value=v) for k, v in now.items()}, befores, lambda _k: count, all_there, whole[w.start])
     if not r.lines:
         r.status, r.reason = "empty", "nothing in this period"
@@ -417,16 +489,17 @@ def read_named(username: str, items: list[tuple[int, list[str], str | None]], sh
 
     def work(i: int, ident: int, by: list[str], agg: str | None) -> None:
         with app.app_context():
-            t0 = dt.datetime.now()
+            t0, name = dt.datetime.now(), f"#{ident}"
             try:
                 with acting_as(username):
                     obj = db.session.get(KObject, ident)
                     if obj is not None:
+                        name = obj.name
                         r = read_metric(obj, shared, by, agg) if obj.kind == "metric" else read_field(obj, shared, by, agg)
                         r.seconds = round((dt.datetime.now() - t0).total_seconds(), 2)
                         out[i] = r
             except Exception as ex:  # pylint: disable=broad-except   (said with the metric)
-                out[i] = Reading(system="metric", board="", board_title="", title=f"#{ident}", status="error", reason=_short(ex))
+                out[i] = Reading(system="metric", board="", board_title="", title=name, status="error", reason=_short(ex))
             finally:
                 db.session.remove()
 

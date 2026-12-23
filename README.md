@@ -110,7 +110,7 @@ Content-Security-Policy (Talisman nonces).
 ```bash
 # the Python of Superset's virtualenv
 PY=$(head -1 "$(command -v superset)" | sed 's/^#!//')
-$PY -m pip install supagent-0.14.2-py3-none-any.whl           # Superset 6.1: nothing else to install
+$PY -m pip install supagent-0.16.0-py3-none-any.whl           # Superset 6.1: nothing else to install
 ```
 
 One line in `superset_config.py` registers it. It holds no logic:
@@ -153,6 +153,23 @@ row level security filters and dashboards keep them), the AI roles' users moved 
 then on `superset init` makes Editor (Alpha and SQL Lab without deleting, with the knowledge written) and Viewer
 (Gamma without anything that changes something, with the chat) where it made Alpha and Gamma. `--undo` gives Alpha,
 Gamma and the AI roles back, every user's roles as they were. INSTALL.txt, *From 0.9.6.5 to 0.9.6.6*.
+
+## Upgrade from 0.15.0 to 0.16.0
+
+pip install the wheel on every host and restart (tables unchanged, v23). New: the map is changed by hand. *Edit* on a box: what it is, its description, its fields, its links with their
+explanation, the metrics to check; *+ Add* for what the data do not show. What is said by hand wins over the data, with its author and its reason, and is taken back in one click.
+
+## Upgrade from 0.14.4 to 0.15.0
+
+pip install the wheel on every host and restart (tables unchanged, v23). New: a question that no dashboard answers is asked of the indices (osagg) and the metrics (promagg)
+themselves: *which robot had the most failed runs last week?* The LLM fills in a small form, the program checks it, writes the query, has it explained, runs it for the period and for
+the usual ones. Setting `light.ask_data`, on by default.
+
+## Upgrade from 0.14.2 to 0.14.4
+
+pip install the wheel on every host and restart (tables unchanged, v23), then *Settings → Daily learning → Learn now* once: it reads the wiki pages and the whole git
+repositories, and says what each name is (server, application, container...). A repository on an intranet address needs its domain in `docs.allowed_domains`. New
+setting: `docs.repo_files` (1,000). Measured: 28 of 28 fixed questions right, 1.2 s at most when warm; 97 % of the lines of both modes run by the unit tests.
 
 ## Upgrade from 0.14.1 to 0.14.2
 

@@ -46,7 +46,7 @@ VALUES_PER_FIELD = 200
 TEXT_WORDS = 24              # words of a description indexed
 W_NAME, W_SYN, W_PREFIX, W_TEXT = 3.0, 2.0, 1.2, 1.0
 # words that ask, not words that name data (dropped only when others remain)
-ASKING = {stem(w) for w in """show give tell see check look want need please status state value values current currently now
+ASKING = {stem(w) for w in """only just seulement uniquement show give tell see check look want need please status state value values current currently now
 today yesterday week month hour day minute last past next average avg mean total sum max min maximum minimum highest lowest
 top most least much many number count trend compare compared usual normal high low any all every production prod
 dashboard dashboards panel panels chart charts graph metric metrics field fields index indices grafana kibana superset
@@ -297,7 +297,10 @@ class Index:
 
     def places(self, question: str, sources: set[int] | None = None) -> dict[str, list[tuple[str, int, str, str, str]]]:
         """The values of the data the question names: {"risk": [("field", source, "APPLICATION", "batch-jobs", "RISK")]}."""
+        from supagent.light.entities import is_thing
+
         out: dict[str, list[tuple[str, int, str, str, str]]] = {}
+        said = re.findall(r"[a-z0-9]+", norm(question or ""))
         for m in re.finditer(r"[\w][\w.:@/-]*[\w]", question or ""):
             w = m.group(0)
             if w.lower() in out or len(w) < 2:
@@ -305,6 +308,8 @@ class Index:
             found = [p for p in self.values.get(w.lower(), ()) if sources is None or p[1] in sources]
             if not re.search(r"[\d_]", w) and stem(norm(w)) in self.titles:
                 continue                                       # "Shop jobs": the word of a title, not a value to keep
+            if len(said) >= 6 and w.islower() and w.isalpha():      # (0.14.3) "somebody new here": no status = NEW; "status new" is one
+                found = [p for p in found if is_thing(p[2]) or set(name_tokens(p[2])) & set(said)]
             sure = w.isupper() or bool(re.search(r"[\d_.:-]", w)) or stem(norm(w)) not in ASKING
             if found and sure and norm(w) not in STOP:
                 out[w] = found

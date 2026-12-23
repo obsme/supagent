@@ -13,7 +13,8 @@
   </div>
   <div class="explain" id="x-atlas">What is watched and how it is connected. A box is a <b>kind</b> of thing (servers, applications&hellip;), found in
     what the dashboards split and filter by. Click it, or search a name, to see one thing: what it is linked to now, its state, the panels that
-    show it. Nothing is drawn by hand: the links are read from the metrics and the indices.</div>
+    show it. The map is made from the metrics, the indices, the dashboards and the documents; what the data cannot know, or get wrong, is said by
+    hand (&#9998; Edit on a box, &#43; Add under the map): it always wins, with its author and its reason, and can be taken back.</div>
   <div class="atlas-tabs" role="tablist" aria-label="Map or documentation">
     <button type="button" role="tab" id="atlas-tab-map" aria-selected="true">Map</button>
     <button type="button" role="tab" id="atlas-tab-doc" aria-selected="false">Documentation</button>
@@ -27,4 +28,5 @@
 {% endblock %}
 {% block scripts %}
 <script src="{{ supagent_static('atlas.js') }}"{% if csp_nonce is defined %} nonce="{{ csp_nonce() }}"{% endif %}></script>
+<script src="{{ supagent_static('atlas-edit.js') }}"{% if csp_nonce is defined %} nonce="{{ csp_nonce() }}"{% endif %}></script>
 {% endblock %}

@@ -412,7 +412,7 @@ class ChatView(BaseView):
                               "search_chats": "read", "notes": "read", "add_note": "write", "change_note": "write",
                               "delete_note": "write", "promote_note": "write", "sharing": "share",
                               # (0.13.0) the daily reports: each user's own
-                              "reports": "read", "prepare_boards": "read", "production_now": "read", "map_page": "read", "map_read": "read", "map_find": "read", "map_doc": "read", "map_doc_file": "read", "add_report": "write", "change_report": "write", "delete_report": "write",
+                              "reports": "read", "prepare_boards": "read", "production_now": "read", "map_page": "read", "map_read": "read", "map_checks": "read", "map_edits": "read", "map_edit": "write", "map_restore": "write", "map_find": "read", "map_doc": "read", "map_doc_file": "read", "add_report": "write", "change_report": "write", "delete_report": "write",
                               "run_report": "write"}
     template_folder = os.path.join(HERE, "templates")
 
@@ -444,11 +444,62 @@ class ChatView(BaseView):
 
         ref = (request.args.get("ref") or "").strip()[:300]
         if not ref:
-            return _json(entities.overview(g.user.username))
+            return _json({**entities.overview(g.user.username), "can_edit": _can_edit()})
         got = entities.about(ref, g.user.username)
         if got is None:
-            return _json({"message": " ".join(("The map has nothing of this name that you may see.", entities.unlisted(entities.Viewer(g.user.username)))).strip()}, 404)
-        return _json(got)
+            return _json({"message": " ".join(("The map has nothing of this name that you may see.", entities.unlisted(entities.Viewer(g.user.username)))).strip(), "can_edit": _can_edit()}, 404)
+        if not (edit := _can_edit()):
+            for x in ("alike", "hand"):                       # (for the forms only)
+                got.pop(x, None)
+        return _json({**got, "can_edit": edit})
+
+    @expose("/api/map/checks", methods=("GET",))
+    @has_access_api
+    def map_checks(self) -> Response:
+        """(0.16.0) The metrics somebody set for a thing, read now for it, with this user's rights."""
+        from supagent.light import edits
+
+        return _json({"checks": edits.checks((request.args.get("ref") or "").strip()[:300], g.user.username)})
+
+    @expose("/api/map/edits", methods=("GET",))
+    @has_access_api
+    def map_edits(self) -> Response:
+        """(0.16.0) What people changed on the map: every change that holds, the last versions, what the forms offer."""
+        from supagent.light import edits, entities
+
+        if not _can_edit():
+            return _json({"error": "your role may not change the map"}, 403)
+        at, viewer = entities.atlas(), entities.Viewer(g.user.username)
+        some = {k.key: k.named for k in at.kinds.values() if viewer.kind(k)}
+        for _c, label, _n in entities.FAMILIES:
+            some.setdefault(entities.plain_name(label), label)
+        return _json({"changes": edits.listed(edits.current(), at), "versions": edits.versions(), "verbs": sorted(edits.BACK),
+                      "kinds": [{"kind": k, "label": label} for k, label in sorted(some.items(), key=lambda x: x[1].lower())]})
+
+    def _map_change(self, make: Any) -> Response:
+        from supagent.light.edits import Refused
+
+        if not _can_edit():
+            return _json({"error": "your role may not change the map"}, 403)
+        try:
+            return _json(make())
+        except Refused as ex:
+            return _json({"error": str(ex)}, 409 if "meanwhile" in str(ex) else 400)
+
+    @expose("/api/map/edit", methods=("POST",))
+    @has_access_api
+    def map_edit(self) -> Response:
+        """(0.16.0) One change by hand: {"op": place | like | describe | add | new_kind | kind | holder | link | forget, ...} (light.edits)."""
+        from supagent.light import edits
+
+        return self._map_change(lambda: edits.change(_body(), g.user.username))
+
+    @expose("/api/map/restore", methods=("POST",))
+    @has_access_api
+    def map_restore(self) -> Response:
+        from supagent.light import edits
+
+        return self._map_change(lambda: edits.restore(_int(_body().get("version"), 0), g.user.username, _int(_body().get("live"), 0)))
 
     @expose("/api/map/find", methods=("GET",))
     @has_access_api
@@ -1589,7 +1640,7 @@ class KnowledgeView(_RecipesMixin, BaseView):
 
         dbs = _visible_databases()
         entries = []
-        for e in (db.session.query(Entry).filter(Entry.deleted_at.is_(None), Entry.enabled.is_(True))
+        for e in (db.session.query(Entry).filter(Entry.deleted_at.is_(None), Entry.enabled.is_(True), Entry.classification != "map")
                   .order_by(Entry.classification, Entry.category, Entry.title)):
             database_id = (e.evidence or {}).get("database_id")
             if database_id is not None and int(database_id) not in dbs:

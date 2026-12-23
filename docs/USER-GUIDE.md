@@ -1,6 +1,6 @@
 # supagent user guide
 
-For supagent 0.14.2 on Apache Superset 6.1.
+For supagent 0.16.0 on Apache Superset 6.1.
 
 **Start here: [The light mode](#the-light-mode-new-in-0130-on-by-default).** It is on by default since 0.13.0. The other sections describe the
 full agent, which comes back when *Settings → What the chat does → light mode* is off.
@@ -58,10 +58,30 @@ stays open (every two minutes).
 | Another period | *And yesterday?*, *yesterday evening*, *since Monday*, *the weekend*, *last 6 hours*, *2026-09-24 08:00 to 12:00* |
 | One moment | *What happened at 04:15?*, *errors 2 hours ago*, *yesterday at 14h*: half an hour on each side |
 | A ranking | *Failed jobs by application yesterday* |
+| What no dashboard shows (0.15.0) | *Which server had the most failed runs last week?*, *average amount of the orders per country yesterday*, *in prometheus, network traffic per region* |
 | The list | *Which dashboards do you know?* |
 | A daily report | *Send me the production report every day at 8:00* |
 
 French works the same way (*Comment va la production ?*, *et hier soir ?*, *depuis lundi*).
+
+### A question to the data themselves (0.15.0)
+
+The dashboards come first when one of them shows what you ask. When none does, or when they only come near a precise question (how many, which one the most, per
+desk, a rate in %, an average), the indices (OpenSearch, through osagg) and the metrics (Prometheus, through promagg) are asked:
+
+1. The program finds the one to three sources whose names, fields, values and descriptions fit your words; the definitions of the *Catalog* come with them.
+2. The LLM fills in a small form: which source, what to calculate, which conditions, one line per what. It never writes a query.
+3. The form is checked against what the source really has. A field or a value that does not exist is refused with the right names, once.
+4. The query is written by the program, explained by osagg before it runs (it is refused if it would bring the documents back one by one), then run for your period and
+   for the same period of the weeks before.
+5. The answer is written by the program: who comes first, the table, what is unusual. The line above the table says exactly what was read: *Documents in parcel-runs where
+   STATUS = FAILED by ROBOT*. Read it: when a word of your question was understood in another way, it shows there.
+
+Then go on in short: *and the week before?*, *only for robot-3*, *why?* (the same records by the error category or the reason that their index holds). These follow-ups
+need no LLM. To choose the source yourself, name it: *in the parcel-runs index, ...*, *in prometheus, ...*.
+
+**To get better answers, describe the data in the *Catalog*:** a sentence on an index, on a field, and the team's own definitions as rules, for example *Failure rate: the part
+of the runs with STATUS = FAILED; the test channel is never counted*. They are given to the LLM with the sources they name.
 
 ### How to read an answer
 
@@ -74,6 +94,9 @@ French works the same way (*Comment va la production ?*, *et hier soir ?*, *depu
 *Usual* is the median of the same hours of the 4 weeks before; with less than 3 weeks of history, of the same hours of the days before. A panel
 needs attention when a value is well above or below its usual one, when its peak is higher than the peaks of those weeks, or when it crosses the
 panel's own threshold. **Fewer errors, a shorter duration or more free space than usual is not a problem**: it is said apart, *Better than usual*.
+
+**Dates without hours** (a business date, one load a day): these data are read by whole days, the last one that is over, and the answer says it under the source. *Today* is read
+as it is and not compared.
 
 An answer does not wait for one slow panel: when most of them are read, it comes, names the ones still being read, and finishes them behind.
 Ask again a minute later: they are there.
@@ -105,8 +128,29 @@ Then *any problem on it?* gives its figures.
 **Documentation** (second tab of the page) is written when you open it, from the dashboards and the map: nothing to build or to keep up to date.
 Filter it with the box on the left; download it as Word, PDF or Markdown.
 
-A kind is missing, or one is of no use? *Settings → What the chat does*: `map.show`, `map.hide` (the name of its label or field, one per line), `map.kinds`
-(how many boxes).
+A kind is missing, or one is of no use? *Edit* on its page (*Always on the first page*, *Not on the map*). For all at once, *Settings → What the chat does*:
+`map.show`, `map.hide` (the name of its label or field, one per line), `map.kinds` (how many boxes).
+
+### Change the map by hand (0.16.0)
+
+The map is made from the data. What the data cannot know, or get wrong, an AI Editor or an AI Admin says by hand. It always wins, the learning keeps it, and it is shown with ✎, who said it, when and why.
+
+| To do | Where |
+|---|---|
+| Say what a thing is: *a component, not a server* | open it, **Edit**, *What it is*; tick *Also the n others written the same way* when they are too. For a name *to confirm*: **Yes** or **No...** on its card |
+| See the names to confirm, all together | on the page of the kind, **n to confirm** above the list |
+| The same for many names | on the page of the kind, **Select** above the list, tick them, *They are...* (the same kind again confirms them) |
+| The same for all the names written alike, those to come too | the kind, **Edit**, *Names that are something else*: `*_proxy_*` |
+| The same for all that one label or one field holds | the kind, **Edit**, *Read in* |
+| Describe a thing, add its own fields, its other names | open it, **Edit**, *What is known of it* |
+| Say how two things, or two kinds, are linked, and why | **Edit**, *Linked to*: *reads from*, the other one, the explanation |
+| Take a wrong link away | the same form, *There is no link between them* |
+| Add what the data do not show, or a new kind | **+ Add** under the map |
+| Rename a kind, move it, hide it | the kind, **Edit**, *The kind* |
+| Take a change back | **Undo** just after it, or **Changed by hand...** under the map: *Take back*, or *Back to here* in the history |
+
+**Metrics to check.** On a thing, or on a kind for each of its things: a metric, or an index with a condition (`STATUS=FAILED`). They are read when the thing is opened, for it alone, against their usual,
+and the chat gives them when it is asked about it. When none is set, nothing is read.
 
 ### How sure is it? (0.14.0)
 
@@ -117,10 +161,18 @@ Every link and every group of names on the map comes with a word and its reason,
 | **sure** | Several proofs that do not depend on each other agree | seen together in 2 indices and on 4 panels |
 | **likely** | One proof | seen together in one index |
 | **to confirm** | Only the names look alike | the same name, no value in common |
+| **✎ said by hand** | Somebody of your team said it (0.16.0) | Ann, 3 Mar 2026: the nightly copy |
 
 The proofs are the names two sources share, the documents and the series that hold both, the panels that use both, and the pages of your team
-that name both. The LLM decides none of them. To make a *to confirm* sure, add a dashboard panel or a wiki page that uses both names; to remove
-a kind that is wrong, put it in `map.hide`.
+that name both. The LLM decides none of them. To make a *to confirm* sure, say it by hand (*Edit*), or add a dashboard panel or a wiki page that uses both names; to remove
+a kind that is wrong, *Edit*, *Not on the map*.
+
+### What each name is (0.14.4)
+
+A label does not say what its values are: `instance` holds servers, and also identifiers, containers and applications. The learning's last step sorts them, from git
+(inventories, compose files, Kubernetes, roles), the documents ("the server X", a table's column *Application*), the labels and fields that hold each name, and the way it is written
+compared with the names already proved. The page of a thing says the verdict and its reason: *sure* (two proofs agree), *likely* (one), *to confirm* (they disagree, or the name
+of its label is all there is). To settle a name to confirm: **Yes** or **No...** on its card (0.16.0), or write it in the wiki page or the repository that supagent reads ("X is an application"), then *Learn now*.
 
 ### The map for other programs (MCP)
 
@@ -144,6 +196,9 @@ settings*.
 
 * **Is it ready?** At the top of the page, **Check everything** asks each source, computes one panel of each system, times the LLM and looks for the
   workers: one line each, with what to do when it is not green. The same on the command line: `superset supagent check`.
+* **Git: the whole repository** (0.14.4). Its README and its Ansible inventories first, up to `docs.repo_files` files (1,000). The inventories say which names are
+  servers and their groups; the chat answers from them when no dashboard names a server.
+* **Ask the data when no dashboard answers** (`light.ask_data`, 0.15.0): on by default. It needs the LLM, and the databases that the person who asks may query.
 * **Wiki: one page.** Only the page whose address you add is read, never the pages under it. The address of a whole Confluence space is
   refused. (`docs.single_page`)
 * **Learning.** Dashboards, names, types and units, then the search index: no LLM call. Each step has its own time limit; a step that fails or

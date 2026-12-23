@@ -52,6 +52,45 @@ TEXTS: dict[str, tuple[str, str]] = {
     "whole": ("Not limited to {who}, nothing in {them} says which one it is: {what}.",
               "Sans limite à {who}, rien dans {them} ne dit duquel il s'agit : {what}."),
     "not_all": ("{n} more panels of {what} were not read: name the one you want.", "{n} autres panneaux de {what} n'ont pas été lus : nommez celui qui vous intéresse."),
+    "own": ("**No record in the period asked**: these figures are over {when}, and not compared with usual ones: {what}.",
+            "**Aucun enregistrement sur la période demandée** : ces chiffres portent sur {when}, sans comparaison : {what}."),
+    "method": ("**\"Usual\" is the median of the same hours over the 4 weeks before.**", "**« Habituel » est la médiane des mêmes heures sur les 4 semaines précédentes.**"),
+    "method_days": ("**\"Usual\" was the median of the same hours of the days before** (this source keeps less than 3 weeks).",
+                    "**« Habituel » était la médiane des mêmes heures des jours précédents** (cette source garde moins de 3 semaines)."),
+    "method_last": ("For the last answer ({period}), each figure was compared with the same hours of {when}.", "Pour la dernière réponse ({period}), chaque chiffre a été comparé aux mêmes heures de {when}."),
+    "method_rule": ("- The median is the middle value of these periods: one bad week does not move it.\n"
+                    "- A figure is called unusual when it is at least {change}% away from the median **and** clearly outside the usual differences from week to week. "
+                    "A few events more or less are ignored.\n"
+                    "- With fewer than 3 periods of history, nothing is called unusual: the answer says there is not enough history.",
+                    "- La médiane est la valeur du milieu de ces périodes : une mauvaise semaine ne la change pas.\n"
+                    "- Un chiffre est dit inhabituel quand il s’écarte d’au moins {change} % de la médiane **et** sort nettement des écarts habituels d’une semaine à l’autre. "
+                    "Quelques événements de plus ou de moins sont ignorés.\n"
+                    "- Avec moins de 3 périodes d’historique, rien n’est dit inhabituel : la réponse dit qu’il manque de l’historique."),
+    "method_done": ("Compared this way: {what}.", "Comparés ainsi : {what}."),
+    "method_not": ("Not compared: {what}.", "Non comparés : {what}."),
+    "method_where": ("Each value and its usual one are in *All the figures read*, under the answer; the dashboard is its source.",
+                     "Chaque valeur et son habituelle sont dans *All the figures read*, sous la réponse ; sa source est le tableau de bord."),
+    "unknown": ("I do not know **{what}**: no dashboard, no metric, no index and no document of the team that I read names it.",
+                "Je ne connais pas **{what}** : aucun tableau de bord, aucune métrique, aucun index et aucun document de l’équipe que je lis ne le nomme."),
+    "named": ("*{what} (the map)*", "*{what} (la carte)*"),
+    "unknown_near": ("Names close to it: {what}.", "Noms proches : {what}."),
+    "asked_most_many": ("are first", "sont en tête"), "asked_least_many": ("are the lowest", "sont les plus bas"), "asked_each": (" each", " chacun"),
+    "asked_most": ("is first", "est en tête"), "asked_least": ("is the lowest", "est le plus bas"), "asked_name": ("name", "nom"), "asked_value": ("value", "valeur"),
+    "asked_odd": ("unusual", "inhabituel"), "asked_more": ("{n} more are in *All the figures read*, under the answer.", "{n} de plus dans *Tous les chiffres lus*, sous la réponse."),
+    "asked_left": ("{n} others were read and are not listed: neither unusual nor among the first.", "{n} autres ont été lus et ne sont pas listés : ni inhabituels ni parmi les premiers."),
+    "asked_zero": ("**None in this period**.", "**Aucun dans cette période**."),
+    "days": ("Dates without hours, read by whole days ({when})", "Dates sans heures, lues par jours entiers ({when})"),
+    "days_open": ("today is not over: not compared", "la journée n’est pas finie : sans comparaison"),
+    "asked_unusual": ("**Unusual**: {what}.", "**Inhabituel** : {what}."), "asked_normal": ("Nothing unusual among them.", "Rien d’inhabituel parmi eux."),
+    "asked_alone": ("There is not enough history to say what is usual.", "Pas assez d’historique pour dire ce qui est habituel."),
+    "in_inventory": ("**{name}** is a server of the inventory of {repo}, in the groups {groups}.", "**{name}** est un serveur de l’inventaire de {repo}, dans les groupes {groups}."),
+    "in_inventory_not_read": ("I could not look for it in the metrics and the indices in time: ask again in a moment.",
+                              "Je n’ai pas pu le chercher à temps dans les métriques et les index : redemandez dans un instant."),
+    "in_data": ("**{name}** is in the data: {what}. No dashboard shows it.", "**{name}** est dans les données : {what}. Aucun tableau de bord ne le montre."),
+    "in_metrics": ("Ask one of its metrics by name, for example: {what}.", "Demandez une de ses métriques par son nom, par exemple : {what}."),
+    "unknown_so_far": ("I did not find **{what}** among the names I learned, and some sources did not answer in time: ask again in a moment.",
+                       "Je n’ai pas trouvé **{what}** parmi les noms appris, et des sources n’ont pas répondu à temps : redemandez dans un instant."),
+    "in_inventory_not_data": ("No dashboard, metric or index that I read names it: I have no figure of it.", "Aucun tableau de bord, métrique ou index que je lis ne le nomme : je n’ai aucun chiffre sur lui."),
     "wanted": ("Also wanted for this answer, not read: {what}.", "Cherché aussi pour cette réponse, pas lu : {what}."),
     "soon": ("*The rest is being read now: ask again in a minute.*", "*Le reste est en cours de lecture : redemandez dans une minute.*"),
     "attention": ("**{k} of {n} panels need attention**", "**{k} panneaux sur {n} demandent votre attention**"),
@@ -199,7 +238,7 @@ def _panel(r: Reading, wide: int) -> list[str]:
         return [f"{name}: {STATES[r.state]}: {r.reason or r.status}"]
     if r.status == "quiet":
         return [f"{name}: {r.reason}"]
-    extra = "".join([f" [{r.note}]" if r.note else "", f" [data until {r.until}]" if r.until else "",
+    extra = "".join([f" [{r.note}]" if r.note else "", f" [data until {r.until}]" if r.until else "", f" [dates without hours: these are over {r.days}{', today not over: not compared' if r.open else ''}]" if r.days else "", f" [NO RECORD IN THE PERIOD: these are over {r.own}, not compared]" if r.own else "",
                      f" [{r.reason}]" if r.reason else "",
                      "" if any(x.verdict for x in r.lines) else " [no history to compare]"])
     odd = [x for x in r.lines if _odd(x)]
@@ -335,6 +374,17 @@ def point(r: Reading, x: Line, french: bool, alone: bool = False) -> str:
     return f"**{name}**: {out}"
 
 
+def checked(r: Reading, w: Window) -> dict[str, Any]:
+    """A metric set for a thing, on its card: its state, its figure and its usual one (0.16.0)."""
+    if r.state == "unknown" or not r.lines:
+        return {"text": "no data in this period" if r.status == "empty" else f"not read: {r.reason or r.status}", "state": "", "period": w.label}
+    x = min(r.lines, key=lambda x: (not _odd(x), -abs(x.change or 0)))
+    said = re.sub(r"^\*\*.*?\*\*\s?:\s*", "", point(r, x, False))
+    wide = f" (for all: {r.note})" if r.note else ""
+    return {"text": (f"{x.name}: " if len(r.lines) > 1 and x.name else "") + said + (f" and {len(r.lines) - 1} more, normal" if len(r.lines) > 1 else "") + wide, "period": r.days or w.label,
+            "state": "" if r.note else "alert" if x.color == "bad" else "unusual" if _odd(x) else "normal"}
+
+
 def _day(at: str, french: bool) -> str:
     if not french:
         return at
@@ -394,12 +444,15 @@ def brief(readings: list[Reading], w: Window, french: bool, most: int = 5, focus
     if said is not None:
         out += ["", said]
     points: list[str] = []
-    asked = [r for r in read if r.ident in (focus or ()) and r.lines]
+    after: list[str] = []
+    asked = [r for r in read if (r.ident in (focus or ()) or about and r.system in ("metric", "field")) and r.lines]      # (a metric set for this thing is about it)
     if odd and len(asked) <= 3:                            # what the question names comes first, normal or not
         odd.sort(key=lambda r: r not in asked)
         points = [point(r, x, french) for r in asked if r.state == "normal" for x in r.lines[:2]]
         calm = [r for r in calm if r not in asked]
         most += len(points)
+        if any(r in asked for r in odd):                   # one of them is unusual: that one first
+            points, after = after, points
     for turn in range(3):                                  # each panel's first line, then the second ones
         for r in odd:
             if r.state == "stale":
@@ -409,6 +462,7 @@ def brief(readings: list[Reading], w: Window, french: bool, most: int = 5, focus
             lines = sorted((x for x in r.lines if _odd(x)), key=lambda x: not _cited(x, said))
             if turn < len(lines):
                 points.append(point(r, lines[turn], french))
+    points += after
     if not odd:                                            # a question on one thing: its value, though normal
         named = [r for r in read if r.ident in (focus or ())] or (read if len(read) <= 2 else [])
         if named and len(named) == 1:
@@ -435,6 +489,60 @@ def brief(readings: list[Reading], w: Window, french: bool, most: int = 5, focus
     return "\n".join(out)
 
 
+ROWS_SHOWN = 12
+
+
+def asked(readings: list[Reading], w: Window, french: bool, said: str | None = None) -> str:
+    """(0.15.0) The answer to a question asked of the data themselves, by the code: the figure, or who comes first and the table
+    of the others, each against its usual. `said`: the LLM's sentences, when the question asks for a reason."""
+    out: list[str] = [said, ""] if said else []
+
+    def over(r: Reading) -> str:
+        return (r.days.replace(" to ", " au ") if french else r.days) or w.label
+    for r in [r for r in readings if r.state != "unknown"]:
+        what = r.title if "_" in r.title.split(" ")[0] else r.title[:1].upper() + r.title[1:]
+        lines = sorted(r.lines, key=lambda x: (1 if r.lowest else -1) * (x.value or 0.0))
+        if len(lines) == 1:
+            x = lines[0]
+            who = f"**{x.name}**, " if x.name and norm(x.name) not in norm(r.title) and x.name not in ("all", "total") else ""
+            out += [f"{what}, {over(r)}: {who}{point(r, x, french).split(': ', 1)[1].replace(fig(x.value, r.unit, french), f'**{fig(x.value, r.unit, french)}**', 1)}.", ""]
+            continue
+        if not lines:
+            continue
+        first = lines[0]
+        usual = f" ({text('usually', french)} {fig(first.usual, r.unit, french)})" if first.usual is not None else ""
+        same = [x.name for x in lines if fig(x.value, r.unit, french) == fig(first.value, r.unit, french)]
+        names, many = ", ".join(f"**{n}**" for n in same[:3]), "_many" if len(same) > 1 else ""
+        if many:                                           # (as many each: neither is the first alone)
+            names, usual = names + (f" (+{len(same) - 3})" if len(same) > 3 else ""), text("asked_each", french)
+        out += [f"{names} {text(('asked_least' if r.lowest else 'asked_most') + many, french)}: **{fig(first.value, r.unit, french)}**{usual}." if r.lowest or any(x.value for x in lines) else
+                text("asked_zero", french), "", f"{what}, {over(r)}:", ""]
+        compared, peaks = any(x.usual is not None for x in lines), r.level and any(x.peak is not None for x in lines)
+        head = [text("asked_name", french), text("average", french) if r.level else text("asked_value", french)] + ([text("usually", french)] if compared else []) + (
+            [text("peak", french)] if peaks else []) + ([""] if compared else [])
+        out += ["| " + " | ".join(h[:1].upper() + h[1:] for h in head) + " |", "|" + "---|" * len(head)]
+        for x in lines[:ROWS_SHOWN]:
+            cells = [x.name.replace("|", "/"), fig(x.value, r.unit, french)] + ([fig(x.usual, r.unit, french) if x.usual is not None else ""] if compared else []) + (
+                [fig(x.peak, r.unit, french) if x.peak is not None else ""] if peaks else [])
+            if compared:
+                cells.append("**" + (text("new", french) if x.verdict == "new" else f"{x.change:+.0f}%" if x.change is not None else text("asked_odd", french)) + "**" if _odd(x) else "")
+            out.append("| " + " | ".join(cells) + " |")
+        odd = [f"{x.name} ({text('new', french) if x.verdict == 'new' else f'{x.change:+.0f}%' if x.change is not None else fig(x.value, r.unit, french)})" for x in lines if _odd(x)]
+        if odd:
+            out += ["", text("asked_unusual", french, what=", ".join(odd[:6]) + (f" (+{len(odd) - 6})" if len(odd) > 6 else ""))]
+        elif compared:
+            out += ["", text("asked_normal", french)]
+        more = max(0, len(lines) - ROWS_SHOWN)
+        out += [""] + ([text("asked_more", french, n=more) + (" " + text("asked_left", french, n=r.more) if r.more else ""), ""] if more else [])
+    known = [r for r in readings if r.state != "unknown"]
+    if known and not any(x.usual is not None or r.open for r in known for x in r.lines):
+        out += [text("asked_alone", french), ""]
+    lost = [r for r in readings if r.state == "unknown"]
+    if lost:
+        out += [("" if known else text("no_data" if all(r.status == "empty" for r in lost) else "no_values", french) + f", {w.label}.\n\n") + unread(lost, french), ""]
+    return "\n".join(out).strip()
+
+
 def _cited(x: Line, said: str | None) -> bool:
     """A line the LLM's sentences name: the list under them shows it, not another server of the same panel."""
     name = norm(x.name.split(",")[-1].strip()) if x.name else ""
@@ -442,6 +550,7 @@ def _cited(x: Line, said: str | None) -> bool:
 
 
 WHY_FR = [(re.compile(a), b) for a, b in (
+    (r"no record in the last (\d+) weeks, by its time column (\S+?)(, nor over .*)?", r"aucun enregistrement depuis \1 semaines, d’après sa colonne de temps \2"),
     (r"slower than the others: it is still being read", "plus lent que les autres, encore en lecture"), (r"not read within (\d+) seconds", r"pas lu en \1 secondes"),
     (r"it takes more than (\d+) seconds, it is read apart", r"il lui faut plus de \1 secondes, il est lu à part"),
     (r"it takes more than (\d+) seconds, ask for it alone or open it", r"il lui faut plus de \1 secondes, demandez-le seul ou ouvrez-le"),
@@ -517,9 +626,28 @@ def sources(readings: list[Reading], w: Window, french: bool) -> str:
         else:
             seen.setdefault(f"{r.board_title}|{r.title}", f"{r.title} ({r.board_title})")
     late = max((r.until for r in readings if r.until), default="")
+    apart: dict[str, list[str]] = {}
+    for r in readings:
+        if r.own:
+            apart.setdefault(r.own, []).append(r.title)
+    days: dict[str, bool] = {}
+    for r in readings:
+        if r.days:
+            days[r.days] = days.get(r.days, False) or r.open
+    whole = "".join(" · " + text("days", french, when=(d.replace(" to ", " au ") if french else d) + (", " + text("days_open", french) if now else "")) for d, now in days.items())
     shown = list(seen.values())
     return (f"{text('source', french)}: " + ", ".join(shown[:5]) + (f" (+{len(shown) - 5})" if len(shown) > 5 else "") +
-            f" · {period(w, french)}" + (f" · {basis(readings, french)}" if basis(readings, french) else "") + (f" · {'données jusqu’au' if french else 'data until'} {late}" if late else ""))
+            f" · {period(w, french)}" + (f" · {basis(readings, french)}" if basis(readings, french) else "") + (f" · {'données jusqu’au' if french else 'data until'} {late}" if late else "") + whole +
+            "".join("\n\n" + text("own", french, when=when(own, french), what=", ".join(names[:6]) + (f" (+{len(names) - 6})" if len(names) > 6 else "")) for own, names in apart.items()))
+
+
+def when(own: str, french: bool) -> str:
+    """The period of figures read over another one than asked, in the language of the answer."""
+    if not french:
+        return own
+    for a, b in (("the dashboard's own period, ", "la période propre au tableau de bord, "), ("its last records, up to ", "ses derniers enregistrements, jusqu’au "), ("all its records", "tous ses enregistrements")):
+        own = own.replace(a, b)
+    return own
 
 
 def board_link(r: Reading) -> str:
@@ -546,3 +674,26 @@ def table(readings: list[Reading], french: bool = False) -> dict[str, Any]:
 
 def today(d: dt.datetime) -> str:
     return f"{d:%A %d %B %Y, %H:%M}"
+
+
+def method(last: dict[str, Any], french: bool) -> str:
+    """(0.14.3) How the usual values were made and what is called unusual, from what the last answer did: written by the code, the
+    LLM was never told the rule."""
+    from supagent.tools import USUAL_MIN_CHANGE
+
+    done, days, no = ((last.get("basis") or {}).get(k) or [] for k in ("weeks", "days", "none"))
+    out = [text("method_days" if days and not done else "method", french)]
+    if last.get("period") and (done or days):
+        a, b, label, _named = last["period"]
+        start, end = dt.datetime.fromisoformat(a), dt.datetime.fromisoformat(b)
+        w = Window(start, end, label, bool(_named))
+        moments = [w.before(k).end for k in range(1, 5)] if done else [x.end for x in w.days_before()]
+        out += ["", text("method_last", french, period=f"{label}, {start:%d/%m %H:%M} {text('to', french)} {end:%d/%m %H:%M}",
+                         when=", ".join(f"{d:%d/%m}" for d in moments))]
+    out += ["", text("method_rule", french, change=round(100 * USUAL_MIN_CHANGE))]
+
+    def some(names: list[str]) -> str:
+        return ", ".join(names[:6]) + (f" (+{len(names) - 6})" if len(names) > 6 else "")
+    if done or days:
+        out += ["", text("method_done", french, what=some(done + days))] + ([text("method_not", french, what=some(no))] if no else []) + ["", text("method_where", french)]
+    return "\n".join(out)

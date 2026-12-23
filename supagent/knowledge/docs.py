@@ -123,6 +123,7 @@ SECRET_NAME = re.compile(r"secret|passw|token|key|cert|crt|pem|vault|credential|
 # of groups and hosts (group_vars/<group>, host_vars/<host>, or a folder of them)
 ANSIBLE_FILE = re.compile(r"(^|/)((hosts|inventory)([._-][\w.-]*)?|(group|host)_vars/[^/.]+(/[^/.]+)?|"
                           r"inventor(y|ies)/([^/]+/)*[^/.]+)$", re.I)
+INVENTORY_FILE = re.compile(r"(^|/)(hosts|inventory)([._-][\w.-]*)?$|(^|/)inventor(y|ies)/(?!(.*/)?(group|host)_vars/)", re.I)
 # files that hold keys or passwords by their nature: never read
 KEY_FILE = re.compile(r"(^|/)(\.env(\.[\w.-]+)?|[^/]*\.(pem|key|p12|pfx|jks|keystore|crt|cer|der|kdbx|ovpn)|"
                       r"id_(rsa|dsa|ecdsa|ed25519)(\.pub)?|\.npmrc|\.pypirc|\.netrc|\.git-credentials|"
@@ -333,6 +334,10 @@ class _DocGone(Exception):
 WATCH_SECONDS = 10      # (0.11.8.2) how often a reading looks whether its document is still there
 
 
+# (0.14.3) told how far a long reading is (a learning's step says it, and is known to be alive); None: nobody waits
+TELL: contextvars.ContextVar[Callable[[str], None] | None] = contextvars.ContextVar("supagent_reading_tell", default=None)
+
+
 class _Watch:
     """(0.11.8.2) A reading's look at its document every WATCH_SECONDS: deleted while it is read (Documents and
     sites, Delete), the reading stops instead of reading every page for nothing and failing at the end."""
@@ -340,7 +345,10 @@ class _Watch:
     def __init__(self, doc: Doc) -> None:
         self.doc_id, self.at = doc.id, time.monotonic()
 
-    def check(self) -> None:
+    def check(self, done: int = 0, of: int = 0) -> None:
+        tell = TELL.get()
+        if tell is not None and of:
+            tell(f"{done:,} of {of:,} files")
         if self.doc_id is None or time.monotonic() - self.at < WATCH_SECONDS:
             return
         self.at = time.monotonic()
@@ -1061,6 +1069,11 @@ def refuse_space(url: str) -> None:
 
 
 def _max_pages(doc: Doc) -> int:
+    """The pages (or files) of a document read at most. (0.14.3) One page per address is a rule for wikis and sites: a
+    repository is read whole, up to docs.repo_files (it was cut to its README, and its inventory was never seen)."""
+    if reader_of(doc) == "bitbucket":
+        most = max(1, int(settings.get("docs.repo_files") or 1))
+        return most if single_page() or int(doc.max_pages or 1) <= 1 else int(doc.max_pages)
     return 1 if single_page() else max(1, int(doc.max_pages or 1))
 
 
@@ -1689,6 +1702,8 @@ def doc_rank(path: str) -> tuple[int, int, str]:
     texts = name.endswith(DOC_TYPES)
     if name.startswith("readme"):
         group = 0
+    elif INVENTORY_FILE.search(low):                      # (0.14.3) what says the servers: never past the files read at most
+        group = 1
     else:
         group = (1 if texts else 3) if in_docs else (2 if texts else 4)
     return group, low.count("/"), low
@@ -1978,7 +1993,7 @@ def _read_bitbucket(doc: Doc, sign: SignIn | None) -> tuple[Pages, str, int]:
         raise DocError(f"{t['name']}: no {kinds} file{where}")
     pages, partial = [], False
     for f in chosen:
-        watch.check()
+        watch.check(len(pages), min(want, len(chosen)))
         if len(pages) >= want:
             break
         if isinstance(f.get("size"), int) and f["size"] > limit:

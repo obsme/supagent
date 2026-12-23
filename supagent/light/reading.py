@@ -25,8 +25,9 @@ import re
 import statistics
 import threading
 import time
+from contextlib import contextmanager
 from dataclasses import asdict, dataclass, field, replace
-from typing import Any, Callable, Iterable
+from typing import Any, Callable, Iterable, Iterator
 
 from superset import db
 
@@ -89,6 +90,9 @@ class Reading:
     against: str = ""                  # "days": its usual is the same hours of the days before (less than 3 weeks kept)
     query: str = ""
     over: bool = False                 # the period ended before now: its last value is not today's state
+    own: str = ""                      # (0.14.3) no record in the period: read over the period the dashboard itself shows, this one
+    days: str = ""                     # (0.15.0) its records have a date and no hour: read over these whole days
+    open: bool = False                 # the period holds today, whose day is not over: not compared with whole days
     note: str = ""                     # what the reader of its values must know (a filter it cannot have)
     seconds: float = 0.0
     partial: bool = False              # cut by the time limit (or a server too busy): shown, never kept for the next question
@@ -281,6 +285,7 @@ class Shared:
     deadline: float | None = None                             # time.time() past which no usual period is started
     where: dict[str, str] = field(default_factory=dict)       # {"application": "RISK"}: values the question names (the
     #                                                           field's name in lower case, matched to each source's)
+    back: bool = False                                        # a dashboard asked by its name: without a record in the period, what it shows
     within: float = 600.0                                     # a reading this many seconds old at most is used again
     extents: dict[Any, tuple[Any, Any]] = field(default_factory=dict)
     locks: dict[Any, threading.Lock] = field(default_factory=dict)
@@ -311,20 +316,37 @@ def _of(card: Any) -> Reading:
 # Superset
 # --------------------------------------------------------------------------------------------- #
 def _moment(v: Any) -> dt.datetime | None:
+    """A date however the database writes it: Superset's epoch milliseconds, seconds or microseconds, 20260924, ISO in any form
+    (Python 3.10 reads few of them). One that was not understood made a whole dashboard "no data" (0.14.3)."""
     if v is None or isinstance(v, bool):
         return None
     if isinstance(v, dt.datetime):
         return v.replace(tzinfo=None)
-    if isinstance(v, (int, float)):
+    text = str(v).strip()
+    if re.fullmatch(r"(?:19|20)\d\d[01]\d[0-3]\d(?:\.0)?", text):
         try:
-            return dt.datetime.fromtimestamp(float(v) / 1000, dt.timezone.utc).replace(tzinfo=None)   # Superset's epoch ms
+            return dt.datetime.strptime(text[:8], "%Y%m%d")
+        except ValueError:
+            return None
+    if isinstance(v, (int, float)) or re.fullmatch(r"\d{10,19}(?:\.\d+)?", text):
+        n = float(v)
+        scale = next((s for most, s in ((1e11, 1), (1e14, 1e3), (1e17, 1e6)) if abs(n) < most), 1e9)
+        try:
+            return dt.datetime.fromtimestamp(n / scale, dt.timezone.utc).replace(tzinfo=None)
         except (OverflowError, OSError, ValueError):
             return None
     try:
-        d = dt.datetime.fromisoformat(str(v).strip().replace("Z", "+00:00"))
+        return dt.datetime.fromisoformat(text.replace("Z", "+00:00")).replace(tzinfo=None)
     except ValueError:
+        pass
+    if not re.search(r"\d{4}", text):
         return None
-    return d.replace(tzinfo=None)
+    try:
+        from dateutil.parser import parse
+
+        return parse(text).replace(tzinfo=None)
+    except (ValueError, OverflowError):
+        return None
 
 
 def _extent(ds: Any, tc: str, start: dt.datetime, end: dt.datetime) -> tuple[Any, Any]:
@@ -332,6 +354,70 @@ def _extent(ds: Any, tc: str, start: dt.datetime, end: dt.datetime) -> tuple[Any
 
     rows = K.run_query(K.extent_body(ds, tc, start, end))
     return (_moment(rows[0].get("first")), _moment(rows[0].get("last"))) if rows else (None, None)
+
+
+def _of_metrics(ds: Any) -> bool:
+    return ds.database.backend == "promagg"
+
+
+@contextmanager
+def _sampled(ds: Any, tc: str) -> Iterator[Callable[[dt.datetime, dt.datetime], bool]]:
+    """Whether a metric has a sample between two moments, asked of Prometheus itself (milliseconds; SQL reads every sample of every
+    series there). By SQL when the dataset is a query, or has row-level rules for this user, or Prometheus does not answer."""
+    from superset import security_manager
+
+    from supagent.tools import _promagg_connection
+
+    def by_sql(a: dt.datetime, b: dt.datetime) -> bool:
+        return _extent(ds, tc, a, b)[0] is not None
+
+    conn = None
+    try:
+        if not (getattr(ds, "sql", None) or security_manager.get_rls_filters(ds)):
+            conn = _promagg_connection(ds.database)
+    except Exception as ex:  # pylint: disable=broad-except   (asked by SQL)
+        log.info("supagent: %s is asked by SQL when it has samples: %s", ds.table_name, _short(ex))
+
+    away: list[str] = []                                   # it did not answer once: not waited for again
+
+    def direct(a: dt.datetime, b: dt.datetime) -> bool:
+        if away:
+            return by_sql(a, b)
+        try:
+            name = str(ds.table_name).replace("\\", "\\\\").replace('"', '\\"')
+            got = conn.client.query(f'count(last_over_time({{__name__="{name}"}}[{max(60, int((b - a).total_seconds()))}s]))', conn.zone.utc_ms(b))
+        except Exception as ex:  # pylint: disable=broad-except   (asked by SQL)
+            away.append(_short(ex))
+            log.info("supagent: %s is asked by SQL when it has samples: %s", ds.table_name, away[0])
+            return by_sql(a, b)
+        return any(x.points and float(x.points[-1][1]) > 0 for x in got)
+
+    try:
+        db.session.commit()                                # no connection of Superset's pool held during the questions
+        yield direct if conn is not None else by_sql
+    finally:
+        if conn is not None:
+            conn.close()
+
+
+def _edges(ds: Any, tc: str, w: Window, now: dt.datetime) -> tuple[Any, Any]:
+    """(0.14.3) The same for a Prometheus metric, from a few short moments: the end of the period, then the start of each usual one.
+    The first and last sample of five weeks take a minute there (every sample of every series is read), and every panel waited
+    for it. The first one is known to the usual period that has it. A metric that no usual period holds began in this one: it is
+    compared with nothing (its empty past would make every count of today "new, usually 0")."""
+    end, slack = min(w.end, now), dt.timedelta(seconds=max(300, w.seconds / 100))
+    with _sampled(ds, tc) as has:
+        last = end if has(end - slack, end) else _extent(ds, tc, w.start, end)[1]
+        if last is None:
+            return None, None
+        weeks, days = [on_the_hour(w.before(k), w) for k in range(WEEKS, 0, -1)], sorted((on_the_hour(b, w) for b in w.days_before()), key=lambda b: b.start)
+        for b in weeks + days:
+            if has(b.start, b.start + slack):
+                return b.start, last
+        for b in weeks:                                    # not at their start: a metric of some hours of the day, or a young one
+            if has(b.start, b.end):
+                return b.end, last
+    return w.start, last
 
 
 class _Counted:
@@ -347,13 +433,23 @@ class _Counted:
 RECORDS = {"expressionType": "SQL", "sqlExpression": "COUNT(*)", "label": "records listed"}
 
 
-def _chart_body(slc: Any, ds: Any, w: Window, where: dict[str, str]) -> tuple[dict[str, Any], str, list[str], list[str]]:
+def _times(params: dict[str, Any], ds: Any) -> list[str]:
+    """The time columns a chart may be read by: the records' own time first, then those it filters and draws by itself."""
+    from supagent.knowledge import charts as K
+
+    cols = K._columns(ds)
+    own = [K.time_column(params, ds), params.get("granularity_sqla")] + [
+        f.get("subject") for f in params.get("adhoc_filters") or [] if isinstance(f, dict) and f.get("operator") == "TEMPORAL_RANGE"] + [params.get("x_axis")]
+    return [c for c in dict.fromkeys(c for c in own if isinstance(c, str)) if c in cols and (cols[c].is_dttm or c == own[0])]
+
+
+def _chart_body(slc: Any, ds: Any, w: Window, where: dict[str, str], tc: str | None = None) -> tuple[dict[str, Any], str, list[str], list[str]]:
     """The chart's measures over the whole window, per its dimensions, with its conditions."""
     from supagent.knowledge import charts as K
 
     if K._params(slc).get("query_mode") == "raw":          # a table of records: how many it lists
         slc = _Counted(slc)
-    body, tc, dims, metrics = K.query_body(slc, ds, w.start, w.end)
+    body, tc, dims, metrics = K.query_body(slc, ds, w.start, w.end, tc)
     q = body["queries"][0]
     q["columns"] = q["columns"][1:]                        # not per day: the window is one value (an average of averages
     q["row_limit"], q["series_columns"] = ROWS, []         # or a sum of distinct counts would be wrong)
@@ -390,14 +486,14 @@ def moved(sql: str, w: Window, to: Window) -> str | None:
         "\0b", f"{to.end:%Y-%m-%d %H:%M:%S}")
 
 
-def _periods(slc: Any, ds: Any, wins: list[Window], where: dict[str, str], deadline: float | None = None
-             ) -> tuple[list[dict[tuple, float]], bool]:
+def _periods(slc: Any, ds: Any, wins: list[Window], where: dict[str, str], deadline: float | None = None,
+             tc: str | None = None) -> tuple[list[dict[tuple, float]], bool]:
     """The chart's values in each period: ([{(measure, series...): value}], all its series are there). The first one is
     read by Superset; the others run its own SQL with their dates on one connection (Superset spends more on a query
     than the database does). Past the deadline: the periods read so far."""
     from supagent.knowledge import charts as K
 
-    body, _tc, dims, metrics = _chart_body(slc, ds, wins[0], where)
+    body, _tc, dims, metrics = _chart_body(slc, ds, wins[0], where, tc)
     rows, sql = _rows_and_sql(body)
     out = [_chart_table(rows, dims, metrics)]
     if len(rows) >= ROWS or len(wins) == 1:                # more names than read: a name missing before says nothing
@@ -407,7 +503,7 @@ def _periods(slc: Any, ds: Any, wins: list[Window], where: dict[str, str], deadl
         for w in wins[1:]:
             if deadline is not None and time.time() > deadline:
                 break
-            out.append(_chart_table(K.run_query(_chart_body(slc, ds, w, where)[0]), dims, metrics))
+            out.append(_chart_table(K.run_query(_chart_body(slc, ds, w, where, tc)[0]), dims, metrics))
         return out, True
     database = ds.database
     keys = [("sql", database.id, ds.catalog, ds.schema, _who(database), dims, metrics, text) for text in others]
@@ -481,17 +577,46 @@ def read_chart(card: Any, shared: Shared, usual: bool = True) -> Reading:
     where = {f.lower(): v for f, v in named.items()}
     r.note = _unfiltered(missing)
     try:
-        body, tc, dims, metrics = _chart_body(slc, ds, w, where)
-        key = (ds.id, tc)
+        body, main, dims, metrics = _chart_body(slc, ds, w, where)
+        tc = main
         db.session.commit()                                # no connection of Superset's pool held during a query
-        first, last = shared.once(key, lambda: _extent(ds, tc, w.before(WEEKS + 1).start, min(w.end, shared.now)))
+
+        metric = _of_metrics(ds)
+
+        def extent(col: str) -> tuple[Any, Any]:
+            return shared.once((ds.id, col), lambda: _edges(ds, col, w, shared.now) if metric else _extent(ds, col, w.before(WEEKS + 1).start, min(w.end, shared.now)))
+
+        def had(k: int) -> bool:                           # (once for the dataset: nine charts asked it nine times)
+            return shared.once((ds.id, tc, k), lambda: _extent(ds, tc, w.before(k).start, w.before(k).end)[1] is not None)
+
+        first, last = extent(main)
+        for col in _times(K._params(slc), ds) if last is None else ():      # (0.14.3) no record is dated by the dataset's main
+            if col != main and extent(col)[1] is not None:                    # column: by the one the chart itself uses
+                tc, (first, last) = col, extent(col)
+                break
+        daily = None if metric else whole_days(r, w, first, last, shared.now, lambda a, b: _extent(ds, tc, a, b)[1] is not None,
+                                               lambda b: _extent(ds, tc, w.before(WEEKS + 1).start, b - dt.timedelta(seconds=1))[1])
+        w = daily or w
+        if last is None and any(_chart_table(K.run_query(body), dims, metrics).values()):
+            last = w.end                                   # its first and last record cannot be read: the chart itself has values
         if last is None or last < w.start:
-            return _no_data(r, last, lambda k: _extent(ds, tc, w.before(k).start, w.before(k).end)[1] is not None)
-        w = _fit(r, w, last)
+            if last is not None:
+                _no_data(r, last, had)
+            elif metric:                                   # (its older samples were not looked for: only what was read is said)
+                stopped = had(1) or had(2)
+                r.status, r.reason = ("stale", "no data in this period, and there was some in the same period of the weeks before") if stopped else (
+                    "empty", "no data in this period, nor in the same period of the two weeks before")
+            else:
+                r.status, r.reason = "empty", f"no record in the last {WEEKS + 1} weeks, by its time column {tc}"
+            if shared.back and not w.named and r.status in ("quiet", "empty"):
+                _as_shown(r, slc, ds, where, tc, last, shared)
+            return r
+        w = daily or _fit(r, w, last)
+        usual = usual and not r.open
         measures = [RECORDS] if K._params(slc).get("query_mode") == "raw" else K.metrics_of(K._params(slc))
         counts = {K.label_of(m): _is_count(m, ds) for m in measures}
         wins = [w] + (usual_windows(r, w, first) if usual else [])
-        got, whole = _periods(slc, ds, wins, where, shared.deadline)
+        got, whole = _periods(slc, ds, wins, where, shared.deadline, tc)
         table = {k: Line(name=_series_name(k), value=v) for k, v in got[0].items()
                  if v or not counts.get(k[0]) or len(k) == 1}
         events = all(counts.values())
@@ -509,6 +634,46 @@ def read_chart(card: Any, shared: Shared, usual: bool = True) -> Reading:
     except K.ChartSkip as ex:
         r.status, r.reason = "skipped", str(ex)
     return r
+
+
+def _as_shown(r: Reading, slc: Any, ds: Any, where: dict[str, str], tc: str, last: dt.datetime | None, shared: Shared) -> None:
+    """(0.14.3) A chart without a record in the period, on a dashboard asked by its name: what it shows when it is opened, over its
+    last records or over its own period, said so and never judged. "No data" alone was the answer for every chart of a dashboard
+    whose data come once a week."""
+    from supagent.knowledge import charts as K
+
+    w, params = shared.window, K._params(slc)
+    if shared.deadline is not None and time.time() > shared.deadline - 3:
+        return                                             # (no time left: the reason said before stays)
+    if last is not None:
+        win, label = w.ending(last + dt.timedelta(seconds=1)), f"its last records, up to {last:%Y-%m-%d %H:%M}"
+    else:
+        said = [f.get("comparator") for f in params.get("adhoc_filters") or [] if isinstance(f, dict) and f.get("operator") == "TEMPORAL_RANGE"] + [params.get("time_range")]
+        text = next((x for x in said if isinstance(x, str) and x and x != "No filter"), "")
+        if not text and _of_metrics(ds):
+            return                                         # (every sample a metric ever had: never asked)
+        start, end, label = dt.datetime(1990, 1, 1), shared.now + dt.timedelta(days=366), "all its records"
+        if text:
+            from superset.utils.date_parser import get_since_until
+
+            since, until = get_since_until(text)
+            shift = shared.now - dt.datetime.now() if " : " not in text else dt.timedelta(0)      # (a fixed "now")
+            start, end, label = (since + shift if since else start), (until + shift if until else end), f"the dashboard's own period, {text}"
+        win = Window(start, end, label, True)
+    try:
+        body, _tc, dims, metrics = _chart_body(slc, ds, win, where, tc)
+        table = _chart_table(_rows_and_sql(body)[0], dims, metrics)
+    except Exception as ex:  # pylint: disable=broad-except   (the reason said before stays)
+        db.session.rollback()
+        log.info("supagent: a chart was not read over its own period: %s", _short(ex))
+        return
+    lines = {k: Line(name=_series_name(k), value=v) for k, v in table.items() if v}
+    if not lines:
+        r.reason = f"{r.reason}, nor over {label}"
+        return
+    r.status, r.reason, r.own, r.unit = "ok", None, label, _chart_unit(params)
+    _sort(r, list(lines.values()))
+    _short_names(r.title, lines)
 
 
 def _unfiltered(names: list[str]) -> str:
@@ -549,6 +714,40 @@ def usual_windows(r: Reading, w: Window, first: dt.datetime | None) -> list[Wind
     return weeks
 
 
+def whole_days(r: Reading, w: Window, first: dt.datetime | None, last: dt.datetime | None, now: dt.datetime,
+               any_in: Callable[[dt.datetime, dt.datetime], bool], newest: Callable[[dt.datetime], dt.datetime | None]) -> Window | None:
+    """(0.15.0) A source whose records have a date and no hour (a business date, a daily load) is read by whole days: at 14:00 its "last
+    24 hours" held the half day of today alone, compared with whole days: everything looked 50 % too low. None: its records have hours.
+    `any_in`: a record strictly between two moments? `newest`: the last one before a moment."""
+    from supagent.light.window import dated
+
+    if first is None or last is None or first.time() != last.time() or first.date() == last.date():
+        return None
+    day, minute = dt.timedelta(days=1), dt.timedelta(minutes=1)
+    if any_in(last - day + minute, last - minute):
+        return None
+    shift = dt.timedelta(hours=last.hour, minutes=last.minute, seconds=last.second)      # (a date kept in UTC: 01:00 here)
+    shift -= day if shift > day / 2 else dt.timedelta(0)
+    today, midnight = dt.datetime.combine(now.date(), dt.time()) + shift, dt.time()
+    if w.end >= now - 10 * minute and w.start.time() != midnight:      # "last 24 hours", "last 7 days": as many whole days
+        end = today
+        if not w.named:                                    # (nothing on Sunday: the last day that has some)
+            got = last if last < today else newest(today)
+            if got is None:
+                return None
+            end = got + day
+        win = replace(w, start=end - max(1, round(w.seconds / 86400)) * day, end=end)
+    elif w.start.time() == midnight and (w.end.time() == midnight or w.end >= now - 10 * minute):
+        win = replace(w, start=w.start + shift, end=w.end + shift if w.end.time() == midnight else max(w.end, today + minute))
+    else:                                                  # "yesterday evening": that day
+        start = dt.datetime.combine(w.start.date(), midnight) + shift
+        win = replace(w, start=start, end=start + day)
+    r.open = win.start <= today < win.end
+    a, b = win.start - shift, win.end - shift
+    r.days = f"{a:%d/%m}" if b - a <= day else dated(a, dt.datetime.combine((b - minute).date(), midnight) + day, False)
+    return win
+
+
 def _fit(r: Reading, w: Window, last: dt.datetime) -> Window:
     """The window up to the source's last record: the default one moves back whole, a period the question names keeps
     its start. Under five minutes or a hundredth of the window: as it is."""
@@ -578,7 +777,8 @@ def _no_data(r: Reading, last: dt.datetime | None, had: Callable[[int], bool]) -
         if last is None:
             r.status = "empty"
     else:
-        r.status, r.reason = "quiet", "no data in this period, as in the same period of the weeks before"
+        r.status = "quiet"
+        r.reason = "no data in this period, as in the same period of the weeks before" + (f" (last record: {last:%Y-%m-%d %H:%M})" if last else "")
     return r
 
 
@@ -1040,13 +1240,25 @@ def read_osd(card: Any, shared: Shared, usual: bool = True) -> Reading:
             return tuple(out)
 
         first, last = shared.once(("osd-extent", did, spec["index"], spec["time"]), last_record)
+
+        def some(a: dt.datetime, b: dt.datetime) -> bool:
+            return conn.transport.count(spec["index"], {"range": {spec["time"]: {"gt": stamp(a), "lt": stamp(b)}}}) > 0
+
+        def newest(b: dt.datetime) -> Any:
+            res = conn.transport.search(spec["index"], {"size": 0, "track_total_hits": False, "query": {"range": {spec["time"]: {
+                "gte": stamp(w.before(WEEKS + 1).start), "lt": stamp(b)}}}, "aggs": {"b": {"max": {"field": spec["time"]}}}})
+            v = ((res.get("aggregations") or {}).get("b") or {}).get("value")
+            return dt.datetime.fromtimestamp(v / 1000, conn.tz).replace(tzinfo=None) if v else None
+        daily = whole_days(r, w, first, last, shared.now, some, newest)
+        w = daily or w
         if last is None or last < w.start:
             def had(k: int) -> bool:
                 b = w.before(k)
                 return conn.transport.count(spec["index"], {"range": {spec["time"]: {
                     "gte": stamp(b.start), "lt": stamp(b.end)}}}) > 0
             return _no_data(r, last, had)
-        w = _fit(r, w, last)
+        w = daily or _fit(r, w, last)
+        usual = usual and not r.open
         wins = [("now", w)] + ([(f"w{k}", x) for k, x in enumerate(usual_windows(r, w, first), 1)] if usual else [])
         # the period and its usual ones in one request; the usual ones alone are kept for the hour
         key = ("osd", did, _who(database), json.dumps(spec, sort_keys=True, default=str), [(stamp(x.start), stamp(x.end)) for _k, x in wins[1:]])
@@ -1146,6 +1358,9 @@ def read_cards(username: str, cards: Iterable[Any], shared: Shared, seconds: flo
         t0 = time.time()
         key = _key(username, card, shared, usual)
         kept = _kept(key, shared.within)
+        if shared.back and card.system == "superset" and kept is not None and kept.status in ("quiet", "empty"):
+            key = (*key, "back")                               # nothing in the period: what it shows is another reading
+            kept = _kept(key, shared.within)
         if kept is not None:
             return kept
         try:
@@ -1156,7 +1371,7 @@ def read_cards(username: str, cards: Iterable[Any], shared: Shared, seconds: flo
             r.status, r.reason = "error", _short(ex)
         r.seconds, r.partial = round(time.time() - t0, 2), usual and time.time() > deadline
         _took(card.id, r.seconds)
-        _keep(key, r)
+        _keep((*key, "back") if r.own and key[-1] != "back" else key, r)
         return r
 
     def work() -> None:
@@ -1280,7 +1495,7 @@ def slowness(card_id: int) -> float:
 
 
 KEEP_SECONDS, KEEP_MAX = 600, 2000
-READER = 9                 # changed with what a reading holds or how it is judged: an older one is not used
+READER = 10                # changed with what a reading holds or how it is judged: an older one is not used
 _READ: dict[tuple, tuple[float, Reading]] = {}
 _READ_LOCK = threading.Lock()
 
@@ -1429,6 +1644,8 @@ def _short(ex: BaseException) -> str:
     m = re.search(r"Table with name \"?([\w.:-]+)\"? does not exist|no such (?:table|index)[: \[]*([\w.*:-]+)|relation \"([\w.]+)\" does not exist|index_not_found\w*[^\[]*\[([^\]]+)\]", text, re.I)
     if m:
         return f"its data {next(x for x in m.groups() if x).removeprefix('default.')} is not in the database (any more)"
+    if m := re.search(r"column \"?([\w.:-]+)\"? does not exist in (?:metric|index|table)", text, re.I):      # (0.15.0) a metric keeps the labels of its series: none now, no label
+        return f"its data have no {m.group(1)} now"
     m = re.search(r"(?:message|reason)['\"]?\s*[:=]\s*['\"]([^'\"]{10,200})", text)
     return (m.group(1) if m else text)[:240] or type(ex).__name__
 

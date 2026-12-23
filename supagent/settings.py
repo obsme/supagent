@@ -36,6 +36,9 @@ SPECS: list[Spec] = [
          "values are read in the OpenSearch database of Superset that has their indices"),
     Spec("light.metrics", True, "bool", "Also read one metric or one index field asked for by its name or its meaning, "
          "when no dashboard shows it"),
+    Spec("light.ask_data", True, "bool", "When no dashboard answers, ask the indices (OpenSearch) and the metrics (Prometheus) themselves: the LLM "
+         "chooses the source, the calculation and the conditions in a form, the program checks it, writes the query and compares with the usual. "
+         "One LLM call more for these questions"),
     Spec("light.status_boards", [], "list", "Production dashboards: their titles, one per line. They answer \"how is "
          "production?\" and make the daily report. Empty: those whose title says production, health, status or overview"),
     Spec("light.prepare", True, "bool", "When someone opens the chat, read the production dashboards for them at once: \"how is "
@@ -686,6 +689,8 @@ SPECS: list[Spec] = [
          "or no longer stated: removal proposed); nothing a person made or refused is changed"),
     Spec("docs.single_page", True, "bool", "Read only the page whose address was added (0.13.0): never the pages under it "
          "nor the pages it links to. Off: a document can read a whole site, wiki space or repository"),
+    Spec("docs.repo_files", 1000, "int", "Files of a repository read at most, its documentation and its inventories first "
+         "(0.14.3; with \"one page per address\" on, which is a rule for wikis and sites only)"),
     Spec("docs.max_kb", 2048, "int", "Largest page or file read (KB)"),
     Spec("docs.skip_titles", r"\bdeprecated\b", "str", "Pages of a wiki or a site whose title matches this pattern "
          "(a regular expression, any case; e.g. \\bdeprecated\\b|\\barchived\\b) are not read, nor the pages they lead to "
@@ -965,7 +970,7 @@ LIGHT_KEYS = {
     "learn.step_minutes", "learn.essential_only", "learn.max_minutes", "learn.max_objects", "learn.profile_every_days",
     "learn.max_requests_per_minute", "learn.request_timeout", "learn.stop_after_errors", "learn.profile_hours",
     "learn.stats_max_series", "learn.series_sample", "learn.sample_docs", "learn.fields_per_request", "learn.group_rollover",
-    "docs.allowed_domains", "docs.verify_tls", "docs.ca_bundle", "docs.single_page", "docs.max_kb", "tools.email_allowed_domains",
+    "docs.allowed_domains", "docs.verify_tls", "docs.ca_bundle", "docs.single_page", "docs.repo_files", "docs.max_kb", "tools.email_allowed_domains",
     "search.vector_store", "qdrant.url", "qdrant.api_key", "qdrant.collection"}
 
 

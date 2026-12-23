@@ -18,7 +18,7 @@ from superset import db
 
 from supagent.light import NAMES
 from supagent.light.evidence import RANK, weak
-from supagent.light.entities import LABELS_IN, LEGEND, Viewer, atlas, words_of
+from supagent.light.entities import LABELS_IN, LEGEND, Viewer, atlas, verbs
 from supagent.light.indices import known as known_indices
 
 METRICS, BOARDS, VALUES = 400, 300, 12        # rows of a table, dashboards and examples written at most; the rest is counted
@@ -107,8 +107,8 @@ def book(username: str) -> tuple[list[Section], dict[str, Any]]:
     for i in range(0, len(ordered), 500):
         for source, parent, name, how in held.filter(KObject.parent.in_(ordered[i:i + 500])):
             k = named.get((how, source, name, parent if how == "field" else ""))
-            if k is not None and k.label not in holds[(source, parent)]:
-                holds[(source, parent)].append(k.label)
+            if k is not None and k.named not in holds[(source, parent)]:
+                holds[(source, parent)].append(k.named)
 
     # ---- 1. at a glance
     ties = [t for (a, b), t in at.ties.items() if a in keys and b in keys and a != b and a in at.shown and b in at.shown]
@@ -118,11 +118,10 @@ def book(username: str) -> tuple[list[Section], dict[str, Any]]:
            f"{len(metrics)} metrics and {len({str(u) for c in cards for u in c.uses or [] if str(u).startswith('index:')})} indices"
            f" of {len(sources)} data sources: {', '.join(sorted(sources.values()))}.", "",
            _table(["Kind", "How many", "Examples", "Dashboards' panels"],
-                  [[k.label, k.total, ", ".join(list(viewer.values(k).values())[:3]), len(k.panels & set(by_id))] for k in first])]
+                  [[k.named, viewer.total(k), ", ".join(list(viewer.values(k).values())[:3]), len(k.panels & set(by_id))] for k in first])]
     if ties:
         say += ["", "How they are linked:", ""]
-        say += [f"- {at.kinds[t.a].label} **{words_of(at.kinds[t.a], at.kinds[t.b], t.via[0].role if t.via else '')[0]}** {at.kinds[t.b].label.lower()}"
-                f" ({t.proof.said()})" for t in ties[:20]]
+        say += [f"- {at.kinds[t.a].named} **{verbs(at, t)[0]}** {at.kinds[t.b].named.lower()} ({t.proof.said()})" + (f": {t.why.why}" if t.why else "") for t in ties[:20]]
         say += ["", "*Sure*: several sources that do not depend on each other say it (indices, metrics, dashboards, pages). *Likely*: one does. *To confirm*: "
                     "a name only."]
     out = [Section("glance", "The system at a glance", "\n".join(say))]
@@ -137,7 +136,7 @@ def book(username: str) -> tuple[list[Section], dict[str, Any]]:
             if h.how == "field" and h.source in viewer.sources:
                 fields[h.name].append(h.parent)
         first = [w for v, w in values.items() if v not in k.doubt][:VALUES] or list(values.values())[:VALUES]
-        lines = [f"**{k.total}** in all: {', '.join(first)}{'…' if k.total > VALUES else ''}" + (f" ({len(k.doubt)} more to confirm)" if k.doubt else ""), ""]
+        lines = [f"**{viewer.total(k)}** in all: {', '.join(first)}{'…' if viewer.total(k) > VALUES else ''}" + (f" ({len(k.doubt)} more to confirm)" if k.doubt else ""), ""]
         if labels:
             lines.append(f"- In metrics: label{'s' if len(labels) > 1 else ''} {_code(labels)} ({k.metrics} metrics)")
         doubts = sorted({(f"label `{h.name}`" if h.how == "label" else f"field `{h.name}` of `{h.parent}`") + f": {h.proof.why}" for h in k.holders if weak(h) and h.source in viewer.sources})
@@ -145,15 +144,16 @@ def book(username: str) -> tuple[list[Section], dict[str, Any]]:
         lines += [f"- To confirm, {x}" for x in doubts[:5]]
         for (a, b), t in at.ties.items():
             if a == b == k.key:
-                lines.append(f"- {words_of(k, k, t.via[0].role)[0].capitalize()} each other (read in {_code([v.parent for v in t.via], 2)})")
-            elif k.key in (a, b) and a in keys and b in keys and t.via:
+                lines.append(f"- {verbs(at, t)[0].capitalize()} each other" + (f" (read in {_code([v.parent for v in t.via], 2)})" if t.via else f" ({t.proof.said()})"))
+            elif k.key in (a, b) and a in keys and b in keys:
                 o = at.kinds[b if a == k.key else a]
-                fwd, back = words_of(at.kinds[a], at.kinds[b], t.via[0].role)
-                lines.append(f"- {(fwd if a == k.key else back).capitalize()} **{o.label.lower()}** ({t.proof.said()}; read in {_code([v.parent for v in t.via], 2)})")
+                fwd, back = verbs(at, t)
+                lines.append(f"- {(fwd if a == k.key else back).capitalize()} **{o.named.lower()}** ({t.proof.said()}" + (f"; read in {_code([v.parent for v in t.via], 2)}" if t.via else "") + ")" + (
+                    f": {t.why.why}" if t.why else ""))
         where = sorted({f"{by_id[i].board_title} ({NAMES.get(by_id[i].system, by_id[i].system)})" for i in k.panels if i in by_id})
         if where:
             lines.append(f"- Dashboards: {'; '.join(where[:8])}{f' and {len(where) - 8} more' if len(where) > 8 else ''}")
-        some.parts.append((k.label, "\n".join(lines)))
+        some.parts.append((k.named, "\n".join(lines)))
     out.append(some)
 
     # ---- 3. the dashboards

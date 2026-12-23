@@ -328,9 +328,67 @@ def details(run: Any, source: Any, database: Any, deadline: float, progress: Any
 
 
 # --------------------------------------------------------------------------------------------- #
+# the documents and the repositories
+# --------------------------------------------------------------------------------------------- #
+def documents(every: bool, seconds: float, progress: Any = None) -> dict[str, Any]:
+    """(0.14.3) The wiki pages, the sites and the git repositories of the Data dictionary read again: all of them when a person
+    asks to learn (one at the same commit costs one request), else those due, and the repositories an older version cut to one
+    file. Each one on its own; what could not be read is said with its reason."""
+    from supagent.knowledge import docs as D
+    from supagent.models import Doc
+
+    end = time.time() + seconds
+    due = {d.id for d in D.due_docs()}
+    rows = [(d.id, d.title or d.url or str(d.id)) for d in db.session.query(Doc).filter(Doc.kind == "url", Doc.enabled.is_(True)).order_by(Doc.id)
+            if every or d.id in due or (D.reader_of(d) == "bitbucket" and len(d.pages or []) == 1)]
+    db.session.commit()
+    if not rows:
+        return {"note": "none is due"} if due or db.session.query(Doc.id).filter(Doc.kind == "url").first() else {
+            "note": "no page and no repository is added (Data dictionary, Documents)"}
+    out: dict[str, Any] = {"read": 0, "files": 0}
+    lost: list[str] = []
+    for n, (ident, title) in enumerate(rows):
+        if time.time() > end:
+            out["left"] = len(rows) - n
+            break
+        said = f"{title} ({n + 1} of {len(rows)})"
+        if progress is not None:
+            progress(said)
+        d = db.session.get(Doc, ident)
+        if d is None:
+            continue
+        token = D.TELL.set((lambda how, said=said: progress(f"{said}: {how}")) if progress is not None else None)
+        try:
+            got = D.refresh(d)
+        except Exception as ex:  # pylint: disable=broad-except   (one document never stops the others)
+            if type(ex).__name__ in ("SoftTimeLimitExceeded", "TimeLimitExceeded"):
+                raise
+            db.session.rollback()
+            log.warning("supagent learn: document %s (%s) was not read", ident, title, exc_info=True)
+            got = {"status": "error", "error": f"{type(ex).__name__}: {ex}"[:200]}
+        finally:
+            D.TELL.reset(token)
+        if got["status"] == "ok":
+            out["read"] += 1
+            out["files"] += int(got.get("pages") or 0)
+            out["changed"] = out.get("changed", 0) + bool(got.get("changed"))
+            log.info("supagent learn: document %s (%s): %s page(s) or file(s)", ident, title, got.get("pages"))
+        elif got["status"] not in ("busy", "deleted"):
+            lost.append(f"{title}: {got.get('error') or got['status']}")
+    from supagent.light import inventory
+
+    inventory._STATE.clear()
+    if servers := len(inventory.known().hosts):
+        out["servers_in_inventories"] = servers
+    if lost:
+        out.update(errors=len(lost), last_error="; ".join(lost)[:600])
+    return out
+
+
+# --------------------------------------------------------------------------------------------- #
 # the run
 # --------------------------------------------------------------------------------------------- #
-def run_steps(run_id: int, username: str, databases: list[str] | None, steps: Any, stats: dict[str, Any], deadline: float) -> str:
+def run_steps(run_id: int, username: str, databases: list[str] | None, steps: Any, stats: dict[str, Any], deadline: float, reason: str = "manual") -> str:
     """The steps of a run (learner.run_learning made it and closes it): "done", or "partial" when one failed."""
     from supagent.knowledge.learner import _flat, changes_by_type, databases_to_learn, in_order
     from supagent.knowledge.store import source_for
@@ -388,6 +446,9 @@ def run_steps(run_id: int, username: str, databases: list[str] | None, steps: An
     for did, name, _b in targets:
         stats["now"] = name
         stats["databases"][name] = step("names, types and units", lambda d=did: names(d), name)
+    if not databases:
+        stats["now"] = "documents"
+        stats["documents"] = step("wiki pages and git repositories", lambda: documents(reason != "schedule", most - 20, steps.progress))
     for i, (did, name, _b) in enumerate(targets):
         stats["now"] = name
         share = min(most, max(30.0, (deadline - time.time()) / (len(targets) - i)))
@@ -424,6 +485,14 @@ def run_steps(run_id: int, username: str, databases: list[str] | None, steps: An
         return {"names": len(ix.names), "dashboards_and_panels": len(ix.boards)}
 
     step("the chat's finder", finder_index)
+
+    def sorted_names() -> dict[str, Any]:
+        from supagent.light import entities
+
+        at = entities.atlas(fresh=True)
+        return {**(at.what.counts() if at.what else {}), "kinds": len(at.kinds), "links": len(at.ties)}
+
+    step("what each name is (server, application, component...)", sorted_names)
     if failed:
         stats["failed_steps"] = failed
     return "partial" if failed else "done"

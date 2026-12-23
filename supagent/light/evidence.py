@@ -19,9 +19,9 @@ from typing import Any, Iterable
 from superset import db
 
 log = logging.getLogger(__name__)
-SURE, LIKELY, WEAK = "sure", "likely", "weak"
-RANK = {SURE: 0, LIKELY: 1, WEAK: 2}
-WORDS = {SURE: ("sure", "sûr"), LIKELY: ("likely", "probable"), WEAK: ("to confirm", "à confirmer")}
+SURE, LIKELY, WEAK, HAND = "sure", "likely", "weak", "hand"          # (0.16.0) hand: a person said it (edits.py)
+RANK = {HAND: 0, SURE: 0, LIKELY: 1, WEAK: 2}
+WORDS = {HAND: ("said by hand", "dit à la main"), SURE: ("sure", "sûr"), LIKELY: ("likely", "probable"), WEAK: ("to confirm", "à confirmer")}
 # values that say nothing: two lists that share them share no thing
 GENERIC = frozenset("""unknown none null nil n/a na nan undefined default other others all any total test true false yes no empty misc
 localhost missing - -- ? * unset not_set notset inconnu autre autres aucun""".split())

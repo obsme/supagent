@@ -1,8 +1,8 @@
-supagent 0.14.2 - the AI agent inside Apache Superset
+supagent 0.16.0 - the AI agent inside Apache Superset
 =====================================================
 
 What is in this folder
-  supagent-0.14.2-py3-none-any.whl     the package for Superset 6.1 (pure Python; nothing else to install)
+  supagent-0.16.0-py3-none-any.whl     the package for Superset 6.1 (pure Python; nothing else to install)
   START-HERE.md                       this file on one page: begin there
   USER-GUIDE.md                       how to use it every day: the chat, the map, the reports
   LLM-INPUT-GUIDE.md                  what the LLM is given, and how to keep it small with 100,000 metrics
@@ -14,7 +14,7 @@ What is in this folder
 
 After any step, superset supagent check says what works, what is missing and what to do.
 
-Upgrading? From 0.14.0 or 0.14.1: pip install this wheel on every host and restart (tables unchanged, v23): "From 0.14.1 to 0.14.2" below. From 0.13.x: pip install this wheel on every host, run superset supagent init once (tables v23), restart:
+Upgrading? From 0.14.x: pip install this wheel on every host and restart (tables unchanged, v23): "From 0.15.0 to 0.16.0" and "From 0.14.4 to 0.15.0" below, and from 0.14.0 to 0.14.3 "From 0.14.2 to 0.14.4" too (Learn now once). From 0.13.x: pip install this wheel on every host, run superset supagent init once (tables v23), restart:
 "From 0.13 to 0.14" below. From 0.12.2: the same, and "From 0.12.2 to 0.13.0" below. THE LIGHT MODE IS ON AFTER IT. From 0.12.1: the same, and "From 0.12.1 to
 0.12.2" below. From 0.12.0: the same, and "From 0.12.0 to 0.12.1" below. From 0.11.9: the same, run superset supagent init once, and "From 0.11.9 to 0.12.0" below. From 0.11.8.3, 0.11.8.2, 0.11.8.1, 0.11.8, 0.11.7, 0.11.6.1, 0.11.6 or 0.11.5: the same, and the sections below. From 0.11.4: the same, and "From 0.11.4 to 0.11.5" below. From 0.11.3: the same, and "From 0.11.3 to 0.11.4" below. From 0.11.1.1: the same, and "From 0.11.1.1 to 0.11.3" below. From 0.11.1: the same, and "From 0.11.1 to 0.11.1.1" below. From 0.11.0: the same, and "From 0.11.0 to 0.11.1" below. From 0.10.12.1: the same, and "From 0.10.12.1 to 0.11.0" below. From 0.10.12: the same, and "From 0.10.12 to 0.10.12.1" below. From 0.10.11.2: the same, and "From 0.10.11.2 to 0.10.12" below. From 0.10.11.1: the same, and "From 0.10.11.1 to 0.10.11.2" below. From 0.10.11: the
 same, and "From 0.10.11 to 0.10.11.1" below. From 0.10.10: the
@@ -46,7 +46,7 @@ role): three packages must be pinned, or Superset itself does not start (none is
 1. Install in Superset's virtualenv (pip only)
 
    PY=$(head -1 "$(command -v superset)" | sed 's/^#!//')
-   $PY -m pip install supagent-0.14.2-py3-none-any.whl
+   $PY -m pip install supagent-0.16.0-py3-none-any.whl
    Superset 6.1: nothing else is needed (offline too).
 
 2. Register it: one line in superset_config.py (no logic)
@@ -198,6 +198,27 @@ role): three packages must be pinned, or Superset itself does not start (none is
    wait: grafana.read_new, osd.read_new); a whole search at once. What is switched off leaves the Context and the
    search at once and is no longer read, explained or watched; the agent says it exists and is switched off when a
    question names it. "List now" reads the list again (no AI); every learning does too.
+
+From 0.15.0 to 0.16.0
+---------------------
+pip install the wheel on every host and restart the web server, the workers and beat (tables unchanged, v23). Nothing to learn
+again. New: the map is changed by hand (Edit on a box, + Add under the map), by an AI Editor or an AI Admin. All of it is one entry
+of the catalog, "The map: what people changed". To go back: install the wheel you had and restart.
+
+From 0.14.4 to 0.15.0
+---------------------
+pip install the wheel on every host and restart the web server, the workers and beat (tables unchanged, v23). One new setting, on by
+default: light.ask_data (a question that no dashboard answers is asked of the indices and the metrics themselves). To go back: install
+the wheel you had and restart.
+
+From 0.14.2 to 0.14.4
+---------------------
+1. pip install the wheel on every host and restart the web server, the workers and beat (tables unchanged, v23). To go
+   back: install the wheel you had and restart.
+2. Settings -> Daily learning -> Learn now, once: it reads the wiki pages and the git repositories whole (up to
+   docs.repo_files files each, 1,000) and says what each name is. The step "wiki pages and git repositories" says the
+   files read, the servers found in the inventories, and why a document was not read.
+3. A repository or a wiki on an intranet address is read only when its domain is in docs.allowed_domains.
 
 From 0.14.1 to 0.14.2
 ---------------------

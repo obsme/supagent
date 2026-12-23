@@ -163,17 +163,17 @@ def filters_of(params: dict[str, Any], times: set[str] | None = None) -> tuple[l
     return filters, where, having
 
 
-def query_body(slc: Any, ds: Any, start: dt.datetime, end: dt.datetime) -> tuple[dict[str, Any], str, list[str],
+def query_body(slc: Any, ds: Any, start: dt.datetime, end: dt.datetime, tc: str | None = None) -> tuple[dict[str, Any], str, list[str],
                                                                                    list[str]]:
     """The chart's metrics per day from start to end with its dimensions and conditions, as a chart data query:
-    (body, time column, dimension labels, metric labels)."""
+    (body, time column, dimension labels, metric labels). `tc`: another time column than the dataset's main one."""
     params = _params(slc)
     if params.get("query_mode") == "raw":
         raise ChartSkip("it lists raw records: no metric to compare")
     metrics = metrics_of(params)
     if not metrics:
         raise ChartSkip("no metric")
-    tc = time_column(params, ds)
+    tc = tc or time_column(params, ds)
     if not tc:
         raise ChartSkip("its dataset has no time column")
     dims = dims_of(params, tc)

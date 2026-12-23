@@ -11,8 +11,9 @@ import re
 from typing import Any
 
 from supagent.knowledge.resolve import norm
+from supagent.light import edits
 from supagent.light import entities as E
-from supagent.light.evidence import WEAK
+from supagent.light.evidence import HAND, WEAK
 
 LINKS = re.compile(
     r"\b(?:linked|connected|relate[ds]?|relationships?|relations?|links?|depends?|depending|dependenc(?:y|ies)|waits?|waiting for|awaits?|"
@@ -46,7 +47,7 @@ def things_of(q: str, viewer: E.Viewer) -> list[str]:
             continue
         values = viewer.values(k)
         for pos, t in tokens:
-            w = values.get(E.bare(t))
+            w = values.get(E.bare(t)) or (at.also[E.bare(t)].partition("/")[2] if at.also.get(E.bare(t), "").partition("/")[0] == k.key else None)
             if w and (len(t) > 3 or re.search(r"\d|_", t) or w in q):
                 out.append((pos, f"{k.key}/{w}"))
         for v, w in values.items() if len(values) <= 5000 else ():       # a name of several words
@@ -67,8 +68,8 @@ def kinds_of(q: str) -> list[str]:
     said = set(re.findall(r"[a-z0-9_]+", norm(q)))
     out = []
     for k in E.atlas().kinds.values():
-        names = {norm(k.label), norm(k.label).rstrip("s"), *ASKED.get(k.label, ())}
-        if names & said or (" " in k.label and norm(k.label).rstrip("s") in norm(q)):
+        names = {norm(k.label), norm(k.label).rstrip("s"), norm(k.named), norm(k.named).rstrip("s"), *ASKED.get(k.label, ())}
+        if names & said or any(" " in x and norm(x).rstrip("s") in norm(q) for x in (k.label, k.named)):
             out.append(k.key)
     return out
 
@@ -97,13 +98,57 @@ def _group(g: dict[str, Any], french: bool, most: int) -> str:
     text = ", ".join(i["name"] + (f" {_share(i['share'], french)}" if g["unit"] and not alone and not g["even"] else "") + (mark if i["state"] else "") for i in some)
     rest = g["total"] - len(some)
     return head + text + (((f" et {rest} autres" if french else f" and {rest} more") + ((", à parts égales" if french else ", evenly") if g["even"] else "")) if rest > 0 else "") + (
-        f" ({g['proof_fr'] if french else g['proof']['word'] + ': ' + g['proof']['why']})" if g["proof"]["level"] == WEAK else "")
+        f" ({g['proof_fr'] if french else g['proof']['word'] + ': ' + g['proof']['why']})" if g["proof"]["level"] in (WEAK, HAND) else f" ({g['why_fr' if french else 'why']})" if g.get("why") else "")
+
+
+def _spoken(verb: str) -> re.Pattern[str] | None:
+    """A verb people wrote on the map, as a question says it: "reads from" is "what does srv-1 read from?" and "what is reading from it?"."""
+    first, _s, rest = norm(verb).partition(" ")
+    if len(verb) < 4 or not first.isascii():
+        return None
+    rest = rf"\s+{re.escape(rest)}" if rest else ""
+    if first in ("is", "are"):                                # "is fed by"
+        return re.compile(rest.replace(r"\s+", r"\b", 1) + r"\b") if rest else None
+    base = first[:-3] + "y" if first.endswith("ies") else first[:-2] if re.search(r"(?:ss|sh|ch|x|z)es$", first) else first[:-1] if re.search(r"[^s]s$", first) else first
+    stem = base[:-1] if base.endswith("e") else base
+    moved = rf"\b(?:{re.escape(stem)}(?:ing|ed)|{re.escape(first)}){rest}\b"
+    plain = rf"\b{re.escape(base)}{rest}\b"
+    if not rest:                                              # one word may also be a thing or an order: "which host...", "check srv-1"
+        kind = any(first in words or base in words for words in ASKED.values())
+        plain = rf"\b(?:does|do|did)\b.*{plain}" + ("" if kind else rf"|\b(?:which|what|who)\s(?:\w+\s){{0,3}}?{re.escape(base)}\b")
+        moved = rf"\b{re.escape(stem)}ed by\b" if kind else moved
+    return re.compile(f"{moved}|{plain}")
+
+
+def _told(plain: str) -> list[str]:
+    """The verbs people wrote on the map that the question uses."""
+    says = {str(x.get("says") or "") for x in E.atlas().hand.links if not x.get("hide")}
+    return [v for v in sorted(says | {b for b in map(edits.back, says) if not b.startswith("\u2190")}) if (rx := _spoken(v)) is not None and rx.search(plain)]
+
+
+def by_name(q: str, username: str) -> tuple[str, dict[str, str]]:
+    """The question with the other names people gave (WEB-FRONT) written as the names the data know (srv-1), and which ones: every way
+    to answer reads the same thing (0.16.0). Only those this user may see."""
+    if not any(e.get("also") for e in edits.current().names.values()):
+        return q, {}
+    at, viewer, done = E.atlas(), E.Viewer(username), {}
+    for other, ref in sorted(at.also.items(), key=lambda x: -len(x[0])):
+        key, _s, v = ref.partition("/")
+        rx = re.compile(rf"(?<![\w.@/-]){re.escape(other)}(?![\w@/-]|\.\w)", re.I)
+        if len(other) < 3 or key not in at.kinds or not rx.search(q) or not viewer.kind(at.kinds[key]):
+            continue
+        name = viewer.values(at.kinds[key]).get(E.bare(v))
+        if name and E.bare(name) != other:
+            done[rx.search(q).group(0)] = name
+            q = rx.sub(lambda _m, name=name: name, q)
+    return q, done
 
 
 def answer(q: str, username: str, french: bool) -> tuple[str, str, str] | None:
     """(the answer, what was understood, the thing it is about), None: not a question about links."""
     plain = norm(q)
-    if not LINKS.search(plain) or FIGURES.search(plain):
+    by_link = LINKS.search(plain)
+    if FIGURES.search(plain) or not (by_link or (told := _told(plain))):
         return None
     viewer = E.Viewer(username)
     refs = things_of(q, viewer)
@@ -119,8 +164,13 @@ def answer(q: str, username: str, french: bool) -> tuple[str, str, str] | None:
         return None
     groups = [g for g in d["groups"] if g["items"] or g["error"]]
     asked = [g for g in groups if g["kind"] in wanted]
+    if not by_link and not any(g.get("by_hand") and (not wanted or g in asked) for g in groups):
+        return None                                           # (their verb, for something else: the data are asked)
+    if not wanted:                                            # their verb: what it links, and not the rest
+        told = _told(plain) if by_link else told
+        asked = [g for g in groups if g.get("by_hand") and g["verb"] in told]
     if wanted and not asked and groups:
-        names = ", ".join(_say(E.atlas().kinds[k].label, french).lower() for k in wanted)
+        names = ", ".join(_say(E.atlas().kinds[k].named, french).lower() for k in wanted)
         lead = (f"Rien ne relie {d['title']} à : {names}. Ce qui est lu :" if french else f"Nothing read links {d['title']} to: {names}. What is read:")
     else:
         lead = f"**{d['title']}** ({_say(d['kind'], french).lower()})"
@@ -138,7 +188,7 @@ def answer(q: str, username: str, french: bool) -> tuple[str, str, str] | None:
         if french:
             where = where.replace("last 24 hours", "24 dernières heures").replace("last 30 days", "30 derniers jours")
         out += ["", ("Source : " if french else "Source: ") + where + ((" (% des documents)" if french else " (% of the documents)") if shares else "")]
-        sure = [g for g in asked if g["proof"]["level"] != WEAK]
+        sure = [g for g in asked if g["proof"]["level"] not in (WEAK, HAND)]
         if sure:                                              # (one to confirm says it on its own line)
             p = sure[0]
             out[-1] += ". " + (p["proof_fr"][:1].upper() + p["proof_fr"][1:] if french else f"{p['proof']['word'].capitalize()}: {p['proof']['why']}")

@@ -1,5 +1,106 @@
 # Changes
 
+## 0.16.0 — 2026-12-23
+
+**The map is changed by hand.** Same tables (v23): from 0.14.x or 0.15.0, install the wheel on every host and restart. For who may write the knowledge (AI Editor, AI Admin); the others see the result.
+
+* **✎ Edit on every box, + Add under the map.** What a thing is (*srv-7 is a component, not a server*, or *yes, a server*), its description, its own fields (Site, On call...), its other names, its links with
+  their explanation, a link that is wrong taken away. Names the data do not show are added. A kind is renamed, moved, hidden, always drawn, or made new (*Sites*).
+* **Many at once.** *Select* in the list of a kind, then say what they are; *n to confirm* shows alone the names the data do not prove (they were past the end of a long list); or all those written alike (`*_proxy_*`), those to come included; or all that one label or one field holds (*instance* in this
+  index is containers).
+* **Metrics to check, only when set.** On one thing or on each thing of a kind: a metric, or an index with a condition. They are read for that thing alone when it is opened, against their usual, and
+  the chat gives them with *any problem on it?*. None set: nothing is read.
+* **By hand wins, and is seen.** Everything said by hand is marked ✎ with who, when and why, here, in the chat, in the documentation and for the other programs (MCP). The learning never undoes it. When you say
+  what one name is, the form offers *the others written the same way*, with a few of them, unticked.
+* **Undone in one click.** *Undo* after each save; *Changed by hand...* lists all that holds, with *Take back* on each, and the history, to go back to any moment.
+* The chat, the search and the documentation know a thing by its other names, and use the names given to the kinds.
+* Short names (n3, n4) are recognised by those of the inventory written the same way (n1, n2): the figure was compared as if it were a letter.
+* A list of hosts (an inventory's file) is no more quoted on the page of a server as if it described it: the card says in which inventory, in which groups.
+* Two links of the map that end at the same place no more write one word over the other. A thing that is not on the map says so, no more an error.
+
+Limits: one team changes one map; what two people save at the same moment on the same thing is refused to the second one, who is told; *Undo* never takes back what somebody else saved since. A metric to check of a database that the reader may not query is neither read nor named.
+Another name that is also an ordinary word of your questions ("production") would be read as that thing everywhere: the answer ends with the names it changed.
+
+Measured (the lab, 2026-12-23): 4,157 unit tests passed, none failed, 97.5 % of the lines of the light mode and 97.3 % of the full agent's. The 28 fixed questions with the LLM off: 28 right, 3.1 s at most; the
+10 that need the LLM, with a local model of 35 billion parameters: 10 right, one call each, 17.1 s at most. Every form was used in a browser, and the pages were looked at in the size of a phone too; back to 0.15.1 with changes made: its map is the one of the data, and they are there again with 0.16.0.
+
+## 0.15.1 — 2026-12-23
+
+* **A metric with many series is read.** Asked by its name, or by the LLM's form, a metric with more series than the learning lists (`learn.series_sample`, 1,000: on a large platform, most of those
+  given by server) answered "not read: invalid literal for int() with base 10: '>=200'". Since 0.14.0. Same tables, nothing to learn again: install the wheel and restart.
+* Shown without saying by what, such a metric is split by a label that says who it is (region, application), no more by `cpu` 0, 1, 2. "By mode" gives each mode of a CPU, no more the free time alone.
+* A metric that could not be read is said by its name, no more by its number in the dictionary (#565).
+
+## 0.15.0 — 2026-12-23
+
+**Questions to the data themselves.** Same tables (v23): from 0.14.x, install the wheel on every host and restart.
+
+* **What no dashboard shows is asked of the indices (osagg) and the metrics (promagg).** "Which server had the most failed runs last week?", "average amount per desk",
+  "in prometheus, what share of the jobs failed per application in PROD?". The program finds the sources by their names, fields, values, descriptions and the panels that use them; the LLM
+  fills in one small form (source, calculation, field, conditions); the form is checked against what the source holds and against the team's definitions, with one correction; the program writes the SQL or the
+  PromQL. The LLM never writes a query. The definitions of the *Catalog* (rules, guides, formulas) go with the sources.
+* **Explained before it runs.** osagg says what the query will do; one that would bring documents back one by one is not run. The explanation is in the answer's *Details*.
+* **Compared like the panels**: with the same period of the 4 weeks before, or of the days before.
+* **The answer is written by the program**: who comes first, the table (value, usual, peak), what is unusual, and the exact thing read. The same for a metric or a field asked by its name: the LLM
+  had written a wrong sentence there ("1 more order"). It writes only when a reason or an analysis is asked.
+* **Follow-ups without the LLM**: "and the week before?", "only for X", "and yesterday?". "Why?" gives the same records by the field of their index that says a cause (error category, reason).
+* **The dashboards leave a precise question to the data** when they only come near it, or cannot be limited to what is asked (a panel without environment, asked for PROD).
+* **Twice the figures**: when the LLM read one more source "for 23/09 to 24/09", its own way to write "yesterday", two whole days were read under an answer about one. The dates of the question written
+  back are that same period.
+* **Dates without hours are read by whole days.** On an index or a table with a business date, "last 24 hours" held today's part of the day alone and was compared with whole days: at 14:00,
+  everything looked far too low. It is now the last whole day (as many as asked: "last 7 days"), said under the answer; "today" is read and not compared, its day is not over. The same on the
+  panels of Kibana and the charts of Superset. A load that comes the day after is its last day, no more "no data".
+* **None is a zero**: "how many failed?" on a day without any is 0 against its usual, no more "no data".
+* A metric that has lost a label is said so in words, no more with the database's error.
+
+Limits: one source for each form, two forms for a question at most; no question that joins two sources. A source is found when its name, its fields, its values or its description have the words of the
+question: describe it in the *Catalog* when it is not. The nearest field can be taken when the index has no field for what is asked: the line above the table says which one.
+
+Measured (the lab, 2026-12-23): 4,115 unit tests passed, none failed (the store tests on PostgreSQL included), 97.5 % of the lines of the light mode and 97.3 % of the full agent's. The 28 fixed questions with the
+LLM off: 28 right, 12.1 s at most after a restart; the 10 that need the LLM, with a local model of 35 billion parameters: 10 right, one call each, 10 to 26 s. New questions to the data, same model: 7 to 23 s, one call, two when a
+rule of the team was left out; their follow-ups 1 to 2 s, none. Six of these answers compared with queries written by hand: the same figures. Not measured: another LLM, and an osagg older than 0.2.15 (played in the tests only).
+
+## 0.14.4 — 2026-12-23
+
+**What the first day on a real platform showed. Same tables (v23): from 0.14.x, install the wheel on every host, restart, then *Learn now* once** (this first
+one is longer: it reads the whole repositories).
+
+* **The documents and the git repositories are read by the learning.** "One page per address" (0.13.0) is a rule for wikis: it also cut a repository to
+  its README, so no inventory was ever seen. A repository is now read whole, up to `docs.repo_files` (1,000), its README and its Ansible inventories first; one already
+  cut is read again by itself. *Learn now* has a step for them, with the files read, the servers found in the inventories and, for a document not read, the reason.
+* **What a name is: server, application, component, container.** The label that holds a name does not say it: `instance` holds servers, and also identifiers, containers
+  and applications. Each name is now judged on proofs that do not depend on each other: git (inventories, compose files, Kubernetes, roles), the documents
+  (the word beside the name, the heading of its column in a table), the labels and fields that hold it, and the way it is written compared with the names already proved.
+  Two proofs that agree: sure. One: likely. Proofs that disagree: to confirm, with the reason. No list of names and no company's rule in the code, no LLM. Identifiers
+  (UUID, hashes) are no names any more; `name (server.domain)` is the server; `server_something` is a container on that server. A server shows its groups of the inventory.
+* **A name is asked of the data themselves.** A server that no dashboard and no list of names holds is looked for in the metrics (promagg) and in the indices
+  (osagg), in 4 seconds at most, before anything is said of it. Unknown everywhere: said so, with the nearest names, without the LLM. A source that did not answer is said.
+* **Weird answers.** A server's name was cut in two and answered with another one's documents; an unknown name was read by its parts (`srv-amer-999` answered with the
+  regions, for its "amer"); the word "new" of a sentence was taken for the status NEW; the answer repeated a heading of the prompt ("not listed in the TEAM PAGES").
+* **"How do you get the usual number?"** is answered by the code, with the rule, the dates compared and the panels compared, in English and in French. A sentence after an
+  answer is about that answer, no more a search for metrics with these words.
+* **15 seconds before each answer when the Celery worker was busy**: 1.5 second in the light mode.
+* **A Superset dashboard without a record in the period.** The chart's own time column is tried when the dataset's main one has nothing; dates are read however
+  the database writes them. Asked by its name, a dashboard with nothing recent gives its last records, or its own period, said so and not compared. The reason names the
+  time column and the last record. The same question on nine charts of one dataset is asked once.
+* **The first question of an hour, twice as fast.** To know since when a Prometheus metric has data, its first and last sample of five weeks were read: 27 to 52 seconds
+  per metric on the lab, and every panel waited. Prometheus is now asked if it has a sample at the end of the period and at the start of each usual one (milliseconds). A dataset
+  with row-level rules, or made of a query, is still asked by SQL, as the person who asks. Cold, on the lab: one server 22 s -> 11 s, "How is production?" 27 s -> 14 s, a
+  server without data 33 s -> 3 s, and no more panels "not read within 30 seconds".
+* **A server that no panel has a figure of** is answered with what git and the documents say of it: its groups in the inventory, the documents that name it.
+* `superset supagent ask` failed in the light mode.
+
+(0.14.3, given to one platform on the same day and not published, is this version without two things: it called a count "new, usually 0" on a metric younger than two days,
+and said nothing of the inventory for a server without figures.)
+
+Limits: the inventories are read from Bitbucket repositories (an address of GitHub or GitLab is read as one web page). A name that is both unusual and held by one label
+only stays "to confirm" until git, a document or another source speaks of it.
+
+Measured (the lab, 2026-12-23): 4,055 unit tests passed, none failed (the store tests on PostgreSQL included), 97.4 % of the lines of the light mode and 97.3 % of the full agent's.
+The 28 fixed questions with the LLM off: 28 right, 4 to 12 s at most after a restart, 1.2 s warm. 8 different questions with a local model of 35 billion parameters: 8 right, one call each, 6 to 21 s (before the last change of
+speed; after it, three asked again: right, 12 to 33 s cold). A repository of 1,000 files read in 1.2 s from a server on the same machine; 65,000 names sorted in 0.9 s; an exact name looked for in the metrics and the indices in 0.5 s
+(2.5 s the first time). Not measured: a real Bitbucket, and a platform with containers and identifiers among its servers (played in the tests only).
+
 ## 0.14.2 — 2026-12-23
 
 **Grafana panels on OpenSearch and Elasticsearch are computed. Same tables (v23), same settings: from 0.14.x, install and restart; then "Refresh the

@@ -415,7 +415,7 @@ def duplicates() -> list[dict[str, Any]]:
     by_ref = {f"memory:{m.id}": m for m in mems}
     items = [(f"memory:{m.id}", m.text or "", "memory:team" if m.scope == "team" else
               f"memory:{m.scope}:{m.user_id if m.scope == 'user' else m.group_id or ''}") for m in mems]
-    entries = (db.session.query(Entry).filter(Entry.enabled.is_(True), Entry.classification != "glossary")
+    entries = (db.session.query(Entry).filter(Entry.enabled.is_(True), Entry.classification.notin_(("glossary", "map")))
                .order_by(Entry.id.desc()).limit(DUP_ITEMS).all())
     by_ref.update({f"entry:{e.id}": e for e in entries})
     items += [(f"entry:{e.id}", f"{e.title}: {e.content or ''}", f"entry:{e.classification}") for e in entries

@@ -1,4 +1,4 @@
-# supagent 0.14.2: install it and use it on your platform
+# supagent 0.16.0: install it and use it on your platform
 
 For Apache Superset 6.1. One page; the details are in `INSTALL.txt` (every option) and `USER-GUIDE.md` (every page).
 
@@ -15,12 +15,12 @@ For Apache Superset 6.1. One page; the details are in `INSTALL.txt` (every optio
 
 ```bash
 PY=$(head -1 "$(command -v superset)" | sed 's/^#!//')
-$PY -m pip install supagent-0.14.2-py3-none-any.whl
+$PY -m pip install supagent-0.16.0-py3-none-any.whl
 superset supagent init          # once, on one host: tables v23 and the permissions
 superset supagent check         # what works, what is missing, what to do
 ```
 
-Already on 0.14.0 or 0.14.1: install the wheel, restart, then *Settings → What the chat does → Refresh the dashboards* once.
+Already on 0.14.x: install the wheel, restart, then *Settings → Daily learning → Learn now* once (it reads the git repositories whole: a few minutes).
 
 New installation only: one line in `superset_config.py`, before `init`: `from supagent import init_app as FLASK_APP_MUTATOR`.
 Then restart the web server, the Celery workers and Celery beat.

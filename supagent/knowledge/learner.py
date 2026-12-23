@@ -376,7 +376,7 @@ def _run_essential(reason: str, databases: list[str] | None, max_minutes: int | 
             stats["user"] = username
             with acting_as(username):
                 status = run_steps(run_id, username, databases, steps, stats,
-                                   t0 + 60 * int(max_minutes or settings.get("learn.max_minutes")))
+                                   t0 + 60 * int(max_minutes or settings.get("learn.max_minutes")), reason)
         if stats.get("failed_steps"):
             error = "not finished: " + "; ".join(stats["failed_steps"]) + " (why: its step below)"
     except LearningStopped:

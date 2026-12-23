@@ -354,7 +354,7 @@ def collect() -> dict[str, Any]:
                                  "a_db": sources[a.source_id].database_id,
                                  "b": f"{b.parent + '.' if b.parent else ''}{b.name}",
                                  "b_db": sources[b.source_id].database_id, "origin": r.origin})
-    for e in db.session.query(Entry).filter(Entry.deleted_at.is_(None), Entry.enabled.is_(True)).order_by(Entry.id):
+    for e in db.session.query(Entry).filter(Entry.deleted_at.is_(None), Entry.enabled.is_(True), Entry.classification != "map").order_by(Entry.id):
         database_id = (e.evidence or {}).get("database_id")
         out["entries"].append({"id": e.id, "title": e.title, "classification": e.classification,
                                "category": e.category, "content": (e.content or "")[:1500],

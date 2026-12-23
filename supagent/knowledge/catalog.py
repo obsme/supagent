@@ -47,8 +47,9 @@ CLASSIFICATIONS = {
              "relevant (named \"note\" before 0.8: the users' quick notes are another thing, in Notes)",
     "formula": "A calculated field (text): name = expression, and the table it applies to, e.g. "
                "'failure_rate = 100.0 * COUNT(*) FILTER (WHERE status = 'failed') / COUNT(*)'",
+    "map": "What people changed on the map (0.16.0): YAML  kinds, names, like, holders, links; written by the Map page",
 }
-STRUCTURED = ("glossary", "index", "metrics", "relationships", "checks")
+STRUCTURED = ("glossary", "index", "metrics", "relationships", "checks", "map")
 ALIASES = {"note": "guide", "notes": "guide", "guides": "guide"}     # the names of older versions and files
 AGENT = "(agent)"          # the author of the entries the agent writes (no user name has parentheses)
 
@@ -151,6 +152,13 @@ def parse_entry(classification: str, fmt: str, content: str) -> Any:
         mark = getattr(ex, "problem_mark", None)
         where = f" (line {mark.line + 1}, column {mark.column + 1})" if mark else ""
         raise CatalogError(f"invalid YAML{where}: {getattr(ex, 'problem', None) or ex}") from ex
+    if classification == "map":
+        from supagent.light import edits
+
+        try:
+            return edits.check(data)
+        except ValueError as ex:
+            raise CatalogError(str(ex)) from ex
     if data is None:
         return {} if classification != "relationships" else []
     if classification == "relationships":
@@ -213,7 +221,7 @@ def _from_entries() -> tuple[dict[str, Any] | None, list, list]:
 
     rows.sort(key=lambda e: e.updated_by != AGENT)     # the agent's first: a person's entry always wins
     for e in rows:                                      # oldest first: the most recent change wins
-        if not e.enabled or e.classification not in STRUCTURED:
+        if not e.enabled or e.classification not in STRUCTURED or e.classification == "map":      # (the map's own: light.edits)
             continue
         try:
             data = parse_entry(e.classification, e.fmt, e.content or "")
@@ -478,7 +486,7 @@ def import_catalog(text: str, by: str = "", mode: str = "merge") -> dict[str, in
     if mode == "replace":
         titles = {p["title"] for p in parts}
         for title, e in existing.items():
-            if e.classification in STRUCTURED and title not in titles:
+            if e.classification in STRUCTURED and e.classification != "map" and title not in titles:      # (the map's changes are not of the file)
                 delete_entry(e.id, by)
                 counts["deleted"] += 1
     metrics = (data.get("metrics") or {}).get("tables") or {}

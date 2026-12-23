@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import datetime as dt
 import json
+import threading
 import time
 
 import pytest
@@ -166,9 +167,13 @@ def world(ctx, monkeypatch):
         x.update(index=None, checked=0.0)
     E._STATE.update(atlas=None, checked=0.0)
     E._NEAR.clear()
+    E._PAIRS.clear()
     reading._READ.clear()
     reading._PAST.clear()
     yield {"asked": asked, "rows": rows, "source": sid}
+    for th in threading.enumerate():                          # a source played late: its answer is not for the next test
+        if th.name.startswith("supagent-map-"):
+            th.join(5)
     db.session.rollback()
     db.session.query(BoardCard).delete()
     db.session.query(KObject).filter(KObject.source_id == sid).delete()
@@ -179,6 +184,7 @@ def world(ctx, monkeypatch):
     E._STATE.update(atlas=None, checked=0.0)
     finder._STATE.update(index=None, checked=0.0)
     E._NEAR.clear()
+    E._PAIRS.clear()
 
 
 def acting(name="admin"):

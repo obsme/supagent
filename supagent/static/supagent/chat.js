@@ -574,7 +574,7 @@
   }
 
   /* (0.13.0) the light mode's steps in words */
-  var DOING = { find: "Finding the right dashboards", read_dashboard: "Reading the panels", read_metric: "Reading the metric",
+  var DOING = { find: "Finding the right dashboards", plan: "Choosing the data and what to calculate", read_dashboard: "Reading the panels", read_metric: "Reading the metric",
                 explain: "Writing the explanation", search: "Looking for other dashboards", report: "Preparing the report" };
   function doing(step) {
     var said = DOING[step.tool];
@@ -592,7 +592,8 @@
     else if ((state.cards || []).length || (state.measures || []).length) {
       var who = Object.keys(state.where || {}).map(function (k) { return state.where[k]; })[0];
       if (/\battention\b|\bsurveiller\b/.test(m.content || "")) asks.push(fr ? "Pourquoi ?" : "Why did it happen?");
-      asks.push(fr ? "Et hier ?" : "And yesterday?", fr ? "Depuis lundi ?" : "Since Monday?");
+      if ((state.measures || []).some(function (x) { return x[2] && typeof x[2] === "object"; })) asks.push(fr ? "Pourquoi ?" : "Why?", fr ? "Et la semaine d\u2019avant ?" : "And the week before?");
+      else asks.push(fr ? "Et hier ?" : "And yesterday?", fr ? "Depuis lundi ?" : "Since Monday?");
       if (who) asks.push(fr ? "À quoi est lié " + who + " ?" : "What is " + who + " linked to?");
     }
     if (!asks.length) return null;

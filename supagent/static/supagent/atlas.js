@@ -23,7 +23,7 @@
     return b;
   }
 
-  var MARK = { sure: "\u2713 ", likely: "", weak: "? " };
+  var MARK = { sure: "\u2713 ", likely: "", weak: "? ", hand: "\u270E " };
   function sure(p) {                                          // how sure it is and why, in words: never a colour alone
     return p ? el("p", { class: "atlas-sure " + p.level }, [el("b", { text: MARK[p.level] + p.word.charAt(0).toUpperCase() + p.word.slice(1) }), ", " + p.why]) : null;
   }
@@ -64,7 +64,7 @@
     var old = stage.querySelector("svg.atlas-links");
     if (old) old.remove();
     if (!links.length || window.matchMedia("(max-width: 860px)").matches) return;
-    var o = stage.getBoundingClientRect(), g = svg("svg", { class: "atlas-links", width: stage.scrollWidth, height: stage.scrollHeight, "aria-hidden": "true" }), cols = columns(o);
+    var o = stage.getBoundingClientRect(), g = svg("svg", { class: "atlas-links", width: stage.scrollWidth, height: stage.scrollHeight, "aria-hidden": "true" }), cols = columns(o), words = [];
     links.forEach(function (x) {
       var a = boxes[x.a], b = boxes[x.b];
       if (!a || !b) return;
@@ -76,11 +76,15 @@
       p.dataset.a = x.a; p.dataset.b = x.b;
       g.appendChild(p);
       if (x.verb) {
-        var t = svg("text", { x: way.x, y: way.y - 5, "text-anchor": same ? "start" : "middle", class: "atlas-verb" + (x.verb === "go with" || x.told ? "" : " always") });
+        var y = way.y - 5, near = function (w) { return Math.abs(w[0] - way.x) < 60 && Math.abs(w[1] - y) < 14; };
+        while (words.some(near)) y += 14;                      // two verbs never one on the other
+        words.push([way.x, y]);
+        var t = svg("text", { x: way.x, y: y, "text-anchor": same ? "start" : "middle", class: "atlas-verb" + (x.verb === "go with" || x.told ? "" : " always") });
         t.textContent = x.verb; t.dataset.a = x.a; t.dataset.b = x.b;
-        g.appendChild(t);
+        words[words.length - 1].push(t);
       }
     });
+    words.forEach(function (w) { g.appendChild(w[2]); });       // over the lines
     stage.insertBefore(g, stage.firstChild);
   }
   function light(key) {                                       // a box pointed at: its links and their ends, the rest faded
@@ -173,6 +177,9 @@
       stage.appendChild(c);
     });
     below.replaceChildren();
+    if (S.atlas.edit && d.can_edit) below.appendChild(el("p", { class: "atlas-tools" }, [
+      el("button", { type: "button", class: "btn small", text: "+ Add", onclick: S.atlas.edit.add }), el("button", { type: "button", class: "btn small", text: "Changed by hand\u2026", onclick: S.atlas.edit.changes }),
+      el("span", { class: "atlas-some", text: "Something wrong or missing? Open a box, then Edit." })]));
     if (d.others.length) below.appendChild(el("p", { class: "atlas-others" }, [el("span", { text: "Also: " })].concat(d.others.map(function (k) {
       return button("atlas-link-btn", k.kind, [k.label + " (" + n(k.total) + ")"]); }))));
     if (d.links.some(function (x) { return x.proof.level === "weak"; })) below.appendChild(el("p", { class: "atlas-some", text: "A dashed line is to confirm: one of its two ends is known by its name only. Open a box to read why." }));
@@ -184,9 +191,10 @@
   function told(text) {
     return el("details", { class: "atlas-told" }, [el("summary", { text: "As text, what other programs are given (about " + n(Math.round(text.length / 3.2)) + " tokens)" }), el("pre", { text: text })]);
   }
+  var groupN = 0;
   function groupBox(g) {
-    var box = el("div", { class: "atlas-box group" }), key = "g:" + g.kind + (g.left ? "l" : "r");
-    box.appendChild(el("div", { class: "atlas-group-h" }, [el("span", { class: "atlas-does", text: g.verb }), button("atlas-link-btn strong", g.kind, [g.label])]));
+    var box = el("div", { class: "atlas-box group" }), key = "g:" + (++groupN);      // (two boxes of one kind: read from the data, said by hand)
+    box.appendChild(el("div", { class: "atlas-group-h" }, [el("span", { class: "atlas-does", text: g.verb }), g.kind ? button("atlas-link-btn strong", g.kind, [g.label]) : el("b", { text: g.label })]));
     if (!g.items.length) box.appendChild(el("p", { class: "atlas-some", text: g.error ? "Not read: " + g.error : "None in the last 30 days" }));
     else if (g.all) {
       box.appendChild(el("p", { class: "atlas-all" }, [el("b", { text: "All of them" }), " (" + n(g.total) + " of " + n(g.of) + "): shared"]));
@@ -199,6 +207,7 @@
     }
     if (g.where) box.appendChild(el("p", { class: "atlas-from", text: (g.unit && !g.all && !g.even && g.items.length ? "% of its " + g.unit + ", " : "") + g.where }));
     if (g.proof) box.appendChild(sure(g.proof));
+    if (g.why) box.appendChild(el("p", { class: "atlas-from", text: "\u270E " + g.why }));
     boxes[key] = box;
     links.push(g.left ? { a: key, b: "me", verb: "", proof: g.proof } : { a: "me", b: key, verb: "", proof: g.proof });
     pointed(box, key);
@@ -214,19 +223,41 @@
     }
     return button("atlas-row", i.ref, kids);
   }
+  function checks(d) {                                        // the metrics somebody set for it: read after the card, never before
+    var box = el("div", { class: "atlas-checks", "aria-live": "polite" }, [el("p", { class: "atlas-some", text: "Reading its metrics\u2026" })]), mine = seq;
+    S.chat("GET", "map/checks?ref=" + encodeURIComponent(d.ref)).then(function (r) {
+      if (mine !== seq) return;
+      box.replaceChildren.apply(box, (r.checks || []).map(function (x) {
+        return el("p", { class: "atlas-fact" }, [el("b", { text: x.title }), ": " + x.text + " ", badge(x.state)].filter(Boolean)); }));
+      if (r.error) box.replaceChildren(el("p", { class: "atlas-some", text: "Its metrics were not read: " + r.error }));
+      draw();
+    });
+    return box;
+  }
   function card(d) {
     var c = el("div", { class: "atlas-box me" + (d.state === "alert" || d.state === "unusual" ? " " + d.state : "") });
     if (d.kind) c.appendChild(d.kind_ref ? button("atlas-link-btn", d.kind_ref, [d.kind]) : el("span", { class: "atlas-some", text: d.kind }));
-    c.appendChild(el("h2", { text: d.title }));
+    c.appendChild(el("div", { class: "atlas-card-h" }, [el("h2", { text: d.title }), d.can_edit && S.atlas.edit && (d.type === "value" || d.type === "kind") ?
+      el("button", { type: "button", class: "btn small", text: "\u270E Edit", onclick: function () { S.atlas.edit.open(d); } }) : null].filter(Boolean)));
     if (d.total !== undefined) c.appendChild(el("span", { class: "atlas-total", text: n(d.total) }));
-    if (d.doubt) c.appendChild(el("span", { class: "atlas-some", text: "+ " + n(d.doubt) + " to confirm: known by the name of their field only" }));
+    if (d.doubt) c.appendChild(el("span", { class: "atlas-some" }, ["+ ", el("button", { type: "button", class: "atlas-link-btn", text: n(d.doubt) + " to confirm", onclick: function () {
+      var b = below.querySelector(".atlas-doubt"); if (b) { if (b.getAttribute("aria-pressed") !== "true") b.click(); b.scrollIntoView({ block: "center" }); } } }), ": known by the name of their field only"]));
     if (d.about) c.appendChild(el("p", { text: d.about + (d.unit ? " (" + d.unit + ")" : "") }));
+    if (d.also && d.also.length) c.appendChild(el("p", { class: "atlas-some", text: "Also called " + d.also.join(", ") }));
     if (d.proof) c.appendChild(sure(d.proof));
+    if (d.can_edit && S.atlas.edit && d.type === "value" && d.proof && d.proof.level === "weak") c.appendChild(el("p", { class: "atlas-ask" }, [
+      el("button", { type: "button", class: "btn small", text: "Yes, one of the " + d.kind.toLowerCase(), onclick: function () { S.atlas.edit.confirm(d); } }),
+      el("button", { type: "button", class: "btn small", text: "No\u2026", onclick: function () { S.atlas.edit.open(d); } })]));
+    if (d.fields && d.fields.length) c.appendChild(el("dl", { class: "atlas-fields" }, d.fields.reduce(function (all, f) {
+      return all.concat([el("dt", { text: f.name }), el("dd", {}, [f.ref ? button("atlas-link-btn", f.ref, [f.value]) : f.link ? el("a", { href: f.link, target: "_blank", rel: "noopener noreferrer", text: f.value }) : f.value])]); }, [])));
+    if (d.checks) c.appendChild(checks(d));
     var b = badge(d.state);
     if (b) c.appendChild(b);
     (d.now || []).forEach(function (x) {
       c.appendChild(el("p", { class: "atlas-fact" }, [x.link ? el("a", { href: x.link, target: "_blank", rel: "noopener", text: x.title }) : el("b", { text: x.title }), ": " + x.text]));
     });
+    if (d.inventory) c.appendChild(el("p", { class: "atlas-fact" }, ["In the inventory ", d.inventory.link ? el("a", { href: d.inventory.link, target: "_blank", rel: "noopener", text: d.inventory.title }) : d.inventory.title,
+      d.inventory.groups.length ? ": " + d.inventory.groups.slice(0, 6).join(", ") : ""]));
     (d.documents || []).forEach(function (x) {
       c.appendChild(el("blockquote", { class: "atlas-page" }, [x.text, el("cite", {}, [x.link ? el("a", { href: x.link, target: "_blank", rel: "noopener", text: x.title }) : x.title])]));
     });
@@ -241,7 +272,8 @@
   }
   function kindGroup(x, left) {                               // a linked kind, or a kind that a metric or a dashboard holds
     var key = "k:" + x.kind, b = button("atlas-box kind", x.kind, [x.verb ? el("span", { class: "atlas-does", text: x.verb.charAt(0).toUpperCase() + x.verb.slice(1) }) : null,
-      el("span", { class: "atlas-line" }, [el("span", { class: "atlas-name", text: x.label }), el("span", { class: "atlas-total", text: n(x.total) })]), x.by ? el("span", { class: "atlas-some", text: "by " + x.by }) : null, sure(x.proof)].filter(Boolean));
+      el("span", { class: "atlas-line" }, [el("span", { class: "atlas-name", text: x.label }), el("span", { class: "atlas-total", text: n(x.total) })]), x.by ? el("span", { class: "atlas-some", text: "by " + x.by }) : null, sure(x.proof),
+      x.why ? el("p", { class: "atlas-from", text: "\u270E " + x.why }) : null].filter(Boolean));
     boxes[key] = b;
     links.push(left ? { a: key, b: "me", proof: x.proof } : { a: "me", b: key, proof: x.proof });
     pointed(b, key);
@@ -257,15 +289,21 @@
   }
   function values(d) {                                        // a kind's values: the ones in trouble first, filtered by typing
     var list = el("div", { class: "atlas-values" }), box = el("input", { type: "search", placeholder: "Filter the " + d.title.toLowerCase(), "aria-label": "Filter the " + d.title.toLowerCase() });
-    var turn = 0;
+    var turn = 0, last = [], only = false, bar = el("div", { class: "atlas-select" }), picked = null;
     function show(items) {
-      list.replaceChildren.apply(list, items.slice(0, 60).map(function (i) {
-        return button("atlas-chip" + (i.state ? " " + i.state : ""), i.ref, [i.name].concat(i.state ? [badge(i.state)] : i.doubt ? [el("span", { text: "to confirm" })] : []));
+      last = items.slice(0, only ? 200 : 60);
+      list.replaceChildren.apply(list, last.map(function (i) {
+        var b = button("atlas-chip" + (i.state ? " " + i.state : ""), i.ref, [i.name].concat(i.state ? [badge(i.state)] : i.doubt ? [el("span", { text: "to confirm" })] : []));
+        if (!picked || !picked.on()) return b;
+        var c = el("button", { type: "button", class: b.className + (picked.has(i.ref) ? " on" : ""), "aria-pressed": picked.has(i.ref) ? "true" : "false" }, [(picked.has(i.ref) ? "\u2611 " : "\u2610 ") + i.name].concat(i.doubt ? [el("span", { text: "to confirm" })] : []));
+        c.addEventListener("click", function () { picked.turn(i.ref); show(last); });
+        return c;
       }));
     }
     function fill() {
       var q = box.value.trim().toLowerCase(), mine = ++turn;
-      show(d.items.filter(function (i) { return !q || i.name.toLowerCase().indexOf(q) >= 0; }));
+      show((only ? d.to_confirm : d.items).filter(function (i) { return !q || i.name.toLowerCase().indexOf(q) >= 0; }));
+      if (only) { if (d.doubt > d.to_confirm.length) list.appendChild(el("span", { class: "atlas-some", text: "and " + n(d.doubt - d.to_confirm.length) + " more after these" })); return; }
       if (q.length > 1 && d.listed > d.items.length) {          // more names than the page was given: the server looks among all
         S.chat("GET", "map/find?kind=" + encodeURIComponent(d.ref) + "&q=" + encodeURIComponent(q)).then(function (r) { if (mine === turn) show(r.found); });
       }
@@ -273,9 +311,12 @@
       if (!q && left > 0) list.appendChild(el("span", { class: "atlas-some", text: "and " + n(left) + " more: type to find one" }));
       if (!q && d.total > d.listed * 1.05) list.appendChild(el("span", { class: "atlas-some", text: n(d.listed) + " of " + n(d.total) + " names are known: the next learning reads them" }));
     }
+    var doubts = d.to_confirm && d.to_confirm.length ? el("button", { type: "button", class: "btn small atlas-doubt", "aria-pressed": "false", text: n(d.doubt) + " to confirm", onclick: function () {
+      only = !only; doubts.setAttribute("aria-pressed", String(only)); fill(); } }) : null;
     box.addEventListener("input", fill);
+    if (d.can_edit && S.atlas.edit && d.items.length) picked = S.atlas.edit.selecting(d, bar, function () { return last.map(function (i) { return i.ref; }); }, function () { show(last); });
     fill();
-    return el("section", { class: "atlas-panels" }, [el("h3", { text: "The " + d.title.toLowerCase() }), d.items.length > 24 ? box : null, list].filter(Boolean));
+    return el("section", { class: "atlas-panels" }, [el("h3", { text: "The " + d.title.toLowerCase() }), el("div", { class: "atlas-values-h" }, [d.items.length > 24 ? box : null, doubts, bar].filter(Boolean)), list].filter(Boolean));
   }
   function drawOne(d) {
     boxes = {}; links = []; nowBox.hidden = true;
@@ -355,16 +396,18 @@
 
   // ------------------------------------------------------------------ reading
   function load() {
-    if (here() === "documentation") { openDoc(); return; }
+    if (here() === "documentation") { openDoc(); return Promise.resolve(null); }
     tab(false);
     var ref = here(), mine = ++seq;
     stage.setAttribute("aria-busy", "true");
     if (ref) { path.replaceChildren(button("atlas-link-btn", "", ["Map"]), el("span", { text: " \u203A reading " + ref.split("/").pop() + "\u2026" })); }
     else if (home) drawHome(home);
-    S.chat("GET", "map" + (ref ? "?ref=" + encodeURIComponent(ref) : "")).then(function (d) {
-      if (mine !== seq) return;
+    return S.chat("GET", "map" + (ref ? "?ref=" + encodeURIComponent(ref) : "")).then(function (d) {
+      if (mine !== seq) return null;
+      if (d.error) throw new Error(d.message || d.error);
       stage.removeAttribute("aria-busy");
       if (ref) drawOne(d); else { home = d; drawHome(d); if (d.read < d.panels) later(mine); }
+      return d;
     }).catch(function (e) {
       if (mine !== seq) return;
       stage.removeAttribute("aria-busy"); links = []; boxes = {}; below.replaceChildren();
@@ -414,6 +457,8 @@
   });
   var wait = null;
   window.addEventListener("resize", function () { clearTimeout(wait); wait = setTimeout(draw, 80); });
-  window.addEventListener("hashchange", load);
-  load();
+  window.addEventListener("hashchange", function () { if (S.atlas.edit) S.atlas.edit.close(); load(); });
+  // (atlas-edit.js, read just after, puts `edit` there for who may change the map)
+  S.atlas = { edit: null, reload: function () { home = null; book = null; return load(); }, redraw: draw };
+  if (document.readyState === "loading") document.addEventListener("DOMContentLoaded", load); else load();
 })();

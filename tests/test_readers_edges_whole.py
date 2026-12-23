@@ -283,6 +283,7 @@ def test_a_part_of_the_map_nobody_knows(ctx, monkeypatch):
         db.session.merge(Meta(key=S.HINTS_LEASE, value="other|soon"))
         db.session.merge(Meta(key=S.HINTS_KEY, value=json.dumps({"v": "zq", "parts": 1, "at": time.time(), "took": 1})))
         db.session.commit()
+        monkeypatch.setattr(S, "_documents_state", lambda: "texts of zq")      # (the texts changed, whatever ran before in this process)
         assert S._lease(True) is True and S.refresh_hints(pace=True).get("later") and S._snapshot() is not None
         db.session.merge(Meta(key=f"{S.HINTS_PART}zq:0", value="not a copy"))
         db.session.commit()

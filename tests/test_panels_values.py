@@ -584,3 +584,16 @@ def test_events_counted_by_prometheus_are_whole_numbers(R):
     R._counted(x)
     assert (x.value, x.usual, x.last, x.peak, x.usual_peak) == (2.0, 0.0, 6.0, 117.4, 0.4)       # near a whole number only
     assert R.COUNTED.search("sum by (pod) (increase(kills_total[1h]))") and not R.COUNTED.search("rate(x[5m])")
+
+
+# ---- (0.15.0) documents of a business date: a date and no hour
+@pytest.mark.parametrize("hour", [0, 1, 23])
+def test_a_kibana_panel_on_dates_without_hours_is_read_by_whole_days(R, kibana, hour, monkeypatch):
+    """At 14:00, today has 14 documents of its 24: read alone against whole days, it was 42 % too low."""
+    from supagent.light.window import Window
+
+    now, first = dt.datetime(2026, 9, 24, 14), dt.datetime(2026, 8, 18, hour) - dt.timedelta(days=hour == 23)
+    docs = [{"ts": f"{first + dt.timedelta(days=k):%Y-%m-%dT%H:%M:%S}Z", "app": "RISK"} for k in range(38) for _ in range(24 if k < 37 else 14)]
+    monkeypatch.setitem(globals(), "shared", lambda R_, where=None, hours=24, named=False: R_.Shared(Window(now - dt.timedelta(hours=hours), now, "last 24 hours", named), now, where=where or {}))
+    r, _es = kibana(docs)
+    assert [(x.value, x.usual, x.verdict) for x in r.lines] == [(24.0, 24.0, "normal")] and (r.days, r.open) == ("23/09", False)

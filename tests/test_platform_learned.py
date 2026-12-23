@@ -229,6 +229,45 @@ def test_a_metric_read_as_its_type_says(learned, name, kw, title, unit, value):
         assert {x.name for x in r.lines} == set(APPS)
 
 
+def test_a_metric_with_a_label_too_large_to_be_listed_is_read(learned, monkeypatch):
+    """(0.15.1) "at least 200 values": the learning writes ">=200", and the reading said "invalid literal for int()"."""
+    from superset.extensions import db
+
+    from supagent.light import measures
+    from supagent.models import KObject
+
+    before = {o.id: o.stats for o in db.session.query(KObject).filter_by(kind="label", parent="node_load1")}
+    assert before
+    try:
+        for o in db.session.query(KObject).filter(KObject.id.in_(before)):
+            o.stats = {**(o.stats or {}), "cardinality": ">=200", "partial": True}
+        db.session.commit()
+        for kw in ({}, {"by": ["instance"]}, {"where": {"instance": "srv-3:9100"}}, {"where": {"host": "srv-3"}}):
+            r = read("metric", "node_load1", **kw)
+            assert r.status == "ok" and r.lines and r.compared, (kw, r.status, r.reason)
+        assert set(measures._labels_of(obj("metric", "node_load1")).values()) == {200}
+        monkeypatch.setattr(measures, "_labels_of", lambda o: 1 / 0)
+        r = read("metric", "node_load1")
+        assert r.status == "error" and r.title == "node_load1"             # its name, and not its number in the dictionary
+    finally:
+        db.session.rollback()
+        for o in db.session.query(KObject).filter(KObject.id.in_(before)):
+            o.stats = before[o.id]
+        db.session.commit()
+
+
+def test_a_metric_is_split_by_who_it_is(ctx):
+    from supagent.light.measures import _split
+
+    assert _split({"cpu": 2, "mode": 4, "region": 4, "node": 200, "__tenant_id__": 2, "job": 1}, 6400) == ["region"]
+    assert _split({"cpu": 2, "node": 200}, 400) == ["cpu"] and _split({"node": 200}, 200) == [] and _split({"cpu": 2, "app": 9, "region": 3}, 900) == ["app"]
+
+
+def test_the_modes_of_a_cpu_are_its_own_when_asked(learned):
+    r = read("metric", "node_cpu_seconds_total", by=["mode"])
+    assert r.status == "ok" and "CPU busy" not in r.title and r.title.endswith("by mode") and "idle" in {x.name for x in r.lines}
+
+
 def test_what_a_metric_does_not_have_is_said(learned):
     r = read("metric", "node_load1", where={"color": "red"}, by=["shape"])
     assert "for all, not only red: it has no color" in r.title and "it has no shape to split by" in r.title

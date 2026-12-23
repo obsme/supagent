@@ -63,7 +63,7 @@
     /* (0.13.0) the light mode */
     "light.enabled": "Dashboards and metrics only (fast)", "light.superset": "Read Superset", "light.grafana": "Read Grafana",
     "light.kibana": "Read Kibana", "light.status_boards": "Production dashboards (one title per line)", "reports.enabled": "Daily reports",
-    "light.metrics": "Single metrics and fields too", "light.prepare": "Read production when the chat opens",
+    "light.metrics": "Single metrics and fields too", "light.ask_data": "Ask the data when no dashboard answers", "light.prepare": "Read production when the chat opens",
     "light.read_seconds": "Time to read the panels (s)", "light.max_panels": "Panels per question", "light.threads": "Panels read at once",
     "light.max_llm_calls": "LLM calls per question", "light.llm_timeout": "Wait for the LLM (s)", "light.answer_tokens": "Length of an answer (tokens)",
     "light.context_tokens": "Data given to the LLM (tokens)", "light.meaning": "Search by meaning too",
