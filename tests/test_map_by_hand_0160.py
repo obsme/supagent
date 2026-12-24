@@ -152,9 +152,11 @@ def test_a_kind_of_ones_own_by_names_or_from_a_field(hand):
     assert {k["kind"]: (k["label"], k["total"], k["column"]) for k in d["kinds"]}["sites"] == ("Sites", 2, 0)
     hand("new_kind", title="Outcomes", source="STATUS", column=2)      # a field that says something of a thing: asked for all the same
     assert {i["name"] for i in about("status")["items"]} == {"OK", "FAILED"} and about("status")["title"] == "Outcomes"
-    for kw, why in (({"title": "Sites"}, "already a kind"), ({"title": "X"}, "Give the kind a name"), ({"title": "Zones", "source": "NOPE"}, "No label and no field"), ({"title": "Queues"}, "already a kind")):
+    for kw, why in (({"title": "Sites"}, "already a kind"), ({"title": "X"}, "Give the kind a name"), ({"title": "Zones", "source": "NOPE"}, "No label and no field")):
         with pytest.raises(edits.Refused, match=why):
             hand("new_kind", **kw)
+    hand("new_kind", title="Queues", names="orders-q")         # (0.16.1) a kind that the map knows and the data do not show
+    assert about("queues/orders-q")["kind"] == "Queues" and about("queues")["column"] == 2
     hand("forget", part="kinds", key="sites")
     assert about("sites") is None and not any(k.startswith("sites/") for k in edits.current(True).names)
 

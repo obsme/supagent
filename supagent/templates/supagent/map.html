@@ -10,23 +10,27 @@
              role="combobox" aria-expanded="false" aria-controls="atlas-found" aria-autocomplete="list" aria-label="Find something on the map">
       <ul id="atlas-found" class="atlas-found" role="listbox" hidden></ul>
     </div>
+    <div id="atlas-tools" class="atlas-tools" hidden></div>
   </div>
   <div class="explain" id="x-atlas">What is watched and how it is connected. A box is a <b>kind</b> of thing (servers, applications&hellip;), found in
     what the dashboards split and filter by. Click it, or search a name, to see one thing: what it is linked to now, its state, the panels that
     show it. The map is made from the metrics, the indices, the dashboards and the documents; what the data cannot know, or get wrong, is said by
-    hand (&#9998; Edit on a box, &#43; Add under the map): it always wins, with its author and its reason, and can be taken back.</div>
+    hand (&#9998; Edit on a box, &#43; Add at the top): it always wins, with its author and its reason, and can be taken back.</div>
   <div class="atlas-tabs" role="tablist" aria-label="Map or documentation">
     <button type="button" role="tab" id="atlas-tab-map" aria-selected="true">Map</button>
     <button type="button" role="tab" id="atlas-tab-doc" aria-selected="false">Documentation</button>
+    <button type="button" role="tab" id="atlas-tab-names" aria-selected="false" hidden>Names to confirm</button>
   </div>
   <nav class="atlas-path" id="atlas-path" aria-label="Where you are"></nav>
   <div id="atlas-now" class="atlas-now" hidden></div>
   <div class="atlas-stage" id="atlas-stage" aria-live="polite"><p class="atlas-wait">Reading the map&hellip;</p></div>
   <div id="atlas-below"></div>
   <div id="atlas-doc" class="atlas-doc" hidden></div>
+  <div id="atlas-names" class="atlas-names" hidden></div>
 </div>
 {% endblock %}
 {% block scripts %}
 <script src="{{ supagent_static('atlas.js') }}"{% if csp_nonce is defined %} nonce="{{ csp_nonce() }}"{% endif %}></script>
 <script src="{{ supagent_static('atlas-edit.js') }}"{% if csp_nonce is defined %} nonce="{{ csp_nonce() }}"{% endif %}></script>
+<script src="{{ supagent_static('atlas-names.js') }}"{% if csp_nonce is defined %} nonce="{{ csp_nonce() }}"{% endif %}></script>
 {% endblock %}

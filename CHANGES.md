@@ -1,5 +1,128 @@
 # Changes
 
+## 0.18.0 — 2026-12-24
+
+**Questions with several figures, sources and dates; four entries in the menu instead of eight.** One new table (v24): from 0.14.x to 0.17.0, install the wheel on every host, `superset supagent init` once, restart. Nothing to learn again.
+
+**Complex questions**
+
+* **Several figures in one question**, of several sources: *failed jobs and CPU per server yesterday*, *what share of the orders was returned, by country?*, *compare the running tasks with the capacity of each pool*. One table, one line per name.
+* **Two dates**: *compare yesterday with last Monday*, *today and yesterday at the same time*, *this week and the week before*. The two periods have the same length; a source read by whole days is read by whole days on both sides.
+* **A computation between figures**: a share, a rate, a difference, a sum. It is made on all the values read, never on the lines shown. A ratio of two gauges is the sum over the sum.
+* **One line per hour, day or week**: *failed jobs per hour yesterday*, *open tickets and late shipments per day over the last 7 days*. With a few names beside: *sales by channel and by day* has a column for each channel (five at most).
+* **Ranks, limits, parts**: *top 5 servers by failed jobs and their CPU*, *is there a server above 80% memory?* (yes or no, and which), *which applications have no failed job?*, *top 3 error categories and their part of the failures*,
+  *which application had the biggest increase since yesterday?*, medians.
+* **Who does what.** Figures that the team taught, and the ones everybody asks of a server, need no LLM. For the others the LLM fills in one small form, once. Dates, conditions, joins, arithmetic and sentences are the program's.
+* **What cannot be answered is said**: *Not answered: "maximum duration"*. The other figures are given.
+* **A question asked before in the same words needs no LLM**, on another date or for another server or application: 1 to 4 seconds. Kept two weeks; forgotten when the team teaches something, when somebody says that the answer is not right, or when nothing could be read.
+* *How many...*, *number of...*: the data are always asked, no more a dashboard whose title has the same words.
+* Counted events of Prometheus are whole numbers (812 failed jobs, no more 811.6).
+
+**The interface: Chat, Map, Teach, Settings**
+
+* **Teach** replaces *Routing* and, for the light mode, *Data dictionary*. One box, one sentence: *failed jobs = runs with STATUS=FAILED*, *late = more than 2 hours after the planned time*, *stock = dashboard Shop*, the address of a wiki page
+  or of a git repository, or a question ending with *?* to see where it goes. What was understood is shown before it is kept. One list holds everything the chat was taught: try, edit, remove, undo. The old address opens it.
+* **Correct where you read.** Under an answer, *Not right?* opens the sentence that made it: change it, keep it, *Ask again*. *Helpful* asks *Always answer it this way?* and keeps nothing without your click. What readers say is not right waits in the
+  Teach list for the AI Editors.
+* **Settings are shorter**: Grafana, Kibana and the wiki in one closed part, the runs of the learning in one line. The LLM usage and the Data dictionary are links there.
+* An answer uses the team's words: *Failed jobs, yesterday: 6,996*.
+
+**For other programs**
+
+* `ask` gives each figure of a complex question in its `data`: name, value, unit, period, the second date and the change; `route` says what would be put side by side.
+* The tool `production_status` is removed (the API, the two MCP servers). *How is production?* goes through `ask`.
+* `superset supagent names` counts the names that were learned, and how many are the same metric of several applications. It shows counts only, no name.
+
+Removed: the addresses `/supagent/api/routing` and `/supagent/api/routing/try` (the page's own); `/supagent/api/teach` has their work.
+
+* The conditions of the team's rules reach the LLM in the notation of its form, and each figure of a question has the rules on it. A form that never ends is asked once more; then the answer says that the LLM did not answer, never *not found*.
+* The line *Source* says of whom a metric was read (*application = RISK*), as it did for an index.
+* On a source with many fields, the field that the question names is always shown to the LLM. Before, the ones used on dashboards could take its place, and the answer was *no source* or another figure.
+* A word in capitals that is part of the name of a metric (*HTTP errors*) is no more taken for an unknown name.
+
+Limits: five figures in one question. *Did A follow B* is not computed. Two sources are put side by side by the names they share: a server written in two ways that the map does not know as one stays on two lines. When two sources hold the same thing (failed jobs in two indices), the LLM
+chooses one and the line *Source* says which: one sentence in Teach settles it for everybody. An index with *open tickets* by status answers for the status they have now.
+
+Measured (the lab, 2026-12-24, the installed package): 4,589 unit tests passed, none failed, 97.5 % of the lines of the light mode and 97.3 % of the full agent's; 29 more for the MCP server. 28 questions with several figures, sources
+and dates, asked through the chat, two at a time, with a local model of 35 billion parameters and nothing taught: 26 gave the expected figures; in the 2 others a second source also holds failed jobs and the LLM took that one, named under the
+answer. With one sentence in Teach (failed jobs = ...): 28. Half of them took 14.3 s at most, the longest 21.1 s; 14 of them asked again: the same figures, no LLM call, 5.6 s at most. The 28 fixed questions with the LLM off: 28 right, 13 s at most (up to
+28 s for the first ones just after a restart). The 10 that need the LLM: 10 right, 60.7 s at most; in another run 9 by the automatic check, the tenth read by hand and right (it spoke of a pool that one of the two dashboards does show); 118 s once, while the
+machine was busy with the tests. Two conversations of five questions: right. Questions never asked before, in rounds of 10 to 16: 50 to 90 % right the first time; what they showed is corrected, except the limits above. Not measured: a real company
+middleware or gateway, a platform with 100,000 names.
+
+## 0.17.0 — 2026-12-23
+
+**The monitoring asked by other programs, and a router the team can teach.** Same tables (v23): from 0.14.x to 0.16.1, install the wheel on every host and restart. Nothing to learn again.
+
+**The routing**
+
+* **Routing**, a new tab (AI Editors and Admins): a few words and the source that answers them: *failed jobs* → this index, with `STATUS=FAILED`. It wins over what the program finds alone, in the chat and for other programs. A route
+  that says the whole calculation is answered without the LLM, for a server, an application, a period, a "by"; else the LLM completes it, with the route's source first. To an index, a metric or a dashboard.
+* **Try a question** there: where it goes, what is calculated, for which period, who decided and why. Nothing is read. Not the right source? One click makes it a route; the form offers the fields and the values of the source.
+* **Suggest routes**: the LLM proposes routes for the indices that have none, from their fields and values. Each one is checked against its source; nothing counts before a person keeps it.
+* The list is one entry of the *Catalog* (classification *routing*, YAML): versions, authors, *Undo*, and many routes written as text.
+
+**The tools for other programs**
+
+* **An HTTP API**: `GET /supagent/api/tools` lists the tools, `POST /supagent/api/tools/<name>` runs one: `ask` (a whole question in plain words; it finds the source by itself), `route`, `system_map`, `find`, `describe`, `how_linked`,
+  `production_status`. An answer has its text and its data: the sources, the period, each figure with its usual value. No tool takes a query and none gives one back.
+* **Closed until a caller is made**: `superset supagent api add <name> --user <user>` shows its key once (kept as a hash). It reads with the rights of that Superset user and only reads. `api list`, `api remove`. Settings: `api.at_once`, `api.seconds`.
+* **`mcp-server/`** (outside of the wheel): an MCP server in python that needs nothing of Superset, relays these tools, and checks its callers with the company's middleware (signed tokens, introspection, or fixed tokens). It gets its own token as
+  supagent does for its LLM: client credentials, client certificate, scope, CA. With its tests, offline and live.
+
+**The chat**
+
+* **The data first, also when a panel has these words as its title.** "How many failed jobs by application?" was read on the panel of that name; it is asked of the index. "Analyse <the panel>" reads the panel, and it still answers when the data hold nothing or the LLM is away.
+* **A limit on a number is asked**: *failed jobs that ran more than one hour*, *trades above 5,000,000 EUR*. The number is the question's, put by the program in the unit of the field. A limit that cannot be applied, or on a field whose unit is not known, is said,
+  never guessed: *Not limited to "more than one hour"*.
+* **"by error category" is the field ERROR_CATEGORY, "which server" the field that names the servers**, whatever the LLM chose. A field that the LLM writes shorter than it is ("duration") is found when one field alone holds this word.
+* **An LLM that is late is said.** The answer blamed the data (*nothing that fits*), and the nearest index was counted without a word of the question: *failed runs* gave all the runs. Now no figure is given then, or the answer says
+  that the dashboards were read instead. A word that nothing used is said: *Not limited to "failed"*; other programs find it in `notes`.
+
+Limits: every program behind one key reads with the rights of one Superset user, and Grafana and Kibana are read with their service account unless `grafana.roles` and `osd.roles` say which roles may. The API is made for the light mode. ClickHouse is not a source yet. A limit is applied to the number fields of an index, not to a metric.
+
+Measured (the lab, 2026-12-23): 4,327 unit tests passed, none failed, 97.4 % of the lines of the light mode and 97.3 % of the full agent's; 29 more for the MCP server. The 28 fixed questions with the LLM off: 28 right; the first
+two were slow (28 s and 26 s, just after the installation; 2 s when asked again later), the others 3.2 s at most. The 10 that need the LLM, with a local model of 35 billion parameters: 10 right, 21.1 s at most. Without any route, 15
+questions through `route`, 0.2 to 27 s: each to the right engine, 14 to the expected index or metric; the LLM does not always choose the same index when two fit, a route settles it. With a route that says the whole calculation: 0.3 s.
+The MCP server installed from its zip in a clean environment, as INSTALL-PROCEDURE says, with a played middleware (client certificate, signed tokens) and the supagent of the lab: CPU asked of Prometheus in 0.7 s, failed jobs of
+OpenSearch in 15.5 s. Not measured: a real company middleware or gateway.
+
+## 0.16.1 — 2026-12-23
+
+**What the first day of 0.16.0 showed.** Same tables (v23): from 0.14.x to 0.16.0, install the wheel on every host and restart. Nothing to learn again.
+
+**The chat**
+
+* **A figure is asked of the data first.** "CPU usage of srv-12" read dashboards. The indices (osagg) and the metrics (promagg) are now asked first; a dashboard is read when it is asked for (*analyse...*, its title,
+  *how is production?*, *any problem on...*), or when the data cannot give the figure.
+* **A server's CPU, memory, disk, network and load, without the LLM.** The program knows how they are calculated from the usual metrics (node_exporter, windows_exporter, telegraf): in %, of one server, of several, by region.
+* **The conversation is carried on.** The subject, the period, the conditions and the names go from one question to the next: "cpu of srv-1 and srv-2", "and their memory?", "yesterday?"; "failed jobs yesterday",
+  "and for RISK?", "what is the main error of them?".
+* **What is counted is asked of the records**: runs, failures and orders of the index that has one document for each, before a counter of the metrics. A French word finds the value it means ("échecs": FAILED).
+* **Two names in one question are both read** (only the first one was), also when the servers are written with a domain and a port (`instance`). A name that nothing holds is said, no more the figures of everybody under it. No data is said as no data.
+* A figure limited to one server always says which one.
+
+**The map**
+
+* **A name is changed** (*Its name here*): the data keep theirs, both find it. **A thing, a kind, any link is deleted**; the next learning does not bring it back. *Belongs to* works, one **Save** for the whole form,
+  and a thing that does not exist yet is added with its link. **+ Add** is at the top of every page of the map.
+* **Names to confirm: one list, all kinds together.** Narrowed by a word, a kind, a label or a field; ticked one by one or all that the filters show (5,000 at once at most); confirmed, moved to another kind or deleted in one
+  save, with one *Undo*.
+* **The learning follows the corrections.** Two names moved to the same kind, nothing against: the others written like them follow, marked *likely*, and it is said: ten at most. More: it asks, yes or no.
+* **Nobody waits for the map**: it is made behind the page after a restart, a learning or a change; a thing opens before its links are read; the documentation is written once.
+
+**The settings**
+
+* **Choose the dashboards.** The list of Superset, Grafana and Kibana with a switch on each dashboard and each panel. A dashboard switched off leaves the chat at once; a panel switched off, or anything switched on, counts a few seconds later. New: `light.superset_new`.
+* *What waits for review* belongs to the full agent: it is no more on the page of the light mode, *Names to confirm (n)* and *Choose the dashboards* are.
+
+Limits: a server's figures need the metrics' usual names; under other names, describe the metric in the *Catalog*. What a whole label holds is not guessed from your corrections. Two things are not merged into one.
+*Any problem on X?* still reads the dashboards.
+
+Measured (the lab, 2026-12-23): 4,226 unit tests passed, none failed, 97.3 % of the lines of the light mode and 97.3 % of the full agent's. The 28 fixed questions with the LLM off: 28 right, 5.4 s at most; the
+10 that need the LLM, with a local model of 35 billion parameters: 10 right, one call each, 17.3 s at most. Conversations of six questions on the chat page: right, 0.7 to 3.2 s for each question after the first. On a made-up
+platform of 68,000 names and 3,000 servers: the list of names 0.07 s, about 3,000 names confirmed in one save 1.6 s. Not measured: a real windows_exporter or telegraf (their formulas are played in the tests only).
+
 ## 0.16.0 — 2026-12-23
 
 **The map is changed by hand.** Same tables (v23): from 0.14.x or 0.15.0, install the wheel on every host and restart. For who may write the knowledge (AI Editor, AI Admin); the others see the result.

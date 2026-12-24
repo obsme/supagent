@@ -5,3 +5,4 @@ dist/
 *.egg-info/
 .venv/
 celerydb.sqlite
+celery_results.sqlite

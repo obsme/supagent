@@ -106,6 +106,9 @@ class Talk:
     def __init__(self, *answers):
         self.answers, self.asked, self.last_usage = list(answers), [], {"calls": 1, "prompt_tokens": 10, "completion_tokens": 5}
 
+    def form(self, messages, tool, max_tokens, example=""):
+        return self.chat(messages, tools=tool, max_tokens=max_tokens, tool_choice="required")
+
     def chat(self, messages, **kw):
         self.asked.append((json.loads(json.dumps(messages)), kw))
         a = self.answers.pop(0)
@@ -130,7 +133,7 @@ def _ask(monkeypatch, question, llm=None, odd=True, earlier=(), history=None):
 
     monkeypatch.setattr(A, "read_cards", played)
     with acting_as("admin"):
-        agent = A.LightAgent("admin", llm=llm or Talk(RuntimeError("no LLM here")))
+        agent = A.LightAgent("admin", llm=llm or Talk(RuntimeError("no LLM here")), on_step=lambda steps: json.dumps(steps, default=str), should_stop=lambda: False)      # as the chat does
         agent.before(list(earlier))
         answer, trace = agent.ask(question, history or [])
     agent.read = read

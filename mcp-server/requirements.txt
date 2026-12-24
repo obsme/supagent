@@ -1,0 +1,2 @@
+# python 3.11 or later; nothing of Superset nor of supagent
+fastmcp>=3.4,<4

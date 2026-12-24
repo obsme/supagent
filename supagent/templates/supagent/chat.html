@@ -134,4 +134,5 @@
 {% endif %}
 {% endblock %}
 {% block scripts %}<script src="{{ supagent_static('charts.js') }}"{% if csp_nonce is defined %} nonce="{{ csp_nonce() }}"{% endif %}></script>
-<script src="{{ supagent_static('chat.js') }}"{% if csp_nonce is defined %} nonce="{{ csp_nonce() }}"{% endif %}></script>{% endblock %}
+{% if light %}<script src="{{ supagent_static('teach.js') }}"{% if csp_nonce is defined %} nonce="{{ csp_nonce() }}"{% endif %}></script>
+{% endif %}<script src="{{ supagent_static('chat.js') }}"{% if csp_nonce is defined %} nonce="{{ csp_nonce() }}"{% endif %}></script>{% endblock %}

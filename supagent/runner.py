@@ -440,7 +440,7 @@ def run_answer(message_id: int, taking_over: bool = False) -> bool:
                         previous = [m for m in earlier if asked is None or m.id < asked.id]
                         agent.before(previous)
                         history = [{"role": m.role, "content": str(m.content or "")[:1000]} for m in previous
-                                   if m.status == "done" and m.content][-4:]
+                                   if m.status == "done" and m.content][-40:]      # (what is given to the LLM is chosen by light.talk)
                     else:
                         history = _subject_history(earlier, asked, msg, agent)
                     if report_id:

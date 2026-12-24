@@ -6,13 +6,15 @@ catalog ("map", YAML): every change is a version with its author, any version co
 Nothing here is given to the LLM as such: the map's own answers (a card, its text, the chat's links) say it, "said by hand".
 
     kinds:    {sites: {title: Sites, column: 0, added: true}, servers: {title: Machines, metrics: [{of: "metric:node_load1"}]}}
-    names:    {servers/ab3web002: {kind: applications, why: ...}, servers/old-1: {hide: true}, sites/paris: {added: true, fields: {Owner: ...}}}
+    names:    {servers/ab3web002: {kind: applications, why: ...}, servers/old-1: {hide: true}, sites/paris: {added: true, fields: {Owner: ...}},
+               servers/srv-001: {title: Web front}}                                  # as people call it; the data keep their name
     like:     [{in: servers, like: "*_proxy_*", kind: containers}]                  # the names to come too
     holders:  {"label:instance": {kind: components}, "field:jobs/HOST": {hide: true}}
     links:    [{a: applications/ALPHA, b: servers/srv-1, says: reads from, why: ...}, {a: teams, b: pools, hide: true}]
 
-A name's record keeps the place where the data have it (servers/ab3web002): the correction holds after each learning, and a name
-that is gone from the data is no ghost on the map, but for those that were added by hand."""
+A name's record keeps the place where the data had it (servers/ab3web002): the correction holds after each learning, also when the
+learning sorts that name elsewhere since (0.16.1), and a name that is gone from the data is no ghost on the map, but for those that
+were added by hand. What is said here also teaches the learning (sorting.taught)."""
 
 from __future__ import annotations
 
@@ -34,6 +36,7 @@ log = logging.getLogger(__name__)
 CLASS, TITLE = "map", "The map: what people changed"
 PARTS = {"kinds": dict, "names": dict, "like": list, "holders": dict, "links": list}
 NAMES, FIELDS, METRICS, LONG = 20_000, 30, 8, 600
+AT_ONCE = 5_000            # names changed by one save
 # what is said the other way round; for any other word: an arrow and the word itself
 BACK = {"uses": "is used by", "runs on": "runs", "runs in": "holds", "depends on": "is needed by", "reads from": "is read by", "writes to": "is written by",
         "sends to": "receives from", "calls": "is called by", "is part of": "contains", "waits for": "is awaited by", "belongs to": "owns",
@@ -43,6 +46,11 @@ BACK.update({b: a for a, b in list(BACK.items())})
 
 class Refused(ValueError):
     """A change that cannot be made, said to the person who asked for it."""
+
+
+def machines(kind: str) -> bool:
+    """The kind (its key) is the servers': the one question with a single answer (sorting.machine)."""
+    return re.sub(r"_\d+$", "", kind) == "servers"
 
 
 def back(says: str) -> str:
@@ -97,12 +105,34 @@ class Edits:
     def data(self) -> dict[str, Any]:
         return {p: getattr(self, p) for p in PARTS if getattr(self, p)}
 
-    def placed(self, kind: str, v: str) -> dict[str, Any] | None:
-        """What was said of where this name of this kind belongs: {"kind": another one, or the same: confirmed} or {"hide": True}."""
-        e = self.names.get(f"{kind}/{v}")
+    def word(self, kind: str, v: str, here: Iterable[str] = ()) -> tuple[str, dict[str, Any]] | None:
+        """(the record's key, what was said of where this name of this kind belongs): {"kind": another one, or the same: confirmed} or
+        {"hide": True}. `here`: every kind where the data have this name now. One that the learning sorted elsewhere since it was said
+        keeps what was said of it (0.16.1)."""
+        key = f"{kind}/{v}"
+        e = self.names.get(key)
         if e is not None and (e.get("kind") or e.get("hide")):
-            return e
-        return next((x for rx, x in self._rules.get(kind, ()) if rx.match(v)), None)
+            return key, e
+        if e is not None and e.get("added"):                   # (added, and the data show it there now: confirmed)
+            return key, {**e, "kind": kind}
+        here = set(here)
+        lone = []
+        for k in self._by.get(v, ()) if here else ():
+            own, x = k.partition("/")[0], self.names[k]
+            if own in here or kind in (x.get("beside") or ()):
+                continue
+            if x.get("kind") or x.get("hide"):
+                lone.append((k, x))
+            elif x.get("added") and machines(own) is not machines(kind):      # (an application and its service may have one name, a server is nothing else)
+                lone.append((k, {**x, "kind": own}))
+        if len(lone) == 1 and ("beside" in lone[0][1] or sum(1 for h in here if f"{h}/{v}" not in self.names) == 1):
+            return lone[0]
+        rule = next((x for rx, x in self._rules.get(kind, ()) if rx.match(v)), None)
+        return (key, rule) if rule is not None else None
+
+    def placed(self, kind: str, v: str, here: Iterable[str] = ()) -> dict[str, Any] | None:
+        got = self.word(kind, v, here)
+        return got[1] if got else None
 
     def record(self, at: Any, kind: str, v: str) -> tuple[str, dict[str, Any]]:
         """(its key, what was said of this thing) wherever the data have it."""
@@ -219,19 +249,22 @@ def on_kinds(hand: Edits, at: Any, kinds: list[Any]) -> None:
         if e.get("added"):
             home(key)
     todo = []
+    here = {v: {k.key for k in kinds if v in k.values} for v in hand._by}
     for k in list(kinds):
-        for v in list(k.values):
-            e = hand.placed(k.key, v)
-            if e is None:
+        for v in list(k.values) if k.key in hand._rules else [v for v in hand._by if v in k.values]:
+            got = hand.word(k.key, v, here.get(v, ()))
+            if got is None:
                 continue
+            key, e = got
             if e.get("hide"):
-                todo.append((k, v, "", e))
+                todo.append((k, v, "", got))
             elif e["kind"] == k.key:
                 k.doubt.discard(v)
                 at.placed[(k.key, v)] = e
+                at.origin[(k.key, v)] = key
             elif home(str(e["kind"])) is not None:
-                todo.append((k, v, str(e["kind"]), e))
-    for k, v, to, e in todo:
+                todo.append((k, v, str(e["kind"]), got))
+    for k, v, to, (key, e) in todo:
         written, was = k.values.pop(v), []
         k.doubt.discard(v)
         for h in k.holders:
@@ -244,7 +277,7 @@ def on_kinds(hand: Edits, at: Any, kinds: list[Any]) -> None:
         target = by[to]
         target.values.setdefault(v, written)
         target.doubt.discard(v)
-        at.placed[(to, v)], at.origin[(to, v)] = e, f"{k.key}/{v}"
+        at.placed[(to, v)], at.origin[(to, v)] = e, key
         for h, w in was:
             mine = next((x for x in target.holders if x.apart and (x.how, x.source, x.name, x.parent) == (h.how, h.source, h.name, h.parent)), None)
             if mine is None:
@@ -253,11 +286,17 @@ def on_kinds(hand: Edits, at: Any, kinds: list[Any]) -> None:
             mine.values[v] = w
             mine.total = len(mine.values)
     for key, e in hand.names.items():                          # those the data do not show
-        kind, _s, v = key.partition("/")
-        k = home(kind) if e.get("added") else None
-        if k is None or v in k.values or (kind, v) in at.gone:
+        own, _s, v = key.partition("/")
+        if not e.get("added") or e.get("hide"):
             continue
+        kind = str(e.get("kind") or own)                       # (0.16.1: added, then said to be something else)
+        k = home(kind)
+        if k is None or v in k.values or (own, v) in at.gone:
+            continue
+        if kind != own:
+            at.gone[(own, v)], at.origin[(kind, v)] = kind, key
         k.values[v] = str(e.get("as") or v)
+        k.hand["added"] = True
         mine = next((x for x in k.holders if x.how == "hand"), None)
         if mine is None:
             mine = E.Holder("hand", 0, "by hand", "", {}, 0, "", proof({}, "added by hand", "ajoutés à la main"), True)
@@ -269,10 +308,16 @@ def on_kinds(hand: Edits, at: Any, kinds: list[Any]) -> None:
         e = hand.kinds.get(k.key) or {}
         k.title = str(e.get("title") or "")
         k.column = int(e["column"]) if str(e.get("column", "")).isdigit() else k.column
-        k.hand = {"hide": bool(e.get("hide")), "pin": bool(e.get("pin") or e.get("added") or e.get("from"))}
-        for v in k.values:
-            for other in hand.record(at, k.key, v)[1].get("also") or [] if v in hand._by or (k.key, v) in at.origin else ():
-                at.also.setdefault(E.bare(other), f"{k.key}/{k.values[v]}")
+        k.hand = {**k.hand, "hide": bool(e.get("hide")), "pin": bool(e.get("pin") or e.get("added") or e.get("from"))}
+        for v in hand._by:
+            if v not in k.values:
+                continue
+            x = hand.record(at, k.key, v)[1]
+            if x.get("title"):
+                at.titles[(k.key, v)] = str(x["title"])
+            for other in [*([x["title"]] if x.get("title") else []), *(x.get("also") or [])]:
+                if E.bare(other) != v:
+                    at.also.setdefault(E.bare(other), f"{k.key}/{k.values[v]}")
 
 
 def where(at: Any, ref: str) -> str:
@@ -351,6 +396,9 @@ class Change:
         self.data: dict[str, Any] = {p: copy.deepcopy(getattr(hand, p)) for p in PARTS}
         self.sign = {"by": by, "at": f"{dt.datetime.utcnow():%Y-%m-%dT%H:%M:%S}"}
         self.said = ""
+        self.called: dict[str, str] = {}                      # a name it changes -> the new one
+        self.main: list[tuple[str, str]] = []                 # what it was asked to add (not the other ends of its links)
+        self.fresh: dict[tuple[str, str], tuple[str, str]] = {}      # (0.16.1) what this very change puts on the map: (kind, name) -> (its record, as written)
 
     # ---- what is named
     def kind(self, key: Any, new: bool = True) -> tuple[str, str]:
@@ -374,6 +422,9 @@ class Change:
         from supagent.light.entities import bare
 
         ref = _line(ref, 300)
+        key, _s, value = ref.partition("/")
+        if (key, bare(value)) in self.fresh:
+            return key, bare(value), self.fresh[(key, bare(value))][1]
         key, _s, value = where(self.at, ref).partition("/")
         k = self.at.kinds.get(key)
         written = self.viewer.values(k).get(value) if k is not None and self.viewer.kind(k) else None
@@ -394,35 +445,62 @@ class Change:
         if "/" not in ref:
             return self.kind(ref, new=False)
         key, v, written = self.thing(ref)
-        return self.at.origin.get((key, v), f"{key}/{v}"), written
+        return self._key(key, v), self._named(key, v, written)
+
+    def _named(self, key: str, v: str, written: str) -> str:
+        return self.called.get(v) or self.at.titles.get((key, v)) or written
+
+    def _key(self, key: str, v: str) -> str:
+        """Where the record of a thing is, or will be."""
+        return self.fresh[(key, v)][0] if (key, v) in self.fresh else self.hand.record(self.at, key, v)[0]
 
     def _record(self, key: str, v: str) -> dict[str, Any]:
         """The record of a thing, to be changed."""
-        name = self.hand.record(self.at, key, v)[0]
-        return self.data["names"].setdefault(name, {})
+        return self.data["names"].setdefault(self._key(key, v), {})
 
     def _seen(self, e: dict[str, Any], what: str, seen: Any) -> None:
         """Someone else changed it since the page was opened: their work is not written over."""
         if e.get("at") and seen is not None and str(seen) != str(e["at"]):
             raise Refused(f"{what} changed meanwhile ({who(e)}): open it again to see it, then make your change.")
 
+    def _some(self, refs: Iterable[Any]) -> list[tuple[str, str, str]]:
+        refs = list(refs)
+        if not refs:
+            raise Refused("Choose a name first.")
+        if len(refs) > AT_ONCE:
+            raise Refused(f"{len(refs):,} names are too many at once ({AT_ONCE:,} at most).")
+        return [self.thing(r) for r in refs]
+
     # ---- what is asked
+    def confirm(self, refs: Iterable[Any], why: Any = "", **_x: Any) -> None:
+        """(0.16.1) Each of these names is what the map says it is, whatever its kind."""
+        refs, by = list(refs), {}
+        for key, _v, written in self._some(refs):
+            by.setdefault(key, []).append(f"{key}/{written}")
+        for key, mine in by.items():
+            self.place(mine, key, why)
+        if len(by) > 1:
+            self.said = f"{len(refs):,} names confirmed"
+
     def place(self, refs: Iterable[Any], kind: Any = "", why: Any = "", hide: bool = False, **_x: Any) -> None:
         """These names are of this kind (theirs: confirmed), or have no place on the map."""
         to, title = ("", "") if hide else self.kind(kind)
-        some = [self.thing(r) for r in list(refs)[:2000]]
-        if not some:
-            raise Refused("Choose a name first.")
+        some = self._some(refs)
         for key, v, written in some:
+            name = self._key(key, v)
             e = self._record(key, v)
-            for x in ("kind", "hide", "why"):
+            for x in ("kind", "hide", "why", "beside"):
                 e.pop(x, None)
             if e.get("added") and hide:                        # it was only there by hand
-                self.data["names"].pop(self.hand.record(self.at, key, v)[0])
-                self.data["links"] = [x for x in self.data["links"] if f"{key}/{v}" not in (x["a"], x["b"])]
+                self.data["names"].pop(name)
+                self.data["links"] = [x for x in self.data["links"] if not {name, f"{key}/{v}"} & {x["a"], x["b"]}]
                 continue
-            e.update({"hide": True} if hide else {"kind": to}, **self.sign, **({"why": _line(why)} if _line(why) else {}), **({} if e.get("as") else {"as": written}))
-        names = ", ".join(w for _k, _v, w in some[:3]) + (f" and {len(some) - 3} more" if len(some) > 3 else "")
+            # (where the data have it too: the learning may sort it elsewhere one day, what is said here is not said of those)
+            beside = [k.key for k in self.at.kinds.values() if k.key not in (key, name.partition("/")[0]) and v in k.values]
+            e.update({"hide": True} if hide else {"kind": to}, **self.sign, **({"why": _line(why)} if _line(why) else {}), **({} if e.get("as") else {"as": written}), **({"beside": beside} if beside else {}))
+            if to:
+                self.fresh[(to, v)] = (name, written)
+        names = ", ".join(self._named(k, v, w) for k, v, w in some[:3]) + (f" and {len(some) - 3} more" if len(some) > 3 else "")
         self.said = f"{names}: not on the map" if hide else f"{names}: {title.lower()}" + (" (confirmed)" if all(k == to for k, _v, _w in some) else "")
 
     def pattern(self, kind: Any, like: Any, to: Any = "", hide: bool = False, why: Any = "", **_x: Any) -> None:
@@ -441,9 +519,10 @@ class Change:
         """The description, the fields, the other names, the metrics to check of a thing (or of a whole kind: its metrics, its description)."""
         ref = _line(ref, 300)
         if "/" in ref:
-            key, v, title = self.thing(ref)
+            key, v, written = self.thing(ref)
+            title = self._named(key, v, written)
             e = self._record(key, v)
-            e.setdefault("as", title)
+            e.setdefault("as", written)
         else:
             key, title = self.kind(ref)
             e = self.data["kinds"].setdefault(key, {})
@@ -464,6 +543,70 @@ class Change:
         e.update(self.sign)
         done = [w for x, w in (("about", "description"), ("fields", "fields"), ("also", "other names"), ("metrics", "metrics to check")) if (e.get(x) or None) != (before[x] or None)]
         self.said = f"{title}: {', '.join(done)} changed" if done else f"{title}: as before"
+        self.same = not done
+
+    def rename(self, ref: Any, title: Any, **_x: Any) -> None:
+        """What people call a thing (0.16.1). The data keep their name: it is still found by it, and its links and metrics are read by it."""
+        from supagent.light.entities import bare
+
+        key, v, written = self.thing(ref)
+        title, was = _line(title, 120), self.at.titles.get((key, v)) or written
+        if not title or title == was:
+            raise Refused("Write its new name." if not title else f"It is already called {was}.")
+        if bare(title) != v:
+            other = next((k for k in self.at.of(title) if self.viewer.kind(k)), None)
+            if other is not None:
+                raise Refused(f"\u201c{title}\u201d is already one of the {other.named.lower()}: two things cannot have one name. If they are the same thing, delete one of them and write its name in \u201cOther names\u201d.")
+            ref = self.at.also.get(bare(title), "")
+            if ref and where(self.at, ref) != f"{key}/{v}":
+                raise Refused(f"\u201c{title}\u201d is already another name of {ref.partition('/')[2]}.")
+        e = self._record(key, v)
+        e.setdefault("as", written)
+        e.pop("title", None)
+        e.update(self.sign, **({"title": title} if title != written else {}))
+        self.called[v] = title
+        self.said = f"{was} is now called {title}"
+
+    def thing_as(self, ref: Any, seen: Any = None, title: Any = None, kind: Any = None, alike: Any = None, why: Any = "", about: Any = None, fields: Any = None, also: Any = None,
+                 metrics: Any = None, links: Any = None, **_x: Any) -> None:
+        """A whole form saved at once (0.16.1): only what is given is changed, and the sentence says all of it."""
+        key, v, written = self.thing(ref)
+        self._seen(self.data["names"].get(self._key(key, v)) or {}, self._named(key, v, written), seen)
+        said = []
+        if title is not None:
+            self.rename(ref, title)
+            said.append(self.said)
+        if kind is not None:
+            self.place([ref, *list(alike or [])], kind, why)
+            said.append(self.said)
+            ref = f"{self.kind(kind)[0]}/{written}"
+        if any(x is not None for x in (about, fields, also, metrics)):
+            self.describe(ref, None, about, fields, also, metrics)
+            if not self.same:
+                said.append(self.said)
+        for x in links or []:
+            self.link(ref, x.get("b"), x.get("says"), x.get("why"), new=x.get("new"))
+            said.append(self.said)
+        self.same = not said
+        self.said = "; ".join(said) or "Nothing was changed"
+
+    def delete(self, refs: Any = None, why: Any = "", **_x: Any) -> None:
+        """Things, or a whole kind, taken off the map (0.16.1): the data are not touched, and the next learning does not bring them back."""
+        refs = [_line(r, 300) for r in (refs if isinstance(refs, list) else [refs]) if _line(r)]
+        if any("/" in r for r in refs) or not refs:
+            return self.place(refs, hide=True, why=why)
+        for r in refs:
+            key, title = self.kind(r)
+            e = self.data["kinds"].setdefault(key, {})
+            if e.get("added"):                                 # (made by hand: its names go back where the data have them)
+                self._unmake(key)
+            else:
+                e.update({"hide": True, **self.sign})
+        self.said = f"{title}: not on the map"
+
+    def _unmake(self, key: str) -> None:
+        self.data["kinds"].pop(key, None)
+        self.data["names"] = {k: e for k, e in self.data["names"].items() if not (k.startswith(f"{key}/") and e.get("added")) and e.get("kind") != key}
 
     def metric(self, m: Any) -> dict[str, Any]:
         """A metric, or an index with its condition, to look at: checked now, so that opening the thing never fails for a wrong name."""
@@ -474,8 +617,8 @@ class Change:
         measure(out, self.viewer.sources)
         return out
 
-    def add(self, kind: Any, names: Any, why: Any = "", **_x: Any) -> None:
-        """Names the data do not show."""
+    def add(self, kind: Any, names: Any, why: Any = "", links: Any = None, **_x: Any) -> None:
+        """Names the data do not show, or have elsewhere; `links`: what each of them is linked to, said at once (0.16.1)."""
         from supagent.light.entities import bare
 
         key, title = self.kind(kind)
@@ -486,14 +629,33 @@ class Change:
         there = [n for n in some if k is not None and bare(n) in k.values]
         if len(there) == len(some):
             raise Refused(f"{', '.join(there[:3])}: already there.")
+        said: list[str] = []
+        new: list[str] = []
         for n in some:
-            if n not in there:
-                e = self.data["names"].setdefault(f"{key}/{bare(n)}", {})
-                e.pop("hide", None)
-                e.update({"added": True, "as": n, **self.sign, **({"why": _line(why)} if _line(why) else {})})
+            if n in there:
+                continue
+            v = bare(n)
+            went = self.at.gone.get((key, v))                  # (0.16.1) moved or deleted before: it comes back, whatever a pattern says
+            now = went or next((o.key for o in self.at.kinds.values() if v in o.values and machines(o.key) is not machines(key)), "")
+            if now and now in self.at.kinds and v in self.at.kinds[now].values:
+                self.place([f"{now}/{v}"], key, why)
+                said.append(f"{n}: {title.lower()}, no more {self.at.kinds[now].named.lower()}")
+                continue
+            e = self.data["names"].setdefault(f"{key}/{v}", {})
+            for x in ("hide", "kind", "beside"):
+                e.pop(x, None)
+            e.update({**({"kind": key} if went is not None else {"added": True}), "as": n, **self.sign, **({"why": _line(why)} if _line(why) else {})})
+            self.fresh[(key, v)] = (f"{key}/{v}", n)
+            new.append(n)
         if (self.data["kinds"].get(key) or {}).get("hide"):
             self.data["kinds"][key].pop("hide")
-        self.said = f"{title}: {', '.join(n for n in some if n not in there)[:200]} added"
+        self.main = self.main or [(key, bare(n)) for n in some if n not in there]
+        said = ([f"{title}: {', '.join(new)[:200]} added"] if new else []) + said[:5]
+        for x in links or []:
+            for n in (n for n in some if n not in there):
+                self.link(f"{key}/{n}", x.get("b"), x.get("says"), x.get("why"), new=x.get("new"))
+            said.append(self.said if len(some) == 1 else f"each {_line(x.get('says')) or 'goes with'} {self.linked}")
+        self.said = "; ".join(said)
 
     def make(self, title: Any, column: Any = 2, source: Any = "", names: Any = "", **_x: Any) -> None:
         """A kind of things of its own: from a label or a field of the data, or by names written here."""
@@ -509,15 +671,18 @@ class Change:
             if not db.session.query(KObject.id).filter(KObject.kind.in_(("label", "field")), KObject.name == source, KObject.gone_at.is_(None), KObject.source_id.in_(self.viewer.sources or {-1})).first():
                 raise Refused(f"No label and no field is named \u201c{source}\u201d.")
         key = E.plain_name(E.title_of(source) if source else title) or "kind"
-        if any(norm(k.named) == norm(title) for k in self.at.kinds.values()) or key in self.at.kinds or any(E.plain_name(label) == key for _c, label, _n in E.FAMILIES):
+        if any(norm(k.named) == norm(title) for k in self.at.kinds.values()) or key in self.at.kinds:
             raise Refused(f"\u201c{title}\u201d is already a kind of the map: add its names to it.")
         self.data["kinds"][key] = {"title": title, "column": self.column(column), **({"from": source} if source else {"added": True}), **self.sign}
         if str(names or "").strip():
-            self.hand.kinds.setdefault(key, self.data["kinds"][key])
+            was = self.hand.kinds.get(key)
+            self.hand.kinds[key] = self.data["kinds"][key]
             try:
                 self.add(key, names)
             finally:
                 self.hand.kinds.pop(key)
+                if was is not None:
+                    self.hand.kinds[key] = was
         self.said = f"{title}: a new kind" + (f", from {source}" if source else "")
 
     @staticmethod
@@ -555,16 +720,46 @@ class Change:
         self.data["holders"][key] = {**({"hide": True} if hide else {"kind": to}), **self.sign}
         self.said = f"{'The field' if how == 'field' else 'The label'} {_line(name)}: " + ("not on the map" if hide else title.lower())
 
-    def link(self, a: Any, b: Any, says: Any = "", why: Any = "", hide: bool = False, **_x: Any) -> None:
-        """Two things, or two kinds, and what one does with the other; or no link between them, whatever the data show."""
+    def link(self, a: Any, b: Any, says: Any = "", why: Any = "", hide: bool = False, new: Any = None, **_x: Any) -> None:
+        """Two things, or two kinds, and what one does with the other; or no link between them, whatever the data show. `new`: {"kind",
+        "name"}: the other one is not on the map yet, it is added with its link (0.16.1)."""
+        if new and not hide:
+            key, name = self.kind(new.get("kind"))[0], _line(new.get("name"), 80)
+            if not name:
+                raise Refused("Write the name of what is linked.")
+            if not (key in self.at.kinds and self._holds(key, name)) and (key, self._bare(name)) not in self.fresh:
+                self.add(key, [name], why)
+            b = f"{key}/{name}"
         (ra, na), (rb, nb) = self.end(a), self.end(b)
         if ra == rb and "/" in ra:
             raise Refused("A thing is not linked to itself.")
-        same = [x for x in self.data["links"] if {where(self.at, str(x["a"])) or x["a"], where(self.at, str(x["b"])) or x["b"]} == {where(self.at, ra), where(self.at, rb)}]
+        same = [x for x in self.data["links"] if {where(self.at, str(x["a"])) or x["a"], where(self.at, str(x["b"])) or x["b"]} == {where(self.at, ra) or ra, where(self.at, rb) or rb}]
         says = _line(says, 60) or "goes with"
         self.data["links"] = [x for x in self.data["links"] if x not in same]
         self.data["links"].append({"a": ra, "b": rb, **({"hide": True} if hide else {"says": says}), **({"why": _line(why)} if _line(why) else {}), **self.sign})
-        self.said = f"{na} and {nb}: no link" if hide else f"{na} {says} {nb}"
+        self.said, self.linked = f"{na} and {nb}: no link" if hide else f"{na} {says} {nb}", nb
+
+    @staticmethod
+    def _bare(name: str) -> str:
+        from supagent.light.entities import bare
+
+        return bare(name)
+
+    def _holds(self, key: str, name: str) -> bool:
+        return self._bare(name) in self.at.kinds[key].values
+
+    def answer(self, kind: Any, mark: Any, yes: bool = False, **_x: Any) -> None:
+        """What the learning asked after a change ("these too?"): yes, they are; or no, and it is not asked again (0.16.1)."""
+        ask = next((x for x in self.at.what.asks if (x["from"], x["mark"]) == (str(kind), str(mark))), None) if self.at.what else None
+        if ask is None:
+            raise Refused("This is not asked any more.")
+        if yes:
+            self.place([f"{ask['from']}/{n}" for n in ask["names"]], ask["to"], hide=not ask["to"], why=ask["why"])
+            return
+        e = self.data["kinds"].setdefault(ask["from"], {})
+        e["no"] = list(dict.fromkeys([*(e.get("no") or []), ask["mark"]]))[-200:]
+        e.update(self.sign)
+        self.said = f"{ask['said']}: no"
 
     def forget(self, part: Any, key: Any, **_x: Any) -> None:
         """What was said is taken back: the data's own word again."""
@@ -575,13 +770,14 @@ class Change:
         if PARTS[row["part"]] is dict:
             gone = self.data[row["part"]].pop(row["key"])
             if row["part"] == "kinds" and gone.get("added"):   # its names had no other place
-                self.data["names"] = {k: e for k, e in self.data["names"].items() if not (k.startswith(f"{row['key']}/") and e.get("added")) and e.get("kind") != row["key"]}
+                self._unmake(row["key"])
         else:
             self.data[row["part"]] = [x for x in self.data[row["part"]] if _id(x) != row["key"]]
         self.said = f"Taken back: {row['text']}"
 
 
-OPS = {"place": "place", "like": "pattern", "describe": "describe", "add": "add", "new_kind": "make", "kind": "kind_as", "holder": "holder", "link": "link", "forget": "forget"}
+OPS = {"place": "place", "confirm": "confirm", "like": "pattern", "describe": "describe", "add": "add", "new_kind": "make", "kind": "kind_as", "holder": "holder", "link": "link", "forget": "forget",
+       "rename": "rename", "thing": "thing_as", "delete": "delete", "answer": "answer"}
 
 
 def _id(x: dict[str, Any]) -> str:
@@ -595,20 +791,63 @@ def change(body: dict[str, Any], username: str) -> dict[str, Any]:
     op = OPS.get(str(body.get("op") or ""))
     if op is None:
         raise Refused(f"op: one of {', '.join(OPS)}")
+    if isinstance(body.get("match"), dict):                    # (0.16.1) all that the filters of the list of names show
+        from supagent.light import listing
+
+        body = {**{k: v for k, v in body.items() if k != "match"}, "refs": listing.refs(username, body["match"], AT_ONCE)}
     for turn in (0, 1):                                        # someone saved at the same moment: once more, on theirs
         c = Change(current(True), E.atlas(), E.Viewer(username), username)
         try:
             getattr(c, op)(**{k: v for k, v in body.items() if k != "op"})
         except TypeError as ex:
             raise Refused(f"{body['op']}: something is missing ({str(ex).rpartition(':')[2].strip()})") from ex
+        if getattr(c, "same", False) and op in ("describe", "thing_as"):      # (0.16.1) no version for nothing
+            return {"said": c.said, "version": int(c.hand.version.partition(":")[2] or 0), "same": True}
         if len(c.data["names"]) > NAMES:
             raise Refused(f"More than {NAMES:,} names said one by one: use a pattern (*_proxy_*).")
         try:
-            return save(c.data, c.said, username, c.hand.version)
+            return {**save(c.data, c.said, username, c.hand.version), **_after(c, op, body)}
         except Meanwhile:
             if turn:
                 raise Refused("Someone else is changing the map: try again.") from None
     raise AssertionError                                       # pragma: no cover
+
+
+def _after(c: Change, op: str, body: dict[str, Any]) -> dict[str, Any]:
+    """Where the page goes after a change, and what the learning makes of it at once (0.16.1): the names that follow, what it asks."""
+    from supagent.light import entities as E
+
+    before = c.at.what
+    at = E.atlas()
+    out: dict[str, Any] = {}
+    refs = body.get("refs") if isinstance(body.get("refs"), list) else [body.get("ref") or body.get("refs")]
+    if op in ("place", "thing_as", "rename", "delete") and len(refs) == 1 and refs[0]:
+        key, _s, value = where(at, _line(refs[0], 300)).partition("/")
+        k = at.kinds.get(key)
+        gone = _line(refs[0], 300).partition("/")
+        out["ref"] = f"{key}/{k.values[value]}" if k is not None and value in k.values else key if k is not None and not gone[2] else gone[0] if gone[2] and gone[0] in at.kinds else ""
+    elif op in ("add", "make"):
+        first = next(((k, v) for k, v in c.main if k in at.kinds and v in at.kinds[k].values), None)
+        out["ref"] = f"{first[0]}/{at.kinds[first[0]].values[first[1]]}" if first and len(c.main) == 1 else first[0] if first else ""
+    if before is not None and at.what is not None:
+        old = {n for x in before.follow for n in x["names"]}
+        new = [n for x in at.what.follow for n in x["names"] if n not in old]
+        if new:
+            out["followed"] = f"{len(new)} other name{'s' if len(new) > 1 else ''} written the same way follow{'s' if len(new) == 1 else ''}: {', '.join(new[:4])}" + ("\u2026" if len(new) > 4 else "")
+        known = {(x["from"], x["mark"]) for x in before.asks}
+        ask = next((x for x in at.what.asks if (x["from"], x["mark"]) not in known and x["of"] > 1), None)      # (one example: in the list only)
+        if ask is not None:
+            out["ask"] = {k: ask[k] for k in ("from", "mark", "said", "why")}
+    return out
+
+
+def learned(at: Any, viewer: Any) -> dict[str, Any]:
+    """What the learning made of the corrections: the names that followed them, and what it asks, for the list of the changes."""
+    if at.what is None:
+        return {"followed": [], "asks": []}
+    may = {k.key for k in at.kinds.values() if viewer.kind(k)}
+    return {"followed": [{"to": x["to"], "label": x["label"], "names": x["names"][:200], "why": x["why"]} for x in at.what.follow if x["to"] in may],
+            "asks": [{k: x[k] for k in ("from", "mark", "said", "why")} | {"names": x["names"][:200]} for x in at.what.asks if x["from"] in may]}
 
 
 class Meanwhile(Exception):
@@ -651,7 +890,10 @@ def restore(number: int, by: str, live: int = 0) -> dict[str, Any]:
     if number and v is None:
         raise Refused(f"There is no version {number}.")
     data = check(yaml.safe_load(v.content or "")) if v is not None else {}
-    said = f"Back to version {number}" + (f" ({_line(data.get('said'), 120)})" if data.get("said") else "") if number else "Everything said by hand taken back"
+    then = _line(data.get("said"), 400)
+    while (m := re.match(r"Back to version \d+ \((.*)\)$", then)):      # (an undo of an undo: what it was, once)
+        then = m.group(1)
+    said = f"Back to version {number}" + (f" ({then[:120]})" if then else "") if number else "Everything said by hand taken back"
     return save({p: data.get(p) or PARTS[p]() for p in PARTS}, said, by, f"{row[0]}:{db.session.query(Entry.version).filter(Entry.id == row[0]).scalar()}")
 
 
@@ -683,19 +925,20 @@ def listed(hand: Edits, at: Any) -> list[dict[str, Any]]:
         e = hand.names.get(ref) or {}
         now = where(at, ref)
         k = at.kinds.get(now.partition("/")[0])
-        return str(e.get("as") or (k.values.get(now.partition("/")[2]) if k is not None and "/" in now else "") or (kind(ref).capitalize() if "/" not in ref and ":" not in ref else re.split(r"[/:]", ref, maxsplit=1)[-1]))
+        return str(e.get("title") or e.get("as") or (k.values.get(now.partition("/")[2]) if k is not None and "/" in now else "") or (kind(ref).capitalize() if "/" not in ref and ":" not in ref else re.split(r"[/:]", ref, maxsplit=1)[-1]))
     out = []
 
     def row(part: str, key: str, e: dict[str, Any], text: str, ref: str = "", lost: bool = False) -> None:
         out.append({"part": part, "key": key, "text": text, "why": str(e.get("why") or ""), "by": str(e.get("by") or ""), "at": str(e.get("at") or "").replace("T", " ")[:16], "ref": ref, "lost": lost})
     for key, e in hand.names.items():
         own, now = key.partition("/")[0], where(at, key)
-        said = ["not on the map"] if e.get("hide") else [f"added to {kind(own)}"] if e.get("added") else [f"{kind(e['kind'])}" + (", confirmed" if e["kind"] == own else f", not {kind(own)}")] if e.get("kind") else []
+        said = ["not on the map"] if e.get("hide") else [f"added to {kind(str(e.get('kind') or own))}"] if e.get("added") else [f"{kind(e['kind'])}" + (", confirmed" if e["kind"] == own else f", not {kind(own)}")] if e.get("kind") else []
+        said += [f"{'first written' if e.get('added') else 'in the data'} {e.get('as') or key.partition('/')[2]}"] if e.get("title") else []
         said += [f"{x} {len(e[p])}" for p, x in (("fields", "fields:"), ("metrics", "metrics to check:")) if e.get(p)] + ([f"also called {', '.join(e['also'])}"] if e.get("also") else []) + (["described"] if e.get("about") else [])
         row("names", key, e, f"{name(key)}: {', '.join(said) or 'as the data say'}", _shown(at, now), not now and not (e.get("hide") and tuple(key.split("/", 1)) in at.gone))
     for key, e in hand.kinds.items():
         said = [x for x in ("a kind of its own" if e.get("added") else f"from {e['from']}" if e.get("from") else "", "not on the map" if e.get("hide") else "", "always drawn" if e.get("pin") else "",
-                            f"called {e['title']}" if e.get("title") and not e.get("added") else "", f"metrics to check: {len(e['metrics'])}" if e.get("metrics") else "", "described" if e.get("about") else "") if x]
+                            f"called {e['title']}" if e.get("title") and not e.get("added") else "", f"metrics to check: {len(e['metrics'])}" if e.get("metrics") else "", "described" if e.get("about") else "", f"{len(e['no'])} question{'s' if len(e['no']) > 1 else ''} answered no" if e.get("no") else "") if x]
         row("kinds", key, e, f"{kind(key).capitalize()}: {', '.join(said) or 'its place'}", key if key in at.kinds else "", key not in at.kinds and not e.get("hide"))
     for key, e in hand.holders.items():
         row("holders", key, e, f"The {key.replace(':', ' ', 1)}: {'not on the map' if e.get('hide') else 'holds ' + kind(str(e.get('kind')))}")

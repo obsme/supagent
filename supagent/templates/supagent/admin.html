@@ -18,7 +18,9 @@
     <div class="fields" data-group="light map reports"></div>
     <div class="boards-state" id="boards-state"></div>
     <div class="actions"><button type="button" class="btn primary" data-save="light map reports">Save</button>
-      <button type="button" class="btn" id="boards-refresh">Refresh the dashboards</button><span id="boards-result" class="result" role="status"></span></div>
+      <button type="button" class="btn" id="boards-refresh">Refresh the dashboards</button>
+      {% if light %}<a class="btn" data-go="dashboards" href="#">Choose the dashboards</a>
+      <a class="btn" id="go-names" data-go="names" href="#">Names to confirm</a>{% endif %}<span id="boards-result" class="result" role="status"></span></div>
   </section>
   <section class="card" id="sec-llm">
     <div class="sec-head"><h2>LLM</h2><button type="button" class="info" aria-controls="x-llm" aria-label="About the LLM">i</button></div>
@@ -27,15 +29,18 @@
       when the middleware asks for one), renewed before it expires.</div>
     <div class="fields" data-group="llm"></div>
     <div class="actions"><button type="button" class="btn primary" data-save="llm">Save</button>
-      <button type="button" class="btn" id="test-llm">Test the LLM</button><span id="llm-result" class="result"></span></div>
+      <button type="button" class="btn" id="test-llm">Test the LLM</button>
+      {% if light %}<a class="btn" href="{{ url_for('AdminView.usage') }}">What it was used for</a>{% endif %}<span id="llm-result" class="result"></span></div>
   </section>
+  {% if light %}<details class="more-settings" id="sources-settings">
+    <summary>Connections: Grafana, Kibana, the wiki</summary>{% endif %}
   <section class="card" id="sec-grafana">
     <div class="sec-head"><h2>Grafana</h2><button type="button" class="info" aria-controls="x-grafana" aria-label="About Grafana">i</button></div>
     <div class="explain" id="x-grafana">The team's Grafana, read through its MCP server (mcp-grafana run with -t streamable-http, on a host
       that reaches Grafana; the Python package mcp where Superset runs, from the delivery's grafana-wheels folder). Off
-      until the MCP server's address is set. The agent reads the dashboards, the alert rules and who they reach, explains
+      until the MCP server's address is set. {% if light %}Which of its dashboards the chat looks at: Choose the dashboards, above.{% else %}The agent reads the dashboards, the alert rules and who they reach, explains
       them in the learning and watches them in investigations; it drafts alert rules and dashboards only when writes are
-      on, and an admin approves each one in To review. Which dashboards it reads: Data dictionary, Documents and sites.</div>
+      on, and an admin approves each one in To review. Which dashboards it reads: Data dictionary, Documents and sites.{% endif %}</div>
     <div class="fields" data-group="grafana"></div>
     <div class="actions"><button type="button" class="btn primary" data-save="grafana">Save</button>
       <button type="button" class="btn" data-test-source="grafana">Test the connection</button><span id="grafana-result" class="result"></span></div>
@@ -43,14 +48,25 @@
   <section class="card" id="sec-osd">
     <div class="sec-head"><h2>Kibana / OpenSearch Dashboards</h2><button type="button" class="info" aria-controls="x-osd" aria-label="About OpenSearch Dashboards">i</button></div>
     <div class="explain" id="x-osd">OpenSearch Dashboards 2.19 or 3.8, read through its saved objects API (GET requests only): its address
-      with its base path, a user that may read the saved objects of the tenant. Off until the address is set. The
+      with its base path, a user that may read the saved objects of the tenant. Off until the address is set. {% if light %}The
+      chat computes what a visualization shows on its index. Which of its dashboards it looks at: Choose the dashboards, above.{% else %}The
       agent reads each dashboard's visualizations (what they compute, on which index pattern), explains them in the
       learning and computes the same on the index with its SQL tools. Which dashboards it reads: Data dictionary,
-      Documents and sites.</div>
+      Documents and sites.{% endif %}</div>
     <div class="fields" data-group="osd"></div>
     <div class="actions"><button type="button" class="btn primary" data-save="osd">Save</button>
       <button type="button" class="btn" data-test-source="osd">Test the connection</button><span id="osd-result" class="result"></span></div>
   </section>
+  <section class="card" id="sec-docs">
+    <div class="sec-head"><h2>Wiki page and documents</h2><button type="button" class="info" aria-controls="x-docs-settings" aria-label="About the wiki page">i</button></div>
+    <div class="explain" id="x-docs-settings">A page added in {% if light %}Teach{% else %}the Data dictionary (Documents and sites){% endif %} is read again every few days, and
+      the chat uses what it says about the names in an answer. With &ldquo;Only the page added&rdquo;, the pages under it and the pages it
+      links to are never read.</div>
+    <div class="fields" data-group="docs"></div>
+    <div class="actions"><button type="button" class="btn primary" data-save="docs">Save</button>
+      <a class="btn" data-go="{{ 'teach' if light else 'docs' }}" href="#">Add or see the pages</a></div>
+  </section>
+  {% if light %}</details>{% endif %}
   <section class="card" id="sec-learn">
     <div class="sec-head"><h2>Daily learning</h2><button type="button" class="info" aria-controls="x-learn" aria-label="About the daily learning">i</button></div>
     <div class="explain" id="x-learn">{% if light %}Every day at the chosen hour: the dashboards of each system, then the name, type and unit of
@@ -65,17 +81,10 @@
       <button type="button" class="btn" id="learn-now">Learn now</button>
       <button type="button" class="btn" id="classify-now"{% if light %} hidden{% endif %} title="The categories only: the values read in the data's fields, the knowledge items that changed classified by the LLM, the interactions the documents state">Classify now</button>
       <button type="button" class="btn stop" id="learn-stop" hidden>Stop</button><span id="learn-result" class="result"></span></div>
+    {% if light %}<details class="more-settings" id="runs-box"><summary id="runs-last">The runs, with their steps</summary>{% endif %}
     <div class="table-wrap"><table class="grid" id="runs"><thead><tr><th>Run</th><th>Why</th><th>Started</th><th>Duration</th><th>Status</th><th class="num">Changes</th><th>Summary</th></tr></thead><tbody></tbody></table></div>
     <div class="pager" id="runs-pager" hidden></div>
-  </section>
-  <section class="card" id="sec-docs">
-    <div class="sec-head"><h2>Wiki page and documents</h2><button type="button" class="info" aria-controls="x-docs-settings" aria-label="About the wiki page">i</button></div>
-    <div class="explain" id="x-docs-settings">A page added in the Data dictionary (Documents and sites) is read again every few days, and
-      the chat uses what it says about the names in an answer. With &ldquo;Only the page added&rdquo;, the pages under it and the pages it
-      links to are never read.</div>
-    <div class="fields" data-group="docs"></div>
-    <div class="actions"><button type="button" class="btn primary" data-save="docs">Save</button>
-      <a class="btn" id="go-docs-page" href="#">Add or see the pages</a></div>
+    {% if light %}</details>{% endif %}
   </section>
   <details class="more-settings" id="more-settings">
     <summary>More settings: backups, agent, files and e-mails, search</summary>
@@ -153,13 +162,15 @@
   </section>
   <section class="card" id="sec-knowledge">
     <div class="sec-head"><h2>Knowledge</h2><button type="button" class="info" aria-controls="x-knowledge" aria-label="About the knowledge">i</button></div>
-    <div class="explain" id="x-knowledge">The catalog, the team memory, the documents and sites, the categories and the system map are
-      edited in the Data dictionary, next to what waits for an admin's review.</div>
+    <div class="explain" id="x-knowledge">{% if light %}What the chat was taught is in Teach; what is linked to what, in the Map. The Data dictionary shows everything that was
+      learned, table by table and field by field, and the catalog as text: for a specialist.{% else %}The catalog, the team memory, the documents and sites, the categories and the system map are
+      edited in the Data dictionary, next to what waits for an admin's review.{% endif %}</div>
     <div class="actions">
-      <a class="btn primary" id="go-review" href="#">What waits for review</a>
-      <a class="btn" id="go-catalog" href="#">Catalog</a>
-      <a class="btn" id="go-memory" href="#">Team memory</a>
-      <a class="btn" id="go-docs" href="#">Documents and sites</a>
+      {% if not light %}<a class="btn primary" id="go-review" data-go="review" href="#">What waits for review</a>{% endif %}
+      {% if light %}<a class="btn primary" data-go="teach" href="#">Teach</a>
+      <a class="btn" href="{{ url_for('KnowledgeView.index') }}">Data dictionary</a>{% else %}<a class="btn" data-go="catalog" href="#">Catalog</a>
+      <a class="btn" data-go="memory" href="#">Team memory</a>
+      <a class="btn" data-go="docs" href="#">Documents and sites</a>{% endif %}
     </div>
   </section>
   </details>

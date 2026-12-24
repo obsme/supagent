@@ -19,6 +19,7 @@ from __future__ import annotations
 import datetime as dt
 import logging
 import math
+import os
 import re
 import threading
 import time
@@ -162,6 +163,16 @@ class Atlas:
     also: dict[str, str] = field(default_factory=dict)                               # another name of a thing -> its ref
     links: dict[str, list[tuple[dict[str, Any], str, bool]]] = field(default_factory=dict)      # ref -> [(link, the other end, it is said of this one)]
     cut: set[frozenset[str]] = field(default_factory=set)                            # the kinds between which no link is drawn
+    titles: dict[tuple[str, str], str] = field(default_factory=dict)                 # (0.16.1) (kind, name) -> as people call it here
+    typed: set[str] = field(default_factory=set)                                     # the names that no source shows: only written by hand
+    data: str = ""                                                                   # what the tables were when it was made
+    base: Any = None                                                                 # what was read in them: a change by hand reads nothing again
+
+    def item(self, k: Kind, written: str, **more: Any) -> dict[str, Any]:
+        """A name for the page and the LLM: as people call it, and beside it the one the data have when it is another."""
+        v = bare(written)
+        title = self.titles.get((k.key, v))
+        return {"name": title or written, "ref": f"{k.key}/{written}", **({"in_data": written} if title and v not in self.typed else {}), **more}
 
     def of(self, value: str) -> list[Kind]:
         v = bare(value)
@@ -405,20 +416,15 @@ def _copies(holders: list[Holder]) -> list[Holder]:
     return [replace(h, values=dict(h.values), proof=None, role="") for h in holders]
 
 
-def _read(signature: str) -> dict[str, Any]:
-    """What the build reads in the tables, kept while they do not change: a change made by hand is on the map at once (0.16.0)."""
+def _read() -> dict[str, Any]:
+    """What the build reads in the tables. Kept with the map: a change made by hand is on it at once (0.16.0)."""
     from supagent.models import BoardCard
 
-    key = (signature, frozenset(asked_for()))
-    kept = _STATE.get("read")
-    if signature and kept is not None and kept["key"] == key:
-        return kept
     holders, held = _holders()
     spread = known_indices().spread                           # (a panel on logs-* shows the index logs-app-*)
     cards = [(cid, [str(u) for u in spread(uses)], labels_used(spec)) for cid, uses, spec in db.session.query(
         BoardCard.id, BoardCard.uses, BoardCard.spec).filter(BoardCard.panel != "")]
-    _STATE["read"] = {"key": key, "holders": holders, "held": held, "cards": cards}
-    return _STATE["read"]
+    return {"holders": holders, "held": held, "cards": cards, "asked": asked_for()}
 
 
 def _called(h: Holder, hand: Any) -> tuple[int, str] | None:
@@ -431,11 +437,11 @@ def _called(h: Holder, hand: Any) -> tuple[int, str] | None:
     return family or (int(e["column"]) if str(e.get("column", "")).isdigit() else 2, str(e.get("title") or key))
 
 
-def build(signature: str = "", hand: Any = None) -> Atlas:
+def build(signature: str = "", hand: Any = None, base: dict[str, Any] | None = None) -> Atlas:
     t0 = time.time()
     hand = hand if hand is not None else edits.current(True)
-    at = Atlas(signature=f"{signature}|{hand.version}", hand=hand)
-    base = _read(signature)
+    base = base or _read()
+    at = Atlas(signature=f"{signature}|{hand.version}", hand=hand, data=signature, base=base)
     holders, held = [h for h in _copies(base["holders"]) if not hand.holder(h.how, h.name, h.parent).get("hide")], base["held"]
     for h in holders:
         h.called = _called(h, hand)
@@ -451,6 +457,8 @@ def build(signature: str = "", hand: Any = None) -> Atlas:
                 k.doubt -= set(h.values)
     sorting.place(kinds, at.what)
     edits.on_kinds(hand, at, kinds)
+    typed = {v for k in kinds for h in k.holders if h.how == "hand" for v in h.values}
+    at.typed = {v for v in typed if not any(v in h.values for k in kinds for h in k.holders if h.how != "hand")}
     kind_of: dict[tuple[str, int, str, str], tuple[Kind, Holder]] = {}
     for k in kinds:
         for h in (h for h in k.holders if not h.apart):
@@ -535,12 +543,15 @@ def build(signature: str = "", hand: Any = None) -> Atlas:
             k.score = 0.0
         if names & wanted or k.hand.get("pin"):
             k.score += 100
+        if k.hand.get("added"):                               # (0.16.1: a name put there by hand is never lost with its kind)
+            k.score = max(k.score, 1.0)
         if k.hand.get("hide"):
             k.score = 0.0
     at.kinds = {k.key: k for k in sorted(kinds, key=lambda k: (-k.score, k.label)) if k.score > 0}
     at.ties = {key: t for key, t in at.ties.items() if t.a in at.kinds and t.b in at.kinds}
     edits.on_ties(hand, at)
-    at.shown = list(at.kinds)[:max(3, int(setting("map.kinds", KINDS_SHOWN) or KINDS_SHOWN))]
+    most = max(3, int(setting("map.kinds", KINDS_SHOWN) or KINDS_SHOWN))
+    at.shown = list(dict.fromkeys([*list(at.kinds)[:most], *[k for k, x in at.kinds.items() if x.hand.get("added")][:6]]))
     db.session.commit()
     at.seconds = round(time.time() - t0, 2)
     log.info("supagent: the map: %d kinds, %d links between them, %.1f s", len(at.kinds), len(at.ties), at.seconds)
@@ -548,30 +559,91 @@ def build(signature: str = "", hand: Any = None) -> Atlas:
 
 
 _LOCK = threading.Lock()
-_STATE: dict[str, Any] = {"atlas": None, "checked": 0.0}
+_STATE: dict[str, Any] = {"atlas": None, "checked": 0.0, "thread": None, "failed": False, "pid": 0}
+CHECK_S = 30
 
 
 def _signature() -> str:
-    from supagent.light import finder, inventory
+    from supagent.light import finder, inventory, texts
 
-    return "|".join(str(x) for x in (finder._signature(), inventory.signature(), *(setting(k, "") for k in ("map.show", "map.hide", "map.kinds"))))
+    return "|".join(str(x) for x in (finder._signature(), inventory.signature(), texts.stamp(), *(setting(k, "") for k in ("map.show", "map.hide", "map.kinds"))))
 
 
 def atlas(fresh: bool = False) -> Atlas:
-    """The map in memory, built again when the dictionary or the dashboards changed (looked at every 30 seconds), or when a person
-    changed it (at once)."""
+    """The map in memory. What a person changed is on it at once; when the dictionary, the dashboards or the documents changed (looked at
+    every 30 seconds) it is made again in the background, and nobody waits for it (0.16.1). `fresh`: made now (the learning)."""
     at, hand = _STATE["atlas"], edits.current(fresh)
-    if at is not None and not fresh and at.hand.version == hand.version and time.time() - _STATE["checked"] < 30:
+    if at is not None and not fresh and at.hand.version == hand.version:
+        if time.time() - _STATE["checked"] >= CHECK_S:
+            _STATE["checked"] = time.time()
+            if at.data != _signature():
+                _later()
         return at
+    making = _STATE["thread"]
+    if at is None and not fresh and making is not None and making is not threading.current_thread():
+        making.join()                                         # (the first one is being made: not twice)
     with _LOCK:
         at = _STATE["atlas"]
-        sig = _signature()
-        if fresh:
-            _STATE["read"] = None
-        if fresh or at is None or at.signature != f"{sig}|{hand.version}":
-            at = _STATE["atlas"] = build(sig, hand)
-        _STATE["checked"] = time.time()
+        if fresh or at is None:
+            at = build(_signature(), hand)
+            _STATE["checked"] = time.time()
+        elif at.hand.version != hand.version:
+            at = build(at.data, hand, at.base if at.base["asked"] == asked_for() else None)      # (a field asked for by hand is read)
+        _STATE["atlas"] = at
         return at
+
+
+def _later(wait: float = 0.0) -> threading.Thread:
+    """The map made in the background, one at a time for a process."""
+    from flask import current_app
+
+    app = current_app._get_current_object()
+
+    def work() -> None:
+        time.sleep(wait)
+        try:
+            with app.app_context():
+                try:
+                    at = build(_signature(), edits.current(True))
+                    with _LOCK:
+                        _STATE.update(atlas=at, checked=time.time())
+                finally:
+                    db.session.remove()
+        except Exception:  # pylint: disable=broad-except   (the map in place goes on; without one, the page's own try says why)
+            _STATE["failed"] = True
+            log.warning("supagent: the map was not made again", exc_info=True)
+        finally:
+            _STATE["thread"] = None
+    with _BUILDING:
+        t = _STATE["thread"]
+        if t is None:
+            _STATE["failed"] = False
+            t = _STATE["thread"] = threading.Thread(target=work, daemon=True, name="supagent-map")
+            t.start()
+    return t
+
+
+_BUILDING = threading.Lock()
+
+
+def ready(seconds: float = 3.0) -> bool:
+    """The map is in memory, or is before `seconds`: the page says that it is being made rather than wait without a word (0.16.1)."""
+    if _STATE["atlas"] is None and not _STATE["failed"]:
+        _later().join(seconds)
+    failed, _STATE["failed"] = _STATE["failed"], False
+    return failed or _STATE["atlas"] is not None
+
+
+def warm(app: Any) -> None:
+    """The first request that a web process answers, whatever it asks for: the map and the names of the chat are made ready behind it, so
+    that nobody finds them cold (0.16.1)."""
+
+    def first() -> None:
+        if _STATE["pid"] == os.getpid():
+            return
+        _STATE["pid"] = os.getpid()
+        _later(1.0)
+    app.before_request(first)
 
 
 # --------------------------------------------------------------------------------------------- #
@@ -622,6 +694,7 @@ class Viewer:
         from supagent.security import can_use_database
 
         self.username, self.agent = username, LightAgent(username)
+        self._part: dict[int, tuple[Kind, dict[str, str]]] = {}      # (0.16.1) what of a kind this person sees, made once: thousands of names are confirmed at once
         self.sources = set()
         for sid, did in db.session.query(Source.id, Source.database_id).all():
             d = db.session.get(Database, did) if did else None
@@ -636,11 +709,14 @@ class Viewer:
     def values(self, k: Kind) -> dict[str, str]:
         if all(h.source in self.sources for h in k.holders):
             return k.values
+        if id(k) in self._part:
+            return self._part[id(k)][1]
         out: dict[str, str] = {}
         for h in k.holders:
             if h.source in self.sources:
                 for v, w in h.values.items():
                     out.setdefault(v, PORT.sub("", w))
+        self._part[id(k)] = (k, out)
         return out
 
     def total(self, k: Kind) -> int:
@@ -792,8 +868,9 @@ def _read_pair(via: Via, own: str, other: str, value: str, moment: dt.datetime) 
     return rows, bool(more), "documents", f"index {via.parent}" + (f", last {'24 hours' if days == 1 else f'{days} days'}" if days else "")
 
 
-def near(viewer: Viewer, k: Kind, value: str, seconds: float | None = None) -> list[Near]:
-    """What this value is seen with, kind by kind, at the same time and under one time limit."""
+def near(viewer: Viewer, k: Kind, value: str, seconds: float | None = None, asks: bool = True) -> list[Near] | None:
+    """What this value is seen with, kind by kind, at the same time and under one time limit. `asks` False: the sources are asked for
+    nothing, None when something is not in memory (0.16.1: the page draws the thing at once, and its neighbours when they come)."""
     from flask import current_app
 
     from supagent.agent import now
@@ -838,6 +915,9 @@ def near(viewer: Viewer, k: Kind, value: str, seconds: float | None = None) -> l
                 todo.append((Near(other, back if left else fwd, left, proof=tie.proof, why=tie.why), ways[:2]))
     todo.sort(key=lambda x: (x[0].kind is not k, x[0].proof.level == evidence.WEAK, -x[0].kind.score))
     todo = todo[:7]
+    if not asks and not all((hit := _PAIRS.get((viewer.username, via.how, via.source, via.parent, own, its, written, slot))) is not None and time.time() - hit[0] < KEEP_SECONDS
+                            for _n, ways in todo for via, own, its, written in ways[:1]):
+        return None
     app = current_app._get_current_object()
     db.session.commit()
 
@@ -925,8 +1005,7 @@ def _seen_with(viewer: Viewer, st: States, kind: Kind, verb: str, rows: list[tup
     every = len(rows) >= 8 and len(rows) >= SHARED * total
     whole = sum(c for _x, c in n.rows) or 1.0
     even = len(rows) >= 6 and max(c for _x, c in rows) <= 1.5 * sum(c for _x, c in rows) / len(rows)      # as much with each: no share to tell
-    items = [{"name": name, "ref": f"{kind.key}/{name}", "count": int(c), "share": round(100 * c / whole, 1),
-              "state": st.of(bare(name))} for name, c in rows]
+    items = [atlas().item(kind, name, count=int(c), share=round(100 * c / whole, 1), state=st.of(bare(name))) for name, c in rows]
     flagged = [x for x in items[ITEMS:] if x["state"]][:3]      # one in trouble is named though it is not of the first
     return {"kind": kind.key, "label": kind.named, "verb": verb, "left": n.left, "total": len(rows), "of": total, "all": every, "even": even, "more": n.more,
             "items": items[:ITEMS] + flagged, "unit": n.unit, "where": n.where, "error": n.error, "proof": n.proof.to_json(), "proof_fr": n.proof.said(True),
@@ -960,11 +1039,13 @@ def _by_hand(viewer: Viewer, at: Atlas, st: States, some: list[tuple[dict[str, A
             label, ref = k.named, f"{key}/{name}" if v else key
         if not name:
             continue
+        item = at.item(k, name) if v and k is not None else {"name": name, "ref": ref}
+        name = item["name"]
         verb = says if mine else edits.back(says)
         proof = edits.proof(x, f"{me} {says} {name}" if mine else f"{name} {says} {me}")
         g = out.setdefault((label, verb), {"kind": key if k is not None else "", "label": label, "verb": verb, "left": not mine, "total": 0, "of": 0, "all": False, "even": True, "more": False, "items": [],
                                            "unit": "", "where": "", "error": "", "proof": proof.to_json(), "proof_fr": proof.said(True), "by_hand": True})
-        g["items"].append({"name": name, "ref": ref, "count": 1, "share": 100.0, "state": st.of(bare(name)) if v else ""})
+        g["items"].append({**item, "count": 1, "share": 100.0, "state": st.of(v) if v else ""})
         g["total"] = g["of"] = len(g["items"])
         if 1 < len(g["items"]) <= 4:                           # (their reasons, while they can be read)
             g["proof"]["why"] += f"; {proof.why}"
@@ -984,8 +1065,9 @@ def _fields(viewer: Viewer, at: Atlas, e: dict[str, Any]) -> list[dict[str, str]
     return out
 
 
-def about(ref: str, username: str) -> dict[str, Any] | None:
-    """One thing: "pools/POOL_03" (a kind and a value), "pools" (a kind), "metric:up", "index:jobs", "board:grafana:prod"."""
+def about(ref: str, username: str, asks: bool = True) -> dict[str, Any] | None:
+    """One thing: "pools/POOL_03" (a kind and a value), "pools" (a kind), "metric:up", "index:jobs", "board:grafana:prod". `asks` False:
+    what is in memory, at once, with "pending" when the sources must still be asked for its neighbours (0.16.1)."""
     viewer, at = Viewer(username), atlas()
     if ref.startswith(("metric:", "index:")):
         return _data(viewer, at, *ref.split(":", 1))
@@ -1005,26 +1087,32 @@ def about(ref: str, username: str) -> dict[str, Any] | None:
     written = values.get(v)
     if written is None:
         return None
+    title = at.titles.get((k.key, v)) or written
     mine_ = at.links.get(f"{k.key}/{v}") or []
-    no = {other for x, other, _f in mine_ if x.get("hide")}
+    no = {other for x, other, _f in mine_ if x.get("hide")} | {other for x, other, _f in at.links.get(k.key) or [] if x.get("hide")}      # (a thing, or a whole kind)
     groups = []
-    for n in near(viewer, k, v):
+    seen = near(viewer, k, v, asks=asks)
+    for n in seen or ():
         if not n.rows and not n.error:
             continue
         for kind, rows in _by_kind(viewer, at, n):
+            if kind.key in no:
+                continue
             rows = [(name, c) for name, c in rows if f"{kind.key}/{bare(name)}" not in no]
             if rows or n.error:
                 groups.append(_seen_with(viewer, st, kind, n.verb if kind is n.kind else _does(k, kind), rows, n))
-    groups += _by_hand(viewer, at, st, mine_, written)
+    groups += _by_hand(viewer, at, st, mine_, title)
     groups.sort(key=lambda g: (not g["left"], not g["items"], g["proof"]["level"] == evidence.WEAK, g["all"]))
     shown, count = _panel_rows(viewer, k.panels)
     mine = st.odd.get(v) or []
     record = at.hand.record(at, k.key, v)[1]
-    out = {"ref": f"{k.key}/{written}", "type": "value", "title": written, "kind": k.named, "kind_ref": k.key, "groups": groups,
+    only = v in at.typed                                      # (0.16.1: no source shows it: "nothing unusual" would be made up)
+    out = {"ref": f"{k.key}/{written}", "type": "value", "title": title, "kind": k.named, "kind_ref": k.key, "groups": groups,
+           **({"in_data": written} if title != written and not only else {}), **({"pending": True} if seen is None else {}),
            "about": str(record.get("about") or ""), "fields": _fields(viewer, at, record), "also": list(record.get("also") or []), "checks": len(edits.told_to(at.hand.metrics(at, k.key, v), viewer.sources)),
            "hand": {"metrics": record.get("metrics") or [], "seen": record.get("at") or "", "added": bool(record.get("added"))},
-           "now": mine[:4], "state": st.of(v) or ("normal" if st.sure else ""), "period": st.period,
-           "panels": shown, "panels_total": count, "documents": _documents([written]),
+           "now": mine[:4], "state": st.of(v) or ("normal" if st.sure and not only else ""), "period": st.period, **({"unseen": True} if only else {}),
+           "panels": shown, "panels_total": count, "documents": _documents(list(dict.fromkeys([written, title]))) if seen is not None else [],
            "held": _held(viewer, k, v),
            # (0.16.0) offered to who says what this one is: those written the same way, as sure or as doubtful as it is, that nobody spoke of
            "alike": [f"{k.key}/{values[x]}" for x in sorted(sorting.alike(v, [x for x in values if (x in k.doubt) is (v in k.doubt) and (k.key, x) not in at.placed]))[:500]]}
@@ -1032,12 +1120,11 @@ def about(ref: str, username: str) -> dict[str, Any] | None:
     said = at.what.of(k.label, v) if at.what and all(h.source in viewer.sources for h in k.holders) else None
     known = edits.proof(at.placed[(k.key, v)]) if (k.key, v) in at.placed else said.proof if said is not None else known
     out["proof"] = known.to_json() if known else None
-    if said is not None and said.on:                          # srv-7_proxy_1: its name says its server
+    if said is not None and said.on and "servers" not in no:  # srv-7_proxy_1: its name says its server
         home = next((o for o in at.of(said.on) if o.label.split(" (")[0] == "Servers"), None)
         if home is not None:
-            name = home.values[bare(said.on)]
             groups.insert(0, {"kind": home.key, "label": home.named, "verb": "runs on", "left": False, "total": 1, "of": viewer.total(home), "all": False, "even": True, "more": False,
-                              "items": [{"name": name, "ref": f"{home.key}/{name}", "count": 1, "share": 100.0, "state": st.of(bare(name))}], "unit": "", "where": "its name", "error": "",
+                              "items": [at.item(home, home.values[bare(said.on)], count=1, share=100.0, state=st.of(bare(said.on)))], "unit": "", "where": "its name", "error": "",
                               "proof": said.proof.to_json(), "proof_fr": said.proof.said(True)})
     from supagent.light import inventory
 
@@ -1062,8 +1149,7 @@ def _held(viewer: Viewer, k: Kind, value: str = "") -> list[str]:
 
 def _kind(viewer: Viewer, at: Atlas, k: Kind, st: States) -> dict[str, Any]:
     values = viewer.values(k)
-    items = [{"name": values[v], "ref": f"{k.key}/{values[v]}", "state": st.of(v), **({"doubt": True} if v in k.doubt else {})}
-             for v in sorted(values, key=lambda v: (v not in st.odd, v in k.doubt, v))]
+    items = [at.item(k, values[v], state=st.of(v), **({"doubt": True} if v in k.doubt else {})) for v in sorted(values, key=lambda v: (v not in st.odd, (k.key, v) not in at.placed and (k.key, v) not in at.titles, v in k.doubt, v))]
     doubt = sum(1 for v in values if v in k.doubt)
     links = []
     for (a, b), t in at.ties.items():
@@ -1182,8 +1268,8 @@ def overview(username: str) -> dict[str, Any]:
         doubt = sum(1 for v in values if v in k.doubt)
         kinds.append({"kind": k.key, "label": k.named, "column": k.column, "total": max(len(values) - doubt, viewer.total(k)), "doubt": doubt, "unusual": len(mine),
                       "alert": any(x["state"] == "alert" for v in mine for x in odd[v]), "panels": len(k.panels),
-                      "examples": [values[v] for v in list(values)[:3 + doubt] if v not in k.doubt][:3]})
-        unusual += [{"name": values[v], "ref": f"{k.key}/{values[v]}", "kind": k.named, **max(odd[v], key=lambda x: x["state"] == "alert")} for v in mine]
+                      "examples": [at.item(k, values[v])["name"] for v in dict.fromkeys([*[v for v in at.hand._by if v in values and (k.key, v) in at.placed][:3], *list(values)[:3 + doubt]]) if v not in k.doubt][:3]})
+        unusual += [{**at.item(k, values[v]), "kind": k.named, **max(odd[v], key=lambda x: x["state"] == "alert")} for v in mine]
     ties = sorted((t for (a, b), t in at.ties.items() if a in keys and b in keys and a != b), key=lambda t: (t.proof.level == evidence.WEAK, -t.places))
     # every kind keeps its strongest link, then the strongest ones: never a web
     kept = [t for t in ties if t.says or t.proof.level == evidence.HAND]      # (0.16.0) what a person wrote is always drawn
@@ -1224,11 +1310,11 @@ def find(q: str, username: str, limit: int = 12, only: str = "") -> list[dict[st
         n = 0
         values = viewer.values(k)
         if q in values:
-            out.append((10.0 + min(0.9, k.score / 50), {"ref": f"{k.key}/{values[q]}", "name": values[q], "kind": k.named}))
+            out.append((10.0 + min(0.9, k.score / 50), _hit(at, k, values[q])))
         for v, w in values.items():
             s = 0.0 if v == q else 8.0 if v.startswith(q) else 6.0 if q in v else 5.0 if len(words) > 1 and all(x in v for x in words) else 0.0
             if s:
-                out.append((s + min(0.9, k.score / 50) - min(0.5, len(v) / 200), {"ref": f"{k.key}/{w}", "name": w, "kind": k.named}))
+                out.append((s + min(0.9, k.score / 50) - min(0.5, len(v) / 200), _hit(at, k, w)))
                 n += 1
                 if n >= 400:
                     break
@@ -1253,6 +1339,11 @@ def find(q: str, username: str, limit: int = 12, only: str = "") -> list[dict[st
     return best
 
 
+def _hit(at: Atlas, k: Kind, written: str, why: str = "") -> dict[str, Any]:
+    x = at.item(k, written)
+    return {**x, "kind": ", ".join(y for y in (k.named, why, f"{x['in_data']} in the data" if "in_data" in x else "") if y)}
+
+
 def _found_by_hand(viewer: Viewer, at: Atlas, q: str, only: str) -> list[tuple[float, dict[str, Any]]]:
     """The other names of the things, and what is written in their fields (0.16.0): "WEB-FRONT", "Paris"."""
     out: list[tuple[float, dict[str, Any]]] = []
@@ -1262,10 +1353,11 @@ def _found_by_hand(viewer: Viewer, at: Atlas, q: str, only: str) -> list[tuple[f
         k = at.kinds.get(key)
         name = viewer.values(k).get(v) if v and k is not None and viewer.kind(k) and only in ("", key) else None
         if name:
-            out.append((score, {"ref": f"{key}/{name}", "name": name, "kind": f"{k.named}, {why}"}))
+            out.append((score, _hit(at, k, name, why)))
+    called = {bare(t) for t in at.titles.values()}
     for other, ref in at.also.items():
         if q in other:
-            add(9.5 if q == other else 7.8, ref, f"also called {other}")
+            add(9.5 if q == other else 7.8, ref, "" if other in called else f"also called {other}")
     if len(q) > 2:
         for ref, e in at.hand.names.items():
             hit = next((f"{n}: {x}" for n, x in (e.get("fields") or {}).items() if q in norm(str(x))), None)
@@ -1284,8 +1376,8 @@ def between(a: str, b: str, username: str) -> dict[str, Any]:
             return {"found": True, "direct": True, "text": f"{one['title']} {g['verb']} {two['title']}. {g['proof']['word'].capitalize()}: {g['proof']['why']}."}
     for g in one["groups"]:
         if g["kind"] == two["kind_ref"]:
-            rows = next((n.rows for n in near(Viewer(username), atlas().kinds[one["kind_ref"]], bare(one["title"])) if n.kind.key == g["kind"]), [])
-            hit = next((c for x, c in rows if bare(x) == bare(two["title"])), None)
+            rows = next((n.rows for n in near(Viewer(username), atlas().kinds[one["kind_ref"]], bare(one.get("in_data") or one["title"])) if n.kind.key == g["kind"]), [])
+            hit = next((c for x, c in rows if bare(x) == bare(two.get("in_data") or two["title"])), None)
             if hit is not None:
                 return {"found": True, "direct": True, "text": f"{one['title']} and {two['title']} are seen together: {int(hit):,} "
                                                                f"{g['unit'] or 'series'} ({g['where']}). {g['proof']['word'].capitalize()}: {g['proof']['why']}."}
@@ -1314,10 +1406,16 @@ def _sure(x: dict[str, Any]) -> str:
     return (f" [{p['word']}: {p['why']}{said}]" if p["level"] in (evidence.WEAK, evidence.HAND) else f" [{p['word']}{said}]") if p else ""
 
 
+def _called_(i: dict[str, Any]) -> str:
+    return f"{i['name']} ({i['in_data']} in the data)" if i.get("in_data") else str(i["name"])
+
+
 def text(d: dict[str, Any], most: int = 5) -> str:
     """A thing in about 200 tokens: figures and names of the data, nothing to interpret."""
     out = [f"{d['title']}" + (f" ({d['kind']})" if d.get("kind") else f": {d.get('total', 0)} in all") +
            (f": {d['about']}" if d.get("about") else "") + (f" [{d['unit']}]" if d.get("unit") else "")]
+    if d.get("in_data"):
+        out.append(f"Its name in the data, for every query: {d['in_data']}")
     if d.get("proof"):
         out.append(f"{d['proof']['word'].capitalize()}: {d['proof']['why']}")
     if d.get("also"):
@@ -1329,6 +1427,8 @@ def text(d: dict[str, Any], most: int = 5) -> str:
         out.append(f"In the inventory {i['title']}: {i['path']}" + (f", groups {', '.join(i['groups'][:8])}" if i["groups"] else ""))
     if d.get("now"):
         out.append(f"UNUSUAL ({d['period']}): " + "; ".join(f"{x['title']}: {x['text']}" for x in d["now"][:3]))
+    elif d.get("unseen"):
+        out.append("Written by hand: no source shows it, nothing is measured for it.")
     elif d.get("state") == "normal":
         out.append(f"Nothing unusual on the production dashboards ({d['period']}).")
     for g in d.get("groups") or []:
@@ -1342,13 +1442,13 @@ def text(d: dict[str, Any], most: int = 5) -> str:
                        (f"; unusual: {', '.join(bad[:4])}" if bad else "") + (f" ({g['where']})" if g["where"] else "") + _sure(g))
         else:
             out.append(f"{g['verb'].capitalize()} {g['label'].lower()}: " + ", ".join(
-                i["name"] + (f" {i['share']:g}%" if g["unit"] and not g["even"] else "") + (" (unusual)" if i["state"] else "") for i in g["items"][:most]) +
+                _called_(i) + (f" {i['share']:g}%" if g["unit"] and not g["even"] else "") + (" (unusual)" if i["state"] else "") for i in g["items"][:most]) +
                 (f" and {g['total'] - most} more{', evenly' if g['even'] else ''}" if g["total"] > most else "") + (f" ({g['where']})" if g["where"] else "") + _sure(g))
     if d.get("links"):
         out.append("Linked kinds: " + "; ".join(f"{x['verb']} {x['label'].lower()} ({x['total']}){_sure(x)}" for x in d["links"][:6]))
     if d.get("items") and d["type"] == "kind":
         first = [i for i in d["items"] if not i.get("doubt")][:12] or d["items"][:12]
-        out.append("Values: " + ", ".join(i["name"] + (" (unusual)" if i["state"] else "") for i in first) +
+        out.append("Values: " + ", ".join(_called_(i) + (" (unusual)" if i["state"] else "") for i in first) +
                    (f" and {d['total'] - 12} more" if d["total"] > 12 else "") + (f"; {d['doubt']} more to confirm" if d.get("doubt") else ""))
     if d.get("kinds"):
         out.append("Holds: " + ", ".join(f"{x['label'].lower()} ({x['by']})" for x in d["kinds"][:8]))

@@ -623,6 +623,9 @@ def _decode(body: bytes, ctype: str) -> str:
 # --------------------------------------------------------------------------------------------- #
 # where a document may be read from
 # --------------------------------------------------------------------------------------------- #
+WHERE_ALLOWED = "an admin adds it in Settings, Wiki page and documents, Allowed domains for documents"
+
+
 def check_url(url: str) -> None:
     """http(s), and an allowed domain (or, with no allowed domain, a public address)."""
     u = urlparse(url)
@@ -633,7 +636,7 @@ def check_url(url: str) -> None:
     if allowed:
         if not any(host == d or host.endswith("." + d) for d in allowed):
             raise DocError(f"{host} is not in docs.allowed_domains: only the domains of that setting are read "
-                           "(an admin adds the domain in Settings, Knowledge search and memory)")
+                           f"({WHERE_ALLOWED})")
         return
     try:
         infos = socket.getaddrinfo(host, u.port or (443 if u.scheme == "https" else 80))
@@ -643,7 +646,7 @@ def check_url(url: str) -> None:
         ip = ipaddress.ip_address(info[4][0])
         if ip.is_private or ip.is_loopback or ip.is_link_local or ip.is_reserved or ip.is_multicast:
             raise DocError(f"{host} is a private (intranet) address: it is read only once its domain is in the "
-                           "setting docs.allowed_domains (an admin adds it in Settings, Knowledge search and memory)")
+                           f"setting docs.allowed_domains ({WHERE_ALLOWED})")
 
 
 def origin(url: str) -> tuple[str, str, int] | None:

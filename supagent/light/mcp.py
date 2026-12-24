@@ -52,7 +52,8 @@ def _one(username: str, ref: str) -> tuple[dict[str, Any] | None, str]:
     if got is not None:
         return got, ""
     near = entities.find(ref.rpartition("/")[2] or ref, username, 6)
-    same = [r for r in near if entities.bare(r["name"]) == entities.bare(ref.rpartition("/")[2])]
+    asked = entities.bare(ref.rpartition("/")[2])
+    same = [r for r in near if asked in (entities.bare(r["name"]), entities.bare(r["ref"].rpartition("/")[2]))]      # (the name people gave it, or the data's)
     if len(same) == 1:
         got = entities.about(same[0]["ref"], username)
         if got is not None:
@@ -87,27 +88,7 @@ def read(username: str, question: str) -> str:
     return agent.ask(question[:500])[0]
 
 
-def production_status(username: str) -> str:
-    """The production dashboards, last 24 hours: what is unusual with its figures, what is normal, what could not be read."""
-    from supagent.light import say
-    from supagent.light import window as W
-    from supagent.light.agent import LightAgent, Target
-    from supagent.light.cards import ensure
-
-    from supagent.agent import now
-
-    agent = LightAgent(username)
-    agent.code_only, agent.now = True, now()
-    ensure()
-    cards = agent._in_turn([(b.system, b.board) for b in agent._status_boards()])
-    if not cards:
-        return "No production dashboard is set (setting light.status_boards)."
-    target = agent._made(Target(cards=cards, window=W.default(agent.now)))
-    readings = agent._read(target)
-    return say.brief(readings, target.window, False, most=10) + (f"\n\n{target.left} more panels were not read." if target.left else "")
-
-
-TOOLS: tuple[Callable[..., str], ...] = (system_map, find, describe, how_linked, read, production_status)
+TOOLS: tuple[Callable[..., str], ...] = (system_map, find, describe, how_linked, read)
 
 
 def bound(fn: Callable[..., str], app: Any) -> Callable[..., Any]:

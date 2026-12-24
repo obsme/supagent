@@ -11,12 +11,10 @@ from __future__ import annotations
 
 import logging
 import re
-import time
 from collections import Counter, defaultdict
 from dataclasses import dataclass
 from typing import Any, Iterable
 
-from superset import db
 
 log = logging.getLogger(__name__)
 SURE, LIKELY, WEAK, HAND = "sure", "likely", "weak", "hand"          # (0.16.0) hand: a person said it (edits.py)
@@ -29,7 +27,6 @@ DATED = re.compile(r"(?:[-_.](?:\d[\d.\-_]*|\*))+$|\*$")          # logs-shop-20
 PRECISE = re.compile(r"\d|[a-z0-9][_./:-][a-z0-9]", re.I)          # srv-3, POOL_7: a name; "payments" is a word of any text
 TOKEN = re.compile(r"[A-Za-z0-9][\w.:/@-]*[A-Za-z0-9]")
 ORDER = {n: i for i, n in enumerate(("server", "node", "instance", "host", "hostname", "application", "app", "service", "job", "job_name"))}
-PAGES_MOST, PAGES_SECONDS = 20_000, 4.0
 
 
 @dataclass(frozen=True)
@@ -125,8 +122,7 @@ def of_tie(tie: Any, panels: int, pages: int) -> Proof:
 def mentions(kinds: Iterable[Any], bare: Any) -> tuple[dict[str, int], dict[tuple[str, str], int]]:
     """({a value: the pages that name it}, {(kind, kind): the pages with a passage that names one of each}). Only precise
     names are looked for (srv-3, POOL_7): a word like "payments" is in every text."""
-    from supagent.light.pages import KINDS
-    from supagent.models import Chunk
+    from supagent.light import texts
 
     of: dict[str, list[str]] = defaultdict(list)
     for k in kinds:
@@ -135,29 +131,22 @@ def mentions(kinds: Iterable[Any], bare: Any) -> tuple[dict[str, int], dict[tupl
                 of[v].append(k.key)
     if not of:
         return {}, {}
-    values: dict[str, set[str]] = defaultdict(set)
-    pairs: dict[tuple[str, str], set[str]] = defaultdict(set)
-    end = time.time() + PAGES_SECONDS
-    try:
-        for ref, text in db.session.query(Chunk.ref, Chunk.text).filter(Chunk.kind.in_(KINDS), Chunk.scope == "team").order_by(
-                Chunk.id.desc()).limit(PAGES_MOST).yield_per(500):
-            if time.time() > end:
-                log.info("supagent: the map: not every page was looked at in %d s", PAGES_SECONDS)
-                break
-            page, here = str(ref).split("#")[0], set()
-            for t in set(TOKEN.findall(text or "")):
-                v = bare(t)
-                keys = of.get(v)
-                if keys and (PRECISE.search(v) or t.isupper()):
-                    values[v].add(page)
-                    here.update(keys)
-            for a in here:
-                for b in here:
-                    if a != b:
-                        pairs[(a, b)].add(page)
-    except Exception:  # pylint: disable=broad-except   (the map is drawn without the pages)
-        db.session.rollback()
-        log.info("supagent: the pages were not looked at for the map", exc_info=True)
+    known = texts.current(of)
+    values: dict[str, set[int]] = defaultdict(set)
+    here: dict[int, set[str]] = defaultdict(set)              # a passage -> the kinds it names
+    for t, pieces in known.pieces.items():
+        v = bare(t)
+        keys = of.get(v)
+        if keys:
+            values[v].update(known.pages[i] for i in pieces)
+            for i in pieces:
+                here[i].update(keys)
+    pairs: dict[tuple[str, str], set[int]] = defaultdict(set)
+    for i, some in here.items():
+        for a in some if len(some) > 1 else ():
+            for b in some:
+                if a != b:
+                    pairs[(a, b)].add(known.pages[i])
     return {v: len(p) for v, p in values.items()}, {ab: len(p) for ab, p in pairs.items()}
 
 

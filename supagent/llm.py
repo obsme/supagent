@@ -33,6 +33,7 @@ _TEMPLATE_KWARGS: dict[str, bool] = {}     # base URL -> accepts chat_template_k
 _CHOICE: dict[str, bool] = {}       # servers that accept tool_choice "required" (unknown: tried)
 _EFFORT: dict[str, bool] = {}       # servers that accept reasoning_effort (unknown: tried)
 _NONE: dict[str, bool] = {}         # servers that accept tool_choice "none" (unknown: tried)
+_FORMS: dict[str, bool] = {}        # (0.18.0) servers that write a JSON answer to a schema (response_format; unknown: tried)
 _REASONING: dict[str, bool] = {}    # base URL|model -> a model that reasons before each answer (seen in its answers)
 # (0.10.7) models that always reason before they answer, their reasoning counted in max_tokens (gpt-oss: the harmony
 # analysis channel, no enable_thinking): known by name before their first answer, else by what they answer
@@ -127,7 +128,7 @@ def apply_profile(prof: dict) -> None:
     """A stored profile in this process's tables (what this process learned by itself is kept)."""
     base = str(prof.get("base") or "")
     for table, field in ((_CHOICE, "tool_choice_required"), (_NONE, "tool_choice_none"),
-                         (_EFFORT, "reasoning_effort"), (_TEMPLATE_KWARGS, "template_kwargs")):
+                         (_EFFORT, "reasoning_effort"), (_TEMPLATE_KWARGS, "template_kwargs"), (_FORMS, "json_schema")):
         if isinstance(prof.get(field), bool) and base not in table:
             table[base] = prof[field]
     if prof.get("reasons") and not prof.get("thinking"):
@@ -180,6 +181,8 @@ def profile_said(prof: dict | None) -> list[str]:
         out.append("refuses tool_choice \"required\": \"auto\" is sent, the agent's checks ask for the call")
     if prof.get("tool_choice_none") is False:
         out.append("refuses tool_choice \"none\": a closing answer is asked without the tools")
+    if prof.get("json_schema") is False:
+        out.append("does not write a JSON answer to a schema: the forms are asked as tool calls (slower)")
     if prof.get("template_kwargs") is False:
         out.append("refuses chat_template_kwargs: not sent")
     if prof.get("harmony_in_content"):
@@ -645,8 +648,30 @@ class LLM:
             self._model = data[0]["id"]
         return self._model
 
+    def form(self, messages: list[dict], tool: list[dict], max_tokens: int, example: str = "") -> dict:
+        """(0.18.0) A form filled in, and nothing written before it: the parameters of the tool as the schema of a JSON answer. Asked as a
+        tool call, a local model first explains its choice (measured: 195 tokens, for 65 of form; 10 s for 4). A server that refuses the
+        schema or does not follow it, and a model that reasons first: the tool call, as before. `example`: a form filled in (the schema holds the
+        answer to its shape, the model does not read it)."""
+        spec = tool[0]["function"]
+        if _FORMS.get(self.base, True) and not self.reasons():
+            try:
+                first = {**messages[0], "content": f"{messages[0]['content']}\nThe form is JSON on one line, without spaces, like {example}"} if example else messages[0]
+                msg = self.chat([first, *messages[1:]], max_tokens=max_tokens, answer={"type": "json_schema", "json_schema": {"name": spec["name"], "schema": spec["parameters"]}})
+                if str(msg.get("content") or "").lstrip().startswith(("{", "```")):
+                    return msg
+                said = "it did not follow the schema"
+            except LLMError as ex:
+                said = str(ex)
+                if not re.search(r"HTTP (400|404|415|422|500|501)", said) or CONTEXT_ERROR.search(said):
+                    raise
+            log.info("supagent: the LLM %s fills in no JSON form (%s): asked as a tool call", self.model, said[:200])
+            _FORMS[self.base] = False
+            _learned(self.base, self.model, "json_schema", False)
+        return self.chat(messages, tools=tool, max_tokens=max_tokens, tool_choice="required")
+
     def chat(self, messages: list[dict], tools: list[dict] | None = None, max_tokens: int | None = None,
-             tool_choice: str | None = None, stop: list[str] | None = None) -> dict:
+             tool_choice: str | None = None, stop: list[str] | None = None, answer: dict | None = None) -> dict:
         """One chat completion; returns the assistant message (content and/or tool_calls). An empty
         answer (seen with local models, often right after a big tool result) is asked again
         EMPTY_RETRIES times before EmptyAnswer. Inside background(), waits first while answers
@@ -673,6 +698,8 @@ class LLM:
             else:
                 body["tool_choice"] = tool_choice if tool_choice in ("auto", "required") and \
                     _CHOICE.get(self.base, True) else "auto"
+        if answer:
+            body["response_format"] = answer
         if max_tokens:                                  # (0.10.7) a model that reasons first: its reasoning counts
             body["max_tokens"] = max_tokens + (REASONING_TOKENS if reasoning else 0)
         if stop and not reasoning:                      # (a stop string met in the reasoning would cut it: none)
@@ -907,7 +934,7 @@ class LLM:
         if save:
             save_profile(prof)
         _PROFILE["read_at"].pop(f"{self.base}|{model}", None)
-        for table in (_CHOICE, _NONE, _EFFORT, _TEMPLATE_KWARGS):
+        for table in (_CHOICE, _NONE, _EFFORT, _TEMPLATE_KWARGS, _FORMS):
             table.pop(self.base, None)                   # what the probe found, over what this process had guessed
         apply_profile(prof)
         return prof

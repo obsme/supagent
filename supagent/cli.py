@@ -1012,6 +1012,15 @@ def agent_catalog(no_docs: bool) -> None:
     click.echo(json.dumps(run(llm_docs=not no_docs), indent=2, default=str))
 
 
+@supagent.command("names", help="How many names were learned: counts only, no name is shown (to size the search on your platform)")
+@with_appcontext
+def names_cmd() -> None:
+    from supagent.light.finder import counted
+
+    for what, n in counted().items():
+        click.echo(f"{what:<58} {n:>12,}")
+
+
 @supagent.command("tidy-learned", help="Rewrite the questions of the learned answers and the chat names that "
                   "are not generic yet (the LLM; the daily learning does it too), and merge the duplicates")
 @click.option("--limit", default=200, show_default=True, type=int)
@@ -1145,6 +1154,48 @@ def push_metrics_cmd() -> None:
     from supagent.tools import push_metrics
 
     push_metrics()
+
+
+@supagent.group("api", help="Who may call the tools over HTTP (/supagent/api/tools), for example an MCP server outside of Superset")
+def api_group() -> None:
+    pass
+
+
+@api_group.command("add", help="A caller and its key, shown once; the same name again: a new key, the old one stops")
+@click.argument("name")
+@click.option("--user", required=True, help="The Superset user it reads as: give it only the databases and dashboards the caller may see")
+@with_appcontext
+def api_add(name: str, user: str) -> None:
+    from supagent.light import api
+
+    try:
+        key = api.add_caller(name, user)
+    except ValueError as ex:
+        raise click.ClickException(str(ex)) from ex
+    click.echo(f"{name} reads as the Superset user {user!r}. Its key, shown once:", err=True)
+    click.echo(key)
+
+
+@api_group.command("list", help="The callers and their Superset users")
+@with_appcontext
+def api_list() -> None:
+    from supagent.light import api
+
+    for name, c in sorted(api.callers().items()):
+        click.echo(f"{name}: reads as {c['user']}, key made on {c.get('made', '?')}")
+    if not api.callers():
+        click.echo("No caller: the tools API is off (superset supagent api add <name> --user <user>)")
+
+
+@api_group.command("remove", help="Its key stops now")
+@click.argument("name")
+@with_appcontext
+def api_remove(name: str) -> None:
+    from supagent.light import api
+
+    if not api.remove_caller(name):
+        raise click.ClickException(f"no caller is named {name}")
+    click.echo(f"{name}: removed")
 
 
 @supagent.command(help="Serve the tools over MCP (streamable HTTP) for other agents, as the service user")

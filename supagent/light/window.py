@@ -23,7 +23,7 @@ NUMBER = {"a": 1, "an": 1, "one": 1, "un": 1, "une": 1, "two": 2, "deux": 2, "th
           "five": 5, "cinq": 5, "six": 6}
 LAST_N = (re.compile(rf"\b(?:last|past|previous|over the last|in the last)\s+{_N}\s*{_U}\b"),
           re.compile(rf"\b(?:les|des|ces|dans les|sur les|au cours des)?\s*{_N}\s+derni[e]re?s\s+{_U}\b"),
-          re.compile(rf"\bdepuis\s+{_N}\s*{_U}\b"), re.compile(rf"\b(?:for|since)\s+(?:the\s+)?(?:last\s+)?{_N}\s*{_U}\b"))
+          re.compile(rf"\bdepuis\s+{_N}\s*{_U}\b"), re.compile(rf"\b(?:les|des|ces|dans les|sur les|au cours des)?\s*derni[e]re?s\s+{_N}\s*{_U}\b"), re.compile(rf"\b(?:for|since)\s+(?:the\s+)?(?:last\s+)?{_N}\s*{_U}\b"))
 LAST_1 = re.compile(r"\b(?:last|past)\s+(hour|day|minute)\b|\b(?:la\s+)?derniere\s+(heure|journee|minute)\b")
 NOW = re.compile(r"\b(?:right now|now|currently|at the moment|live|current|maintenant|en ce moment|actuellement|actuel|actuelle|"
                  r"a l'instant|tout de suite)\b")

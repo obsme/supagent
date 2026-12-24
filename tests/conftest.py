@@ -117,10 +117,23 @@ def _forget() -> None:
     entities = sys.modules.get("supagent.light.entities")
     if entities is not None:                                 # the map and the names of the servers with their domain
         entities._SHORT = {}
-        entities._STATE.update(atlas=None, checked=0.0, read=None)
+        if entities._STATE["thread"] is not None:
+            entities._STATE["thread"].join(20)
+        entities._STATE.update(atlas=None, checked=0.0, thread=None, failed=False)
         entities._NEAR.clear()
         entities._PAIRS.clear()
         entities.edits._KEPT.clear()
+    docs = sys.modules.get("supagent.light.docs")
+    if docs is not None:
+        docs._KEPT.clear()
+    texts = sys.modules.get("supagent.light.texts")
+    if texts is not None:                                    # what the documents say, and the thread that reads them
+        if texts._STATE["thread"] is not None:
+            texts._STATE["thread"].join(20)
+        texts._STATE.update(texts=None, thread=None, alone="")
+    sorting = sys.modules.get("supagent.light.sorting")
+    if sorting is not None:
+        sorting._STATE.clear()
     reading = sys.modules.get("supagent.light.reading")
     if reading is not None:                                  # the panels read: two played platforms have the same panel, at the same hour
         for kept in (reading._READ, reading._PAST, reading._SLOW):

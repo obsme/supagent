@@ -118,7 +118,7 @@ def book(username: str) -> tuple[list[Section], dict[str, Any]]:
            f"{len(metrics)} metrics and {len({str(u) for c in cards for u in c.uses or [] if str(u).startswith('index:')})} indices"
            f" of {len(sources)} data sources: {', '.join(sorted(sources.values()))}.", "",
            _table(["Kind", "How many", "Examples", "Dashboards' panels"],
-                  [[k.named, viewer.total(k), ", ".join(list(viewer.values(k).values())[:3]), len(k.panels & set(by_id))] for k in first])]
+                  [[k.named, viewer.total(k), ", ".join(at.item(k, w)["name"] for w in list(viewer.values(k).values())[:3]), len(k.panels & set(by_id))] for k in first])]
     if ties:
         say += ["", "How they are linked:", ""]
         say += [f"- {at.kinds[t.a].named} **{verbs(at, t)[0]}** {at.kinds[t.b].named.lower()} ({t.proof.said()})" + (f": {t.why.why}" if t.why else "") for t in ties[:20]]
@@ -135,7 +135,7 @@ def book(username: str) -> tuple[list[Section], dict[str, Any]]:
         for h in k.holders:
             if h.how == "field" and h.source in viewer.sources:
                 fields[h.name].append(h.parent)
-        first = [w for v, w in values.items() if v not in k.doubt][:VALUES] or list(values.values())[:VALUES]
+        first = [at.item(k, w)["name"] for w in [w for v, w in values.items() if v not in k.doubt][:VALUES] or list(values.values())[:VALUES]]
         lines = [f"**{viewer.total(k)}** in all: {', '.join(first)}{'…' if viewer.total(k) > VALUES else ''}" + (f" ({len(k.doubt)} more to confirm)" if k.doubt else ""), ""]
         if labels:
             lines.append(f"- In metrics: label{'s' if len(labels) > 1 else ''} {_code(labels)} ({k.metrics} metrics)")
@@ -198,6 +198,21 @@ def book(username: str) -> tuple[list[Section], dict[str, Any]]:
                  "indices": len(indices)}
 
 
+_KEPT: dict[tuple, tuple[float, tuple[list[Section], dict[str, Any]]]] = {}
+
+
+def kept(username: str) -> tuple[list[Section], dict[str, Any]]:
+    """The book, written once for a person while nothing it is written from changed, five minutes at most (0.16.1)."""
+    at = atlas()
+    key = (username, id(at), at.signature)
+    hit = _KEPT.get(key)
+    if hit is None or time.time() - hit[0] > 300:
+        for old in [k for k in _KEPT if k[1:] != key[1:]] if len(_KEPT) < 20 else list(_KEPT):
+            _KEPT.pop(old, None)
+        hit = _KEPT[key] = (time.time(), book(username))
+    return hit[1]
+
+
 def markdown(sections: list[Section], title: str) -> str:
     out = [f"# {title}", ""]
     for i, s in enumerate(sections, 1):
@@ -216,4 +231,4 @@ def document(sections: list[Section], title: str, username: str, when: Any) -> A
         for i, s in enumerate(sections, 1)])
 
 
-__all__ = ["Section", "book", "document", "markdown", "panel"]
+__all__ = ["Section", "book", "document", "kept", "markdown", "panel"]

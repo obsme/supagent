@@ -1,4 +1,4 @@
-"""What the team wrote, for the light chat: the wiki page added in the Data dictionary, the uploaded documents, the catalog.
+"""What the team wrote, for the light chat: the wiki page added in Teach, the uploaded documents, the catalog.
 
 A passage is given to the LLM only when it names what the question or the unusual figures name ("PRICE_REQUEST"), or
 most of the question's own words; two or three short passages, never the page. It says what things are and whom to call:

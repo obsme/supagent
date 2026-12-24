@@ -110,7 +110,7 @@ Content-Security-Policy (Talisman nonces).
 ```bash
 # the Python of Superset's virtualenv
 PY=$(head -1 "$(command -v superset)" | sed 's/^#!//')
-$PY -m pip install supagent-0.16.0-py3-none-any.whl           # Superset 6.1: nothing else to install
+$PY -m pip install supagent-0.18.0-py3-none-any.whl           # Superset 6.1: nothing else to install
 ```
 
 One line in `superset_config.py` registers it. It holds no logic:
@@ -153,6 +153,22 @@ row level security filters and dashboards keep them), the AI roles' users moved 
 then on `superset init` makes Editor (Alpha and SQL Lab without deleting, with the knowledge written) and Viewer
 (Gamma without anything that changes something, with the chat) where it made Alpha and Gamma. `--undo` gives Alpha,
 Gamma and the AI roles back, every user's roles as they were. INSTALL.txt, *From 0.9.6.5 to 0.9.6.6*.
+
+## Upgrade from 0.17.0 to 0.18.0
+
+pip install the wheel on every host, `superset supagent init` once (v24: one new table), restart. New: questions with several figures, several sources, two dates and a computation; a question asked before answers without the LLM on another
+date. The menu of the light mode has four entries: Chat, Map, Teach, Settings. *Teach* replaces *Routing*: one sentence says what the team's words mean. The tool `production_status` is gone from the API and the MCP servers: ask *How is production?* with `ask`.
+
+## Upgrade from 0.16.1 to 0.17.0
+
+pip install the wheel on every host and restart (tables unchanged, v23). New: the tab **Routing**, where the team says which source answers which words, tries a question, and keeps what the LLM suggests; the tools for other programs
+over HTTP (`/supagent/api/tools`), closed until `superset supagent api add <name> --user <user>`; and an MCP server outside of Superset that relays them, in [mcp-server/](mcp-server/README.md). The chat asks limits on numbers (*longer than one hour*).
+
+## Upgrade from 0.16.0 to 0.16.1
+
+pip install the wheel on every host and restart (tables unchanged, v23). New: a name is changed, a thing or any of its links is deleted, one Save for a whole form, *+ Add* at the top of every
+page of the map; the learning follows the corrections, or asks. All the names to confirm are in one list, to confirm, move or delete many at once. An admin chooses which dashboards the chat looks at.
+The chat asks the data first (osagg, promagg), reads a dashboard when it is asked for, and carries the conversation on. The map is made behind the page: nobody waits for it after a restart, a learning or a change.
 
 ## Upgrade from 0.15.0 to 0.16.0
 

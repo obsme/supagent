@@ -53,7 +53,7 @@ dashboard dashboards panel panels chart charts graph metric metrics field fields
 opensearch report daily right moment going doing thing data the me us our of ok okay fine good bad problem problems issue
 issues wrong unusual anomaly anomalies happen happened happening occur occurred reason cause caused start started explain detail details more why know you your yours have has can could would like first second third number about over during since between around ago midnight weekend before after until what's hows how's
 affiche affiches montre donne dis moi voir verifie verifier etat statut valeur valeurs actuel actuelle actuellement
-maintenant aujourd hui hier semaine mois heure jour derniere dernier dernieres derniers moyenne total nombre combien
+maintenant aujourd hui hier semaine mois heure jour derniere dernier dernieres derniers moyenne moyen moyens total nombre combien
 maximum minimum plus moins tendance compare habituel normal tableau tableaux bord graphique graphiques metrique metriques
 champ champs rapport quotidien probleme problemes anomalie anomalies tout tous toutes toute va vont bien est ce que qu il y
 as sont fait passe arrive arriver raison cause detail details explique expliquer pourquoi connais connaissez avez avoir premier premiere deuxieme troisieme notre nos votre comment quel quelle quels quelles sur pour dans avec par les des une aux depuis pendant vers autour avant apres entre minuit week-end weekend""".split()}
@@ -65,7 +65,13 @@ SYN_FR = {"serveur": ("server", "host", "node", "instance"), "utilisateur": ("us
           "espace": ("space", "free", "avail"), "libre": ("free", "avail", "available"), "utilise": ("used", "usage"),
           "utilisation": ("usage", "used", "utilization"), "alerte": ("alert",), "journal": ("log",), "vente": ("sale",),
           "stock": ("stock", "inventory"), "prix": ("price", "pricing"), "risque": ("risk",), "retard": ("late", "delay", "lag"),
-          "echec": ("fail", "failure", "error"), "succes": ("success", "ok"), "file": ("queue",), "tampon": ("buffer",)}
+          "echec": ("fail", "failure", "error"), "succes": ("success", "ok"), "file": ("queue",), "tampon": ("buffer",),
+          "retour": ("return",), "remboursement": ("refund",), "livraison": ("shipment", "delivery"), "colis": ("parcel", "shipment"), "facture": ("invoice",), "client": ("customer",),
+          "requete": ("request", "query"), "erreur": ("error",), "disque": ("disk",), "memoire": ("memory",), "tache": ("task",), "ventes": ("sale", "order"), "chiffre": ("revenue",),
+          "entrepot": ("warehouse",), "transporteur": ("carrier",), "produit": ("product",), "pays": ("country",),
+          "duree": ("duration", "time"), "temps": ("time", "duration"), "ouvert": ("open", "opened"), "ferme": ("closed",), "equipe": ("team",), "envoi": ("shipment",), "panier": ("basket", "cart", "order"),
+          "montant": ("amount",), "devise": ("currency",), "etat": ("status", "state"), "reussi": ("success",), "annule": ("cancelled",), "rembourse": ("refund",), "compte": ("account",),
+          "noeud": ("node",), "grille": ("grid",), "lecture": ("read",), "ecriture": ("write",), "fichier": ("file",), "rejet": ("reject", "rejected"), "appel": ("call", "request"), "statut": ("status",)}
 SYN_EN = {"usage": ("used", "utilization", "busy"), "used": ("usage",), "slow": ("latency", "duration"),
           "latency": ("duration", "seconds"), "traffic": ("request", "bytes", "network"), "down": ("up",),
           "availability": ("up",), "space": ("avail", "free", "size"), "throughput": ("rate", "requests"),
@@ -84,9 +90,20 @@ def name_tokens(name: str) -> list[str]:
     return [stem(p) for p in (norm(p) for p in parts) if p and not p.isdigit()]
 
 
+# (0.18.0) "P&L": two letters alone are no words; "running time" is a duration
+_PHRASES = ((re.compile(r"\bp\s?(?:&|and|n)\s?l\b"), "pnl"), (re.compile(r"\b(?:run(?:ning)?|execution|elapsed|processing) times?\b|\btemps (?:d['’ ]?execution|de (?:traitement|calcul))\b"), "duration"))
+
+
+def one_word(plain: str) -> str:
+    """The things said in several words, as the one that data are named with."""
+    for rx, w in _PHRASES:
+        plain = rx.sub(w, plain)
+    return plain
+
+
 def text_tokens(text: str) -> list[str]:
     out = []
-    for w in re.findall(r"[a-z0-9]+", norm(text)):
+    for w in re.findall(r"[a-z0-9]+", one_word(norm(text))):
         if len(w) > 1 and w not in STOP and not w.isdigit():
             out.append(stem(w))
             if len(out) >= TEXT_WORDS:
@@ -94,9 +111,14 @@ def text_tokens(text: str) -> list[str]:
     return out
 
 
+def others(w: str) -> set[str]:
+    """The words that mean the same as this one (a stem): "echec" is fail, failure, error."""
+    return (SYNONYMS.get(w) or set()) | (EXTRA.get(w) or set())
+
+
 def words_of(question: str) -> list[str]:
     """The words of a question that can name data, as stems; those that only ask are dropped when others remain."""
-    every = [stem(w) for w in re.findall(r"[a-z0-9]+", norm(question)) if len(w) > 1 and w not in STOP and not w.isdigit()]
+    every = [stem(w) for w in re.findall(r"[a-z0-9]+", one_word(norm(question))) if len(w) > 1 and w not in STOP and not w.isdigit()]
     every = list(dict.fromkeys(every))
     own = [w for w in every if w not in ASKING]
     return (own or every)[:16]
@@ -143,6 +165,8 @@ class Index:
     count: dict[str, int] = field(default_factory=dict)
     values_cut: bool = False
     titles: set[str] = field(default_factory=set)            # the words of the dashboards' titles
+    subjects: set[str] = field(default_factory=set)          # (0.18.0) the words of the names of metrics and indices
+    said_values: set[str] = field(default_factory=set)       # (0.18.0) the words that are a value (failed, paid) and no such name
     signature: str = ""
     seconds: float = 0.0
 
@@ -172,10 +196,13 @@ class Index:
         self.count[kind] = self.count.get(kind, 0) + 1
         if kind == "board":
             self.titles |= own
+        elif kind in ("metric", "index"):
+            self.subjects |= own
         return doc
 
     def done(self) -> None:
         self.vocab = sorted(self.in_name)
+        self.said_values -= self.subjects
 
     # ---- asking
     def _idf(self, n: int) -> float:
@@ -183,7 +210,7 @@ class Index:
 
     def _expansions(self, w: str) -> list[tuple[str, float]]:
         out = [(w, W_NAME)]
-        syn = (SYNONYMS.get(w) or set()) | (EXTRA.get(w) or set())
+        syn = others(w)
         out += [(s, W_SYN) for s in syn if s != w]
         if len(w) >= 3:                                       # the start of a word: mem -> memory, conn -> connection
             i = bisect_left(self.vocab, w)
@@ -202,6 +229,11 @@ class Index:
 
         near = [v for v in self.vocab if v[0] == w[0] and abs(len(v) - len(w)) <= 2]
         return difflib.get_close_matches(w, near, n=3, cutoff=0.82)
+
+    def holds(self, word: str, docs: Iterable[int]) -> bool:
+        """(0.17.0) True when one of these names is found by this word (a stem): what search() counts in its share."""
+        lists = [p for t, _w in self._expansions(word) if (p := self.in_name.get(t)) is not None] + ([p] if (p := self.in_text.get(word)) is not None else [])
+        return any((i := bisect_left(p, d)) < len(p) and p[i] == d for p in lists for d in docs)
 
     def search(self, words: list[str], kinds: Iterable[str], sources: set[int] | None = None, limit: int = 12,
                allowed: Any = None) -> list[Hit]:
@@ -298,6 +330,7 @@ class Index:
     def places(self, question: str, sources: set[int] | None = None) -> dict[str, list[tuple[str, int, str, str, str]]]:
         """The values of the data the question names: {"risk": [("field", source, "APPLICATION", "batch-jobs", "RISK")]}."""
         from supagent.light.entities import is_thing
+        from supagent.light.resources import WORDS as RESOURCE_WORDS
 
         out: dict[str, list[tuple[str, int, str, str, str]]] = {}
         said = re.findall(r"[a-z0-9]+", norm(question or ""))
@@ -308,7 +341,9 @@ class Index:
             found = [p for p in self.values.get(w.lower(), ()) if sources is None or p[1] in sources]
             if not re.search(r"[\d_]", w) and stem(norm(w)) in self.titles:
                 continue                                       # "Shop jobs": the word of a title, not a value to keep
-            if len(said) >= 6 and w.islower() and w.isalpha():      # (0.14.3) "somebody new here": no status = NEW; "status new" is one
+            if w.isalpha() and not w.isupper() and stem(norm(w)) in RESOURCE_WORDS and not any(set(name_tokens(p[2])) & {stem(x) for x in said} for p in found):
+                continue                                       # (0.16.1) "and memory?": the server's, not the error category MEMORY
+            if len(said) >= 5 and w.islower() and w.isalpha():      # (0.14.3) "somebody new here": no status = NEW; "status new" is one
                 found = [p for p in found if is_thing(p[2]) or set(name_tokens(p[2])) & set(said)]
             sure = w.isupper() or bool(re.search(r"[\d_.:-]", w)) or stem(norm(w)) not in ASKING
             if found and sure and norm(w) not in STOP:
@@ -434,6 +469,8 @@ def _values(ix: Index, shown: dict[str, int]) -> None:
             if m:
                 domains.setdefault(m.group(1), {}).setdefault(PORT.sub("", s), []).append((kind, source, name, parent, str(v).strip()))
             ix.values.setdefault(s, []).append((kind, source, name, parent, str(v).strip()))
+            if not whole[name] and s.isalpha() and len(s) <= 20:
+                ix.said_values.add(stem(norm(s)))
             n += 1
 
     base = db.session.query(KObject.source_id, KObject.name, KObject.parent, KObject.stats).filter(KObject.gone_at.is_(None))
@@ -535,3 +572,42 @@ def by_meaning(question: str, limit: int = 12, seconds: float = 3.0) -> list[int
     t.join(seconds)
     refs = [str(r).split("#")[0] for r in box.get("found") or []]
     return [int(r[7:]) for r in refs if r.startswith("object:") and r[7:].isdigit()]
+
+
+def counted() -> dict[str, int]:
+    """(0.18.0) How many names there are, and how many would be left if the same metric of several applications was one entry (payments_http_errors_total,
+    orders_http_errors_total): counts only, to size the search on a platform whose names nobody else may see."""
+    from supagent.models import BoardCard, KObject
+
+    of = db.session.query(sa.func.count(KObject.id)).filter(KObject.gone_at.is_(None))
+    out: dict[str, int] = {}
+    names: set[str] = set()
+    for kind, many in (("metric", "metrics"), ("index", "indices"), ("field", "fields")):
+        mine = of.filter(KObject.kind == kind)
+        out[many] = int(mine.scalar() or 0)
+        out[f"{many}, different names"] = int(db.session.query(sa.func.count(sa.distinct(KObject.name))).filter(KObject.gone_at.is_(None), KObject.kind == kind).scalar() or 0)
+        out[f"{many} with a description"] = int(mine.filter(KObject.description.isnot(None), KObject.description != "").scalar() or 0)
+        if kind == "metric":
+            names = {n for (n,) in db.session.query(sa.distinct(KObject.name)).filter(KObject.gone_at.is_(None), KObject.kind == kind)}
+    tails: dict[str, set[str]] = {}
+    for n in names:
+        head, _s, tail = n.partition("_")
+        if tail:
+            tails.setdefault(tail, set()).add(head)
+    shared = {t: heads for t, heads in tails.items() if len(heads) >= FAMILY[1]}
+    held: dict[str, int] = {}
+    for heads in shared.values():
+        for h in heads:
+            held[h] = held.get(h, 0) + 1
+    apps = {h for h, n in held.items() if n >= FAMILY[0]}
+    alike = sum(len(heads & apps) for heads in shared.values())
+    out["first words of metrics that look like an application"] = len(apps)
+    out["metrics that differ by this first word only"] = alike
+    out["metrics, once those are put together"] = len(names) - alike + sum(1 for heads in shared.values() if heads & apps)
+    out["different words in the names of metrics"] = len({w for n in names for w in name_tokens(n)})
+    out["dashboards"] = int(db.session.query(sa.func.count(BoardCard.id)).filter(BoardCard.panel == "").scalar() or 0)
+    out["panels"] = int(db.session.query(sa.func.count(BoardCard.id)).filter(BoardCard.panel != "").scalar() or 0)
+    return out
+
+
+FAMILY = (10, 20)                                             # an application: ten ends of names at least that twenty others have too

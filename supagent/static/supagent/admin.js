@@ -61,9 +61,9 @@
     "context.enabled": "Context every night", "context.hour": "Context hour",
     "context.max_llm_calls": "LLM calls per Context build",
     /* (0.13.0) the light mode */
-    "light.enabled": "Dashboards and metrics only (fast)", "light.superset": "Read Superset", "light.grafana": "Read Grafana",
+    "light.enabled": "Dashboards and metrics only (fast)", "light.superset": "Read Superset", "light.superset_new": "New Superset dashboards read", "light.grafana": "Read Grafana",
     "light.kibana": "Read Kibana", "light.status_boards": "Production dashboards (one title per line)", "reports.enabled": "Daily reports",
-    "light.metrics": "Single metrics and fields too", "light.ask_data": "Ask the data when no dashboard answers", "light.prepare": "Read production when the chat opens",
+    "light.metrics": "Single metrics and fields too", "light.ask_data": "Ask the data themselves", "light.prepare": "Read production when the chat opens",
     "light.read_seconds": "Time to read the panels (s)", "light.max_panels": "Panels per question", "light.threads": "Panels read at once",
     "light.max_llm_calls": "LLM calls per question", "light.llm_timeout": "Wait for the LLM (s)", "light.answer_tokens": "Length of an answer (tokens)",
     "light.context_tokens": "Data given to the LLM (tokens)", "light.meaning": "Search by meaning too",
@@ -409,6 +409,11 @@
       });
       if (!(d.runs || []).length) tb.appendChild(el("tr", {}, [el("td", { colspan: "7", class: "muted", text: "No learning run yet." })]));
       running = running || !!d.running;                    // on another page too
+      if ($("runs-last") && runsPage.page === 0 && (d.runs || []).length) {      // (0.18.0) the last run in a line; the others when they are asked for, or when it went wrong
+        var one = d.runs[0], took = (one.stats || {}).seconds;
+        $("runs-last").textContent = "Last run: " + one.status + ", " + S.when(one.started_at) + (took !== undefined ? ", " + Math.round(took) + " s" : "") + ". All the runs, with their steps";
+        if (running || one.status === "error" || one.status === "partial") $("runs-box").open = true;
+      }
       $("learn-stop").hidden = !running;                   // Stop while a run is running
       clearTimeout(runsTimer);                             // (0.11.0) one reading every 5 s, however many clicks asked
       runsTimer = running ? setTimeout(runs, 5000) : null;
@@ -644,12 +649,16 @@
   backups();
   // ---------------------------------------------------------------- the knowledge: in the Data dictionary
   var dictUrl = document.body.dataset.dictionaryUrl || "";
-  [["go-review", "review"], ["go-catalog", "catalog"], ["go-memory", "memory"], ["go-docs", "docs"], ["go-docs-page", "docs"]].forEach(function (x) {
-    $(x[0]).href = dictUrl + "#" + x[1];
+  var mapUrl = (document.body.dataset.chatApi || "").replace(/api\/$/, "") + "map";
+  document.querySelectorAll("a[data-go]").forEach(function (a) {
+    a.href = a.dataset.go === "map" ? mapUrl : a.dataset.go === "teach" ? mapUrl.replace(/map$/, "teach") : a.dataset.go === "names" ? mapUrl + "#names-to-confirm" : dictUrl + "#" + a.dataset.go;
   });
-  S.admin("GET", "review?limit=1").then(function (d) {
+  if ($("go-review")) S.admin("GET", "review?limit=1").then(function (d) {
     if (d.waiting) $("go-review").textContent = "What waits for review (" + S.num(d.waiting) + ")";
   });
+  if ($("go-names")) S.chat("GET", "map/names?which=confirm").then(function (d) {      // (0.16.1) the names of the map that wait for a word
+    if (d && d.to_confirm) $("go-names").textContent = "Names to confirm (" + S.num(d.to_confirm) + ")";
+  }).catch(function () {});
   status();
   loadSettings();
   runs();

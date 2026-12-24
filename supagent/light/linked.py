@@ -129,7 +129,7 @@ def _told(plain: str) -> list[str]:
 def by_name(q: str, username: str) -> tuple[str, dict[str, str]]:
     """The question with the other names people gave (WEB-FRONT) written as the names the data know (srv-1), and which ones: every way
     to answer reads the same thing (0.16.0). Only those this user may see."""
-    if not any(e.get("also") for e in edits.current().names.values()):
+    if not any(e.get("also") or e.get("title") for e in edits.current().names.values()):
         return q, {}
     at, viewer, done = E.atlas(), E.Viewer(username), {}
     for other, ref in sorted(at.also.items(), key=lambda x: -len(x[0])):
@@ -193,7 +193,7 @@ def answer(q: str, username: str, french: bool) -> tuple[str, str, str] | None:
             p = sure[0]
             out[-1] += ". " + (p["proof_fr"][:1].upper() + p["proof_fr"][1:] if french else f"{p['proof']['word'].capitalize()}: {p['proof']['why']}")
     out += ["", _links(refs[:1], french)]
-    return "\n".join(out), d["title"] + (" → " + ", ".join(g["label"].lower() for g in asked) if asked else ""), d["title"]
+    return "\n".join(out), d["title"] + (" → " + ", ".join(g["label"].lower() for g in asked) if asked else ""), d.get("in_data") or d["title"]      # (the next question is about it: by the name the data know)
 
 
 def _asks_same(plain: str) -> bool:

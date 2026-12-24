@@ -1,6 +1,6 @@
 # supagent user guide
 
-For supagent 0.16.0 on Apache Superset 6.1.
+For supagent 0.18.0 on Apache Superset 6.1.
 
 **Start here: [The light mode](#the-light-mode-new-in-0130-on-by-default).** It is on by default since 0.13.0. The other sections describe the
 full agent, which comes back when *Settings → What the chat does → light mode* is off.
@@ -33,6 +33,8 @@ Installation and upgrades are not covered here: see [START-HERE.md](START-HERE.m
 
 ## The light mode (new in 0.13.0, on by default)
 
+Four entries in the menu: **Chat** (ask), **Map** (what is linked to what), **Teach** (tell the chat what your words mean), **Settings** (administrators).
+
 The chat does one thing, fast: **it reads your dashboards and metrics and says what is unusual**. It reads Superset, Grafana and Kibana
 (OpenSearch Dashboards). It creates and changes nothing.
 
@@ -54,11 +56,15 @@ stays open (every two minutes).
 | The state of production | *How is production?* |
 | What happened together | *Why did it happen?* (after an answer) |
 | One dashboard | *Analyse Shop servers* |
-| One name | *Any problem on QUEUE_A?*, *free space on srv-12* |
+| A server (0.16.1) | *CPU of srv-12*, *free space on srv-12*, *memory of srv-12 and srv-14*, *CPU by region* |
+| One name | *Any problem on QUEUE_A?* |
 | Another period | *And yesterday?*, *yesterday evening*, *since Monday*, *the weekend*, *last 6 hours*, *2026-09-24 08:00 to 12:00* |
 | One moment | *What happened at 04:15?*, *errors 2 hours ago*, *yesterday at 14h*: half an hour on each side |
 | A ranking | *Failed jobs by application yesterday* |
-| What no dashboard shows (0.15.0) | *Which server had the most failed runs last week?*, *average amount of the orders per country yesterday*, *in prometheus, network traffic per region* |
+| A figure (0.15.0) | *Which server had the most failed runs last week?*, *average amount of the orders per country yesterday*, *in prometheus, network traffic per region* |
+| Several figures (0.18.0) | *Failed jobs and CPU per server yesterday*, *what share of the orders was returned, by country?* |
+| Two dates (0.18.0) | *Compare the failed jobs of yesterday with last Monday, by application* |
+| Over time (0.18.0) | *Failed jobs per hour yesterday*, *open tickets per day over the last 7 days* |
 | The list | *Which dashboards do you know?* |
 | A daily report | *Send me the production report every day at 8:00* |
 
@@ -66,8 +72,12 @@ French works the same way (*Comment va la production ?*, *et hier soir ?*, *depu
 
 ### A question to the data themselves (0.15.0)
 
-The dashboards come first when one of them shows what you ask. When none does, or when they only come near a precise question (how many, which one the most, per
-desk, a rate in %, an average), the indices (OpenSearch, through osagg) and the metrics (Prometheus, through promagg) are asked:
+**A figure is asked of the data (0.16.1)**: the indices (OpenSearch, through osagg) and the metrics (Prometheus, through promagg). The dashboards are read when you ask for them: the state of production, *analyse* a
+dashboard, one of their titles, *any problem on* a name. They are also read when the data cannot give the figure.
+
+**A server's CPU, memory, disk, network and load** need no LLM: the program knows how they are calculated from the usual metrics (node_exporter, windows_exporter, telegraf) and answers in one to four seconds.
+
+For any other figure:
 
 1. The program finds the one to three sources whose names, fields, values and descriptions fit your words; the definitions of the *Catalog* come with them.
 2. The LLM fills in a small form: which source, what to calculate, which conditions, one line per what. It never writes a query.
@@ -77,11 +87,60 @@ desk, a rate in %, an average), the indices (OpenSearch, through osagg) and the 
 5. The answer is written by the program: who comes first, the table, what is unusual. The line above the table says exactly what was read: *Documents in parcel-runs where
    STATUS = FAILED by ROBOT*. Read it: when a word of your question was understood in another way, it shows there.
 
-Then go on in short: *and the week before?*, *only for robot-3*, *why?* (the same records by the error category or the reason that their index holds). These follow-ups
-need no LLM. To choose the source yourself, name it: *in the parcel-runs index, ...*, *in prometheus, ...*.
+**Then go on in short; the conversation is kept (0.16.1).** *And the week before?*, *only for robot-3*, *and its memory?*, *which one is higher?*, *what is the main error of them?*, *why?*: the subject, the period and the
+names of the last answers are carried on, until you name others. A name that nothing holds is said (*I do not know ABCD*), and the subject stays. Most of these follow-ups need no LLM. To choose the source yourself, name it: *in the parcel-runs index, ...*, *in prometheus, ...*.
 
-**To get better answers, describe the data in the *Catalog*:** a sentence on an index, on a field, and the team's own definitions as rules, for example *Failure rate: the part
+**To get better answers, teach the chat your words** (*Teach*, below), and describe the data in the *Catalog* (*Settings → Data dictionary*): a sentence on an index, on a field, and the team's own definitions as rules, for example *Failure rate: the part
 of the runs with STATUS = FAILED; the test channel is never counted*. They are given to the LLM with the sources they name.
+
+**A limit on a number (0.17.0)**: *failed jobs that ran more than one hour*, *trades above 5,000,000 EUR*. It is asked of a number field of an index, in the unit of the field: give the field its unit in the *Catalog* when the learning did not find it. When a limit could not be applied, the answer says so.
+
+### Several figures, two dates, a computation (0.18.0)
+
+Ask it in one sentence, as you would ask a colleague. The figures may come from different sources: jobs of OpenSearch, CPU of Prometheus.
+
+| In your question | What the program does |
+|---|---|
+| *A and B per server* | Reads both, one line per server. Up to five figures |
+| *share of*, *rate of*, *A compared with B*, *difference between* | Computes it on all the values read, not on the lines shown |
+| *their part of the total* | One column more: the part of each line in the total |
+| *compared with last Monday*, *yesterday and the day before*, *today and yesterday at the same time* | Reads both dates, with the same length, and gives the change |
+| *the biggest increase*, *which one dropped the most* | Puts it first, by the change |
+| *per hour*, *per day*, *per week* | One line for each. *Sales by channel and by day*: a column for each channel, up to five |
+| *the top 5*, *the highest*, *the lowest*, *which one* | Puts it first and says it above the table |
+| *above 80%*, *more than 100 failed jobs*, *at most 5* | Keeps only these, and says how many there are of all. None: it says who is the nearest |
+| *which applications have no failed job* | Names them, of all the ones that were learned |
+| *average*, *median*, *p95*, *longest* | Calculated by the source itself |
+
+A figure that no source gives is named: *Not answered: "maximum duration"*; the others are answered. The line *Source* says exactly what was read for each figure.
+
+The first time, the LLM reads the question: 10 to 30 seconds with a local model. **The same question on another date, or for another server or application, needs no LLM: 1 to 4 seconds.** Nothing to do for it. It is forgotten after two weeks, when
+somebody teaches something, or when an answer is said to be not right.
+
+*Did A follow B?* is not computed: ask for both per hour and compare the lines.
+
+### Teach: what your words mean (0.18.0)
+
+The program finds the source of a question by the names, the fields and the descriptions it learned. Your team knows more. **Teach** (AI Editors and Admins) has one box: write one sentence, see what was understood, keep it.
+
+| Write | It teaches |
+|---|---|
+| *failed jobs = runs with STATUS=FAILED* | A figure: its source, its calculation, its conditions. Questions with these words need no LLM, for any thing, period and "by" |
+| *failed jobs, jobs en échec = ...* | Several ways to say it |
+| *late = more than 2 hours after the planned time* | An explanation, given to the LLM when a question has the word |
+| *stock = dashboard Shop* | The dashboard to read for this word |
+| *https://wiki.example.com/runbook* | A wiki page: this page only, never the ones under it. The address of a git repository: the whole repository |
+| *how many failed jobs yesterday?* | Nothing: it shows where the question goes, what is calculated and why. No figure is read |
+
+The list under the box holds everything the chat was taught, also in older versions. **Try**, **Edit**, **Remove**, with *Undo*. The longest words win: *failed jobs of the night* before *failed jobs*. **Suggest some**: the LLM reads up to six indices that
+nobody explained and proposes sentences; keep the ones that are right.
+
+A wiki on your intranet is refused until an administrator allows its domain: *Settings → Wiki page and documents → Allowed domains for documents*.
+
+**The quickest way is under an answer:**
+
+* **Not right?** opens the sentence that made the answer. Change it, **Keep it**, **Ask again**. Somebody who may not teach writes what was wrong: the AI Editors find it in the Teach list.
+* **Helpful** asks *Always answer it this way?* and shows the sentence. Nothing is kept without your click.
 
 ### How to read an answer
 
@@ -128,26 +187,33 @@ Then *any problem on it?* gives its figures.
 **Documentation** (second tab of the page) is written when you open it, from the dashboards and the map: nothing to build or to keep up to date.
 Filter it with the box on the left; download it as Word, PDF or Markdown.
 
-A kind is missing, or one is of no use? *Edit* on its page (*Always on the first page*, *Not on the map*). For all at once, *Settings → What the chat does*:
+A kind is missing, or one is of no use? *Edit* on its page (*Always on the first page*, *Delete this kind*). For all at once, *Settings → What the chat does*:
 `map.show`, `map.hide` (the name of its label or field, one per line), `map.kinds` (how many boxes).
 
 ### Change the map by hand (0.16.0)
 
 The map is made from the data. What the data cannot know, or get wrong, an AI Editor or an AI Admin says by hand. It always wins, the learning keeps it, and it is shown with ✎, who said it, when and why.
+The form of a thing has one **Save** for all that you wrote in it; the page then shows the result.
 
 | To do | Where |
 |---|---|
-| Say what a thing is: *a component, not a server* | open it, **Edit**, *What it is*; tick *Also the n others written the same way* when they are too. For a name *to confirm*: **Yes** or **No...** on its card |
-| See the names to confirm, all together | on the page of the kind, **n to confirm** above the list |
-| The same for many names | on the page of the kind, **Select** above the list, tick them, *They are...* (the same kind again confirms them) |
+| Change its name | open it, **Edit**, *Its name here*. The data keep theirs, written under it: both names find it, in the search and in the chat, and its links and metrics are still read |
+| Delete it from the map | open it, **Edit**, **Delete from the map**. Your data are not touched; the next learning does not bring it back. Many at once: **Select**, then **Delete** |
+| Say what a thing is: *a component, not a server* | open it, **Edit**, *It is one of the*; tick *Also the n others written the same way* when they are too. For a name *to confirm*: **Yes** or **No...** on its card |
+| See the names to confirm, all kinds together | **Names to confirm (n)**, at the top of the map |
+| Confirm, move or delete many names at once | the same list: narrow it (a word, a kind, a label or a field), tick the names, or all that the filters show, then **They are right**, *They are...* another kind, or **Delete** |
 | The same for all the names written alike, those to come too | the kind, **Edit**, *Names that are something else*: `*_proxy_*` |
 | The same for all that one label or one field holds | the kind, **Edit**, *Read in* |
 | Describe a thing, add its own fields, its other names | open it, **Edit**, *What is known of it* |
-| Say how two things, or two kinds, are linked, and why | **Edit**, *Linked to*: *reads from*, the other one, the explanation |
-| Take a wrong link away | the same form, *There is no link between them* |
-| Add what the data do not show, or a new kind | **+ Add** under the map |
-| Rename a kind, move it, hide it | the kind, **Edit**, *The kind* |
-| Take a change back | **Undo** just after it, or **Changed by hand...** under the map: *Take back*, or *Back to here* in the history |
+| Say what it belongs to, uses or runs on, and why | **Edit**, *Linked to*: *belongs to*, the other one, why. The other one is not on the map yet? Type its name: it is added with the link |
+| Take a wrong link away | the same form, *Its links now*: **Remove**, or **Remove all** for a whole kind |
+| Add what the data do not show, or a new kind | **+ Add**, at the top of every page of the map; also under the search when it finds nothing |
+| Rename a kind, move it, delete it | the kind, **Edit** |
+| Take a change back | **Undo** just after it, or **Changed by hand...** at the top: *Take back*, or *Back to here* in the history |
+
+**The learning learns from it (0.16.1).** Two names that you moved to the same kind, and nothing says otherwise: the few others written like them follow, marked *likely*, with the names and who said it. When many would
+follow, or when they are like names that you added, it asks: *38 others written the same way: components too?* **Yes** or **No**, in the message after the save or in **Changed by hand...**, where *Learned from them*
+lists what followed. It never goes against git, a document, or what somebody said of another name; a correction taken back teaches nothing any more.
 
 **Metrics to check.** On a thing, or on a kind for each of its things: a metric, or an index with a condition (`STATUS=FAILED`). They are read when the thing is opened, for it alone, against their usual,
 and the chat gives them when it is asked about it. When none is set, nothing is read.
@@ -165,7 +231,7 @@ Every link and every group of names on the map comes with a word and its reason,
 
 The proofs are the names two sources share, the documents and the series that hold both, the panels that use both, and the pages of your team
 that name both. The LLM decides none of them. To make a *to confirm* sure, say it by hand (*Edit*), or add a dashboard panel or a wiki page that uses both names; to remove
-a kind that is wrong, *Edit*, *Not on the map*.
+a kind that is wrong, *Edit*, *Delete this kind*.
 
 ### What each name is (0.14.4)
 
@@ -176,10 +242,28 @@ of its label is all there is). To settle a name to confirm: **Yes** or **No...**
 
 ### The map for other programs (MCP)
 
-`superset supagent mcp` serves the map to other agents and projects, read only: `system_map` (start here), `find`, `describe`, `how_linked`, `read` (figures
-for a question in words) and `production_status`. The answers are short texts written by code, made for a small local model. It acts as the user
+`superset supagent mcp` serves the map to other agents and projects, read only: `system_map` (start here), `find`, `describe`, `how_linked` and `read` (figures
+for a question in words). The answers are short texts written by code, made for a small local model. It acts as the user
 `mcp.user`: give that user only the databases and dashboards the other projects may see. Before it listens beyond the machine, set `mcp.token`; callers
 send it as `Authorization: Bearer <token>`, over HTTPS when they are on another machine.
+
+### The tools for other programs: HTTP, and an MCP server outside of Superset (0.17.0)
+
+`superset supagent mcp` runs inside Superset's own python. For a program that lives elsewhere, the same tools are served over HTTP, with one more: `ask` answers a whole question and finds its source by itself; `route` says where it would go.
+
+```
+superset supagent api add <name> --user <the Superset user it reads as>      # its key, shown once; the same name again: a new key
+superset supagent api list
+superset supagent api remove <name>
+curl -H "X-Supagent-Key: $KEY" https://superset.example/supagent/api/tools
+curl -H "X-Supagent-Key: $KEY" -H "Content-Type: application/json" -d '{"question": "cpu usage of srv-1 yesterday"}' https://superset.example/supagent/api/tools/ask
+```
+
+The answer has `text` (for an AI or a person) and `data`: the sources, the period, each figure with its usual value (several figures: with the second date, the change and the computation), who decided the source, and `notes`: what the answer says of its own figures (a condition that was not applied, dashboards read instead). The address answers 404 until a caller is made. The caller reads with the rights of its Superset user,
+which needs the role *AI Agent*, and only reads. Grafana and Kibana are read with their service account: `grafana.roles` and `osd.roles` say which Superset roles may read them (empty: all). The key goes in `X-Supagent-Key`, or in `Authorization: Bearer` when no gateway uses it. Settings: `api.at_once` (2 questions at a time for each web process, the next ones get 429) and
+`api.seconds` (50, under the time limit of your web server). One line of the log for each call: who, which tool, how long, how many LLM calls.
+
+**For AI assistants, `mcp-server/`** (in the source, not in the wheel) is an MCP server in python that relays these tools and checks its callers with your company's middleware. Its [README](../mcp-server/README.md) has the architecture on one page.
 
 ### Settings for an administrator
 
@@ -189,16 +273,20 @@ settings*.
 | Step | Where |
 |---|---|
 | 1. Connect the LLM | *LLM* |
-| 2. Connect Grafana (its MCP server) and Kibana | *Grafana*, *OpenSearch Dashboards* |
+| 2. Connect Grafana (its MCP server) and Kibana | *Connections* (closed: click it) |
 | 3. Choose the systems, and the **production dashboards** (3 to 5 titles) | *What the chat does* |
+| 3b. Choose which dashboards the chat may look at (0.16.1) | *What the chat does*, **Choose the dashboards** |
 | 4. **Refresh the dashboards**, then **Learn now** | *What the chat does*, *Daily learning* |
-| 5. Add the wiki page of your team | *Wiki page and documents* |
+| 5. Add the wiki page of your team | *Teach*: paste its address. Its domain first in *Settings → Wiki page and documents* when it is on the intranet |
 
 * **Is it ready?** At the top of the page, **Check everything** asks each source, computes one panel of each system, times the LLM and looks for the
   workers: one line each, with what to do when it is not green. The same on the command line: `superset supagent check`.
 * **Git: the whole repository** (0.14.4). Its README and its Ansible inventories first, up to `docs.repo_files` files (1,000). The inventories say which names are
   servers and their groups; the chat answers from them when no dashboard names a server.
-* **Ask the data when no dashboard answers** (`light.ask_data`, 0.15.0): on by default. It needs the LLM, and the databases that the person who asks may query.
+* **Choose the dashboards (0.16.1).** The list of Superset, Grafana and Kibana, with their panels and a switch on each. A dashboard switched off leaves the chat at once; a panel switched off, or anything
+  switched on, counts a few seconds later. To keep a few only: *Deactivate all*, then switch those on; the new ones then wait for you.
+* **Ask the data themselves** (`light.ask_data`): on by default. Off, only the dashboards are read. It needs the databases that the person who asks may query.
+* **Names to confirm (0.16.1)** opens the list of the map. *What waits for review* belongs to the full agent and is no more on the page of the light mode.
 * **Wiki: one page.** Only the page whose address you add is read, never the pages under it. The address of a whole Confluence space is
   refused. (`docs.single_page`)
 * **Learning.** Dashboards, names, types and units, then the search index: no LLM call. Each step has its own time limit; a step that fails or
@@ -214,6 +302,7 @@ settings*.
 | "Also wanted for this answer, not read: ..." | The LLM asked for one more dashboard and it did not come in 10 seconds: ask about that dashboard |
 | "The AI service did not answer" | Settings → LLM → *Test*. The figures shown are right |
 | No "usual" value | Not one earlier day of history for this panel |
+| A question goes to the wrong source | *Not right?* under the answer, or *Teach*: write the question with its *?*, then the sentence that settles it |
 | A figure is missing and you do not know why | Settings → *Check everything* |
 | No report at the hour | The *Daily reports* drawer says whether a scheduler runs |
 
@@ -1438,6 +1527,8 @@ own size.
 | `mcp.servers` | [] | Other MCP servers whose tools the agent may use: a JSON list of `{name, transport, url or command/args, headers, description, tools, write, allow_write, roles}` (needs `pip install "supagent[graph]"`) |
 | `mcp.user` | (empty) | The Superset user that `superset supagent mcp` (the agent's tools served to other agents) acts as; empty: `MCP_DEV_USERNAME` of `superset_config.py` |
 | `mcp.token` | (empty) | The token other agents must send to that server (`Authorization: Bearer ...`); without one it only listens on this machine, unless started with `--behind-gateway` |
+| `api.at_once` | 2 | (0.17.0) Questions of other programs (`/supagent/api/tools`) answered at the same time by one web process |
+| `api.seconds` | 50 | (0.17.0) Seconds an answer to another program may take: less than the time limit of your web server |
 | `chats.keep_days` | 0 | Delete the chats nobody used for this many days (0: keep every chat); what they taught stays |
 
 ### 4.7 Grafana

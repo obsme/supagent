@@ -136,7 +136,20 @@
     pointed(b, k.kind);
     return b;
   }
+  var tools = $("atlas-tools");
+  function drawTools(d) {                                     // on every page of the map, for who may change it (0.16.1)
+    var may = S.atlas && S.atlas.edit && d && d.can_edit;
+    tools.hidden = !may;
+    if (!may) return;
+    S.atlas.edit.counted = counted;
+    if (d.kinds) counted(d.kinds.reduce(function (sum, k) { return sum + (k.doubt || 0); }, 0)); else $("atlas-tab-names").hidden = false;
+    var of = d.type === "kind" ? d.ref : d.type === "value" ? d.kind_ref : "";
+    tools.replaceChildren.apply(tools, [el("button", { type: "button", class: "btn small primary", text: "+ Add", onclick: function () { S.atlas.edit.add(of); } }),
+      el("button", { type: "button", class: "btn small", text: "Changed by hand\u2026", onclick: function () { S.atlas.edit.changes(); } }),
+      d.questions ? el("button", { type: "button", class: "btn small", text: n(d.questions) + (d.questions > 1 ? " questions" : " question") + " from your corrections", onclick: function () { S.atlas.edit.changes(); } }) : null].filter(Boolean));
+  }
   function drawHome(d) {
+    drawTools(d);
     path.replaceChildren(); boxes = {}; links = d.links.slice();
     nowBox.replaceChildren(); nowBox.hidden = !d.panels;
     if (d.unusual.length) {
@@ -177,9 +190,7 @@
       stage.appendChild(c);
     });
     below.replaceChildren();
-    if (S.atlas.edit && d.can_edit) below.appendChild(el("p", { class: "atlas-tools" }, [
-      el("button", { type: "button", class: "btn small", text: "+ Add", onclick: S.atlas.edit.add }), el("button", { type: "button", class: "btn small", text: "Changed by hand\u2026", onclick: S.atlas.edit.changes }),
-      el("span", { class: "atlas-some", text: "Something wrong or missing? Open a box, then Edit." })]));
+    if (S.atlas.edit && d.can_edit) below.appendChild(el("p", { class: "atlas-some", text: "Something wrong or missing? Open a box, then Edit; or + Add, above." }));
     if (d.others.length) below.appendChild(el("p", { class: "atlas-others" }, [el("span", { text: "Also: " })].concat(d.others.map(function (k) {
       return button("atlas-link-btn", k.kind, [k.label + " (" + n(k.total) + ")"]); }))));
     if (d.links.some(function (x) { return x.proof.level === "weak"; })) below.appendChild(el("p", { class: "atlas-some", text: "A dashed line is to confirm: one of its two ends is known by its name only. Open a box to read why." }));
@@ -223,7 +234,10 @@
     }
     return button("atlas-row", i.ref, kids);
   }
-  function checks(d) {                                        // the metrics somebody set for it: read after the card, never before
+  function checks(d) {                                        // (one reading, though the card is drawn again when its links come)
+    return d.drawn = d.drawn || readChecks(d);
+  }
+  function readChecks(d) {                                    // the metrics somebody set for it: read after the card, never before
     var box = el("div", { class: "atlas-checks", "aria-live": "polite" }, [el("p", { class: "atlas-some", text: "Reading its metrics\u2026" })]), mine = seq;
     S.chat("GET", "map/checks?ref=" + encodeURIComponent(d.ref)).then(function (r) {
       if (mine !== seq) return;
@@ -242,6 +256,7 @@
     if (d.total !== undefined) c.appendChild(el("span", { class: "atlas-total", text: n(d.total) }));
     if (d.doubt) c.appendChild(el("span", { class: "atlas-some" }, ["+ ", el("button", { type: "button", class: "atlas-link-btn", text: n(d.doubt) + " to confirm", onclick: function () {
       var b = below.querySelector(".atlas-doubt"); if (b) { if (b.getAttribute("aria-pressed") !== "true") b.click(); b.scrollIntoView({ block: "center" }); } } }), ": known by the name of their field only"]));
+    if (d.in_data) c.appendChild(el("p", { class: "atlas-some", text: "In the data: " + d.in_data }));
     if (d.about) c.appendChild(el("p", { text: d.about + (d.unit ? " (" + d.unit + ")" : "") }));
     if (d.also && d.also.length) c.appendChild(el("p", { class: "atlas-some", text: "Also called " + d.also.join(", ") }));
     if (d.proof) c.appendChild(sure(d.proof));
@@ -261,7 +276,8 @@
     (d.documents || []).forEach(function (x) {
       c.appendChild(el("blockquote", { class: "atlas-page" }, [x.text, el("cite", {}, [x.link ? el("a", { href: x.link, target: "_blank", rel: "noopener", text: x.title }) : x.title])]));
     });
-    if (d.type === "value" && !d.state) c.appendChild(el("span", { class: "atlas-some", text: "Its state is not known yet: the production dashboards are being read" }));
+    if (d.unseen) c.appendChild(el("span", { class: "atlas-some", text: "Not in your data: nothing is measured for it" }));
+    else if (d.type === "value" && !d.state) c.appendChild(el("span", { class: "atlas-some", text: "Its state is not known yet: the production dashboards are being read" }));
     if (d.type === "value" || d.type === "metric") {
       var q = (d.type === "metric" ? "How is " : "Any problem on ") + d.title + "?";
       c.appendChild(el("a", { class: "btn primary", href: document.body.dataset.chatApi.replace(/api\/$/, "") + "#ask=" + encodeURIComponent(q), text: "Ask: " + q }));
@@ -319,6 +335,7 @@
     return el("section", { class: "atlas-panels" }, [el("h3", { text: "The " + d.title.toLowerCase() }), el("div", { class: "atlas-values-h" }, [d.items.length > 24 ? box : null, doubts, bar].filter(Boolean)), list].filter(Boolean));
   }
   function drawOne(d) {
+    drawTools(d);
     boxes = {}; links = []; nowBox.hidden = true;
     path.replaceChildren.apply(path, [button("atlas-link-btn", "", ["Map"]), el("span", { text: " \u203A " })].concat(
       d.kind_ref ? [button("atlas-link-btn", d.kind_ref, [d.kind]), el("span", { text: " \u203A " })] : [], [el("b", { text: d.title })]));
@@ -331,7 +348,9 @@
       while (L.length - R.length > 2 && R.length < 2) R.push(L.pop());
       L.forEach(function (g) { left.appendChild(groupBox(Object.assign({}, g, { left: true }))); });
       R.forEach(function (g) { right.appendChild(groupBox(Object.assign({}, g, { left: false }))); });
-      if (!d.groups.length) right.appendChild(el("p", { class: "atlas-wait", text: "Nothing is seen with it in the data." }));
+      if (d.pending) right.appendChild(el("p", { class: "atlas-wait", role: "status", text: "Reading what it is linked to\u2026" }));
+      else if (d.unread) right.appendChild(el("p", { class: "atlas-wait", role: "status", text: "What it is linked to was not read: " + d.unread }));
+      else if (!d.groups.length) right.appendChild(el("p", { class: "atlas-wait", text: "Nothing is seen with it in the data." }));
     }
     (d.links || d.kinds || []).forEach(function (x, i) { (i % 2 ? left : right).appendChild(kindGroup(x, !!(i % 2))); });
     stage.replaceChildren(left, mid, right);
@@ -341,13 +360,45 @@
     draw();
   }
 
+  function read(what, mine, wait) {                           // a page of the map. Just after a restart it is being made, in one web process or another: asked again until it is there
+    return S.chat("GET", what).then(function (d) {
+      if (!d.making || mine !== seq) return d;
+      if (wait) wait();
+      return new Promise(function (ok) { setTimeout(ok, 1000); }).then(function () { return mine === seq ? read(what, mine, wait) : d; });
+    });
+  }
+  function rest(d, mine, turn) {                              // its links are read in the sources: the card is there meanwhile
+    function lost(why) { delete d.pending; d.unread = why || "no answer"; drawOne(d); }
+    read("map?now=1&ref=" + encodeURIComponent(d.ref), mine).then(function (r) {
+      if (mine !== seq) return;
+      if (r.error) { lost(r.message || r.error); return; }
+      delete d.pending; delete d.unread;
+      Object.keys(r).forEach(function (k) { d[k] = r[k]; });
+      drawOne(d);
+      if (S.atlas.edit) S.atlas.edit.arrived(d);
+      if (turn < 2 && (d.groups || []).some(function (g) { return g.error && !g.items.length; })) setTimeout(function () { if (mine === seq) rest(d, mine, turn + 1); }, 4000);      // (a slow source: what it answered since is kept)
+    }).catch(function (e) { if (mine === seq) lost(String(e.message || e)); });
+  }
+
   // ------------------------------------------------------------------ the documentation: written when it is opened
   var docBox = $("atlas-doc"), book = null, bookAt = 0;
-  function tab(doc) {
-    [["atlas-tab-map", !doc], ["atlas-tab-doc", doc]].forEach(function (x) { $(x[0]).setAttribute("aria-selected", x[1] ? "true" : "false"); });
-    docBox.hidden = !doc; stage.hidden = doc; below.hidden = doc; path.hidden = doc;
-    if (doc) nowBox.hidden = true;
+  function tab(which) {                                       // "" the map, "doc", "names"
+    [["atlas-tab-map", !which], ["atlas-tab-doc", which === "doc"], ["atlas-tab-names", which === "names"]].forEach(function (x) { $(x[0]).setAttribute("aria-selected", x[1] ? "true" : "false"); });
+    docBox.hidden = which !== "doc"; $("atlas-names").hidden = which !== "names"; stage.hidden = below.hidden = path.hidden = !!which;
+    if (which) nowBox.hidden = true;
   }
+  function counted(k) {                                       // the third tab, for who may change the map: how many names wait for a word
+    var t = $("atlas-tab-names");
+    t.hidden = false; t.textContent = "Names to confirm" + (k ? " (" + n(k) + ")" : "");
+  }
+  function openNames() {
+    ++seq;
+    tab("names");
+    drawTools({ can_edit: true });
+    stage.removeAttribute("aria-busy");
+    return S.atlas.names ? S.atlas.names.open() : Promise.resolve(null);
+  }
+  $("atlas-tab-names").addEventListener("click", function () { go("names-to-confirm"); });
   $("atlas-tab-map").addEventListener("click", function () { go(""); });
   $("atlas-tab-doc").addEventListener("click", function () { go("documentation"); });
   function drawDoc(d) {
@@ -371,12 +422,12 @@
         var li = el("li"), b = el("button", { type: "button", class: "atlas-link-btn", text: p.title });
         b.addEventListener("click", function () { t.scrollIntoView({ block: "start" }); });
         li.appendChild(b); sub.appendChild(li);
-        at.push([one, li, (p.title + " " + one.textContent).toLowerCase()]);
+        at.push([one, li, null, p.title]);
       });
     });
     filter.addEventListener("input", function () {
       var q = filter.value.trim().toLowerCase();
-      at.forEach(function (x) { var no = !!q && x[2].indexOf(q) < 0; x[0].hidden = no; x[1].hidden = no; });
+      at.forEach(function (x) { if (x[2] === null) x[2] = (x[3] + " " + x[0].textContent).toLowerCase(); var no = !!q && x[2].indexOf(q) < 0; x[0].hidden = no; x[1].hidden = no; });
     });
     var a = d.about;
     docBox.replaceChildren(el("p", { class: "atlas-doc-top" }, [
@@ -387,26 +438,33 @@
   }
   function openDoc() {
     var mine = ++seq;
-    tab(true);
+    tab("doc");
+    tools.hidden = true;
     if (book && Date.now() - bookAt < 120000) return;
     docBox.replaceChildren(el("p", { class: "atlas-wait", text: "Writing the documentation\u2026" }));
-    S.chat("GET", "map/doc").then(function (d) { book = d; bookAt = Date.now(); if (mine === seq) drawDoc(d); })
+    read("map/doc", mine).then(function (d) { if (d.making) return; book = d; bookAt = Date.now(); if (mine === seq) drawDoc(d); })
       .catch(function (e) { if (mine === seq) docBox.replaceChildren(el("p", { class: "atlas-wait", text: String(e.message || e) })); });
   }
 
   // ------------------------------------------------------------------ reading
   function load() {
     if (here() === "documentation") { openDoc(); return Promise.resolve(null); }
-    tab(false);
+    if (here() === "names-to-confirm") return openNames();
+    tab("");
     var ref = here(), mine = ++seq;
     stage.setAttribute("aria-busy", "true");
     if (ref) { path.replaceChildren(button("atlas-link-btn", "", ["Map"]), el("span", { text: " \u203A reading " + ref.split("/").pop() + "\u2026" })); }
     else if (home) drawHome(home);
-    return S.chat("GET", "map" + (ref ? "?ref=" + encodeURIComponent(ref) : "")).then(function (d) {
+    return read("map" + (ref ? "?ref=" + encodeURIComponent(ref) : ""), mine, function () {
+      if (!ref && home) return;                               // (the one drawn stays meanwhile)
+      links = []; boxes = {}; path.replaceChildren(); below.replaceChildren();
+      stage.replaceChildren(el("p", { class: "atlas-wait", role: "status", text: "The map is being made: a few seconds, once after each restart\u2026" }));
+    }).then(function (d) {
       if (mine !== seq) return null;
       if (d.error) throw new Error(d.message || d.error);
       stage.removeAttribute("aria-busy");
-      if (ref) drawOne(d); else { home = d; drawHome(d); if (d.read < d.panels) later(mine); }
+      if (ref && d.ref && d.ref !== ref) window.history.replaceState(null, "", "#" + encodeURI(d.ref).replace(/#/g, "%23"));      // (it is elsewhere since, or this was another of its names)
+      if (ref) { drawOne(d); if (d.pending) rest(d, mine, 1); } else { home = d; drawHome(d); if (d.read < d.panels) later(mine); }
       return d;
     }).catch(function (e) {
       if (mine !== seq) return;
@@ -418,7 +476,7 @@
   function later(mine) {                                      // the state comes when the production dashboards are read
     var turns = 0, t = setInterval(function () {
       if (mine !== seq || ++turns > 8) { clearInterval(t); return; }
-      S.chat("GET", "map").then(function (d) { if (mine !== seq) return; home = d; if (!stage.classList.contains("pointed")) drawHome(d); if (d.read === d.panels) clearInterval(t); }).catch(function () { clearInterval(t); });
+      S.chat("GET", "map").then(function (d) { if (mine !== seq || d.making || d.error) return; home = d; if (!stage.classList.contains("pointed")) drawHome(d); if (d.read === d.panels) clearInterval(t); }).catch(function () { clearInterval(t); });
     }, 5000);
   }
 
@@ -441,6 +499,11 @@
         li.addEventListener("mousedown", function (e) { e.preventDefault(); choose(r); });
         return li;
       }) : [el("li", { class: "none", text: "Nothing named \u201C" + q + "\u201D" })]);
+      if (S.atlas.edit && !tools.hidden && !rows.some(function (r) { return r.name.toLowerCase() === q.toLowerCase(); })) {
+        var plus = el("li", { class: "add", text: "+ Add \u201C" + q + "\u201D to the map" });
+        plus.addEventListener("mousedown", function (e) { e.preventDefault(); input.value = ""; close(); S.atlas.edit.add("", q); });
+        found.appendChild(plus);
+      }
       found.hidden = false; input.setAttribute("aria-expanded", "true"); mark(rows.length ? 0 : -1);
     }).catch(close);
   }
@@ -459,6 +522,11 @@
   window.addEventListener("resize", function () { clearTimeout(wait); wait = setTimeout(draw, 80); });
   window.addEventListener("hashchange", function () { if (S.atlas.edit) S.atlas.edit.close(); load(); });
   // (atlas-edit.js, read just after, puts `edit` there for who may change the map)
-  S.atlas = { edit: null, reload: function () { home = null; book = null; return load(); }, redraw: draw };
+  S.atlas = { edit: null, here: here, redraw: draw, reload: function () { home = null; book = null; return load(); },
+    move: function (ref, on) {                                // the page goes there, and says when it has drawn it; `on`: Back returns to where it was
+      window.history[on ? "pushState" : "replaceState"](null, "", ref ? "#" + encodeURI(ref).replace(/#/g, "%23") : window.location.pathname + window.location.search);
+      home = null; book = null;
+      return load();
+    } };
   if (document.readyState === "loading") document.addEventListener("DOMContentLoaded", load); else load();
 })();

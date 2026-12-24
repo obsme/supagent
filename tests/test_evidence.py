@@ -154,11 +154,14 @@ def test_as_much_with_each_says_no_share(web, world):  # noqa: F811
 def test_the_pages_never_hold_the_map(web, monkeypatch):
     from supagent.light import evidence as V
 
-    monkeypatch.setattr(V, "PAGES_SECONDS", -1)
+    from supagent.light import texts as T
+
+    def broken(*_a):
+        raise RuntimeError("the database is away")
+    T._STATE["texts"] = None
+    monkeypatch.setattr(T, "read", broken)
     assert V.mentions(web.atlas().kinds.values(), web.bare) == ({}, {}) and V.mentions([], web.bare) == ({}, {})
-    monkeypatch.setattr(V, "TOKEN", None)
-    monkeypatch.setattr(V, "PAGES_SECONDS", 4)
-    assert V.mentions(web.atlas().kinds.values(), web.bare) == ({}, {})
+    T._STATE["texts"] = None
 
 
 def test_thousands_of_things_are_judged_at_once(ctx):

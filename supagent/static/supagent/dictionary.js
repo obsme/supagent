@@ -10,9 +10,9 @@
 
   // ------------------------------------------------------------------ tabs: one controller for the page
   var MAIN = ["review", "knowledge", "data", "search"];
-  var SUBS = { knowledge: ["catalog", "memory", "docs", "notes", "context", "learned", "categories", "overview", "map"],
+  var SUBS = { knowledge: ["catalog", "memory", "docs", "dashboards", "notes", "context", "learned", "categories", "overview", "map"],
                data: ["browse", "relations", "changes"] };
-  var ADMIN_ONLY = ["review", "categories", "overview"];
+  var ADMIN_ONLY = ["review", "categories", "overview"], LIGHT = !!document.querySelector(".dict.light");
   var ISADMIN_ONLY = ["overview"];                // (0.12.0) an admin's (S.isAdmin), not an editor's: the overview
   var loaders = {}, current = {}, active = null;
 
@@ -25,6 +25,11 @@
   }
 
   function show(name, quiet) {
+    if (name === "dashboards" && !LIGHT) name = "docs";      // (0.16.1) a tab of its own in the light mode; else under the documents
+    if (name === "review" && LIGHT && state.admin) {         // (0.16.1) nothing waits there in the light mode: the names of the map do
+      window.location.replace((document.body.dataset.chatApi || "").replace(/api\/$/, "") + "map#names-to-confirm");
+      return;
+    }
     var redirected = !allowed(name);              // an admin's tab asked by someone else: the catalog, said so
     if (redirected) name = "catalog";
     var main = mainOf(name);

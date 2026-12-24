@@ -31,14 +31,16 @@ SPECS: list[Spec] = [
          "or index field, reads its values, compares them with the usual ones and says it in a few lines (one or two "
          "LLM calls, no work plan). Off: the full agent (investigations, SQL, charts, alerts, notes), slower"),
     Spec("light.superset", True, "bool", "Read the Superset dashboards"),
+    Spec("light.superset_new", True, "bool", "A Superset dashboard made from now on is looked at by the chat; off: it waits until someone switches it on "
+         "(Data dictionary, Dashboards)"),
     Spec("light.grafana", True, "bool", "Read the Grafana dashboards (needs grafana.mcp_url)"),
     Spec("light.kibana", True, "bool", "Read the Kibana / OpenSearch Dashboards dashboards (needs osd.url); their "
          "values are read in the OpenSearch database of Superset that has their indices"),
     Spec("light.metrics", True, "bool", "Also read one metric or one index field asked for by its name or its meaning, "
          "when no dashboard shows it"),
-    Spec("light.ask_data", True, "bool", "When no dashboard answers, ask the indices (OpenSearch) and the metrics (Prometheus) themselves: the LLM "
-         "chooses the source, the calculation and the conditions in a form, the program checks it, writes the query and compares with the usual. "
-         "One LLM call more for these questions"),
+    Spec("light.ask_data", True, "bool", "Ask the metrics (Prometheus) and the indices (OpenSearch) themselves, first: the CPU, the memory, the disk or the network "
+         "of a server without the LLM; else the LLM chooses the source, the calculation and the conditions in a form (one call more), the program checks it, writes "
+         "the query and compares with the usual. Dashboards are read when the question asks for one, or for the state of production. Off: dashboards only"),
     Spec("light.status_boards", [], "list", "Production dashboards: their titles, one per line. They answer \"how is "
          "production?\" and make the daily report. Empty: those whose title says production, health, status or overview"),
     Spec("light.prepare", True, "bool", "When someone opens the chat, read the production dashboards for them at once: \"how is "
@@ -706,6 +708,11 @@ SPECS: list[Spec] = [
          "acts as; empty: MCP_DEV_USERNAME of superset_config.py"),
     Spec("mcp.token", "", "str", "The token other agents must send to that server (Authorization: Bearer ...). Without one it "
          "only listens on this machine, unless started with --behind-gateway", secret=True),
+    # ---- the tools for other programs, over HTTP (0.17.0)
+    Spec("api.callers", "", "str", "Who may call /supagent/api/tools (JSON: a name, its Superset user, the hash of its key); written by "
+         "`superset supagent api add`. Empty: the address answers 404", secret=True),
+    Spec("api.at_once", 2, "int", "Questions of other programs answered at the same time by one web process; the next ones are told to come back (429)"),
+    Spec("api.seconds", 50, "int", "Seconds an answer to another program may take: less than the time limit of your web server (gunicorn --timeout)"),
     # ---- files, e-mails
     Spec("tools.export_dir", "~/superset-exports", "str", "Where images and Excel files are written"),
     Spec("tools.export_max_rows", 500000, "int", "Rows of an Excel extract at most"),

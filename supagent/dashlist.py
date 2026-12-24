@@ -17,6 +17,9 @@ with each one's last modified date to choose from).
 * A new item takes its source's default (grafana.read_new, osd.read_new): Deactivate all turns it off, Activate all
   on. A new panel of a Grafana dashboard is read, a new visualization of an OpenSearch Dashboards dashboard read too.
   An item never listed is read as before 0.10.10, unless that default is off.
+* (0.16.1) In the light mode the list has Superset's dashboards and charts too, each reading of the dashboards for the chat
+  (light.cards) brings it up to date, and a switch counts for the next question: what is off leaves the chat at once, what
+  is on is read in the background.
 """
 from __future__ import annotations
 
@@ -29,9 +32,13 @@ from typing import Any, Iterable
 
 log = logging.getLogger(__name__)
 SOURCES = ("grafana", "osd")
-NAMES = {"grafana": "Grafana", "osd": "OpenSearch Dashboards"}
-KIDS = {"grafana": ("panel",), "osd": ("visualization", "search")}
+SUPERSET = "superset"             # (0.16.1) listed in the light mode only: the full agent has its own tools for its charts
+NAMES = {"grafana": "Grafana", "osd": "OpenSearch Dashboards", SUPERSET: "Superset"}
+KIDS = {"grafana": ("panel",), "osd": ("visualization", "search"), SUPERSET: ("panel",)}
+OWNED = ("grafana", SUPERSET)     # the sources whose panels belong to one dashboard
+NEW_KEY = {SUPERSET: "light.superset_new"}
 JOB = "dash_job:"                 # supagent_meta: the source's last job (list, pages): {what, running, started, ...}
+WAIT_READING = 180                # (0.16.1) seconds a switch waits for the reading that goes on
 STALE_JOB = 1800                  # seconds after which a job said running is taken as dead (its process stopped)
 PAGE_SYNC_ONE_BY_ONE = 30         # pages deleted at most whose search pieces are removed one page at a time
 
@@ -45,21 +52,40 @@ def _now() -> dt.datetime:
 
 
 def _source(source: str) -> str:
-    if source not in SOURCES:
-        raise ListError(f"unknown source {source!r}: grafana or osd")
+    if source not in NAMES:
+        raise ListError(f"unknown source {source!r}: grafana, osd or superset")
     return source
+
+
+def _light() -> bool:
+    from supagent import light
+
+    return light.enabled()
+
+
+def sources() -> tuple[str, ...]:
+    """The sources the page lists."""
+    from supagent.light import SYSTEMS
+
+    return SYSTEMS if _light() else SOURCES
+
+
+def _new_key(source: str) -> str:
+    return NEW_KEY.get(_source(source), f"{source}.read_new")
 
 
 def read_new(source: str) -> bool:
     from supagent import settings
 
     try:
-        return bool(settings.get(f"{_source(source)}.read_new"))
+        return bool(settings.get(_new_key(source)))
     except Exception:  # pylint: disable=broad-except
         return True
 
 
 def configured(source: str) -> bool:
+    if source == SUPERSET:
+        return True
     try:
         if source == "grafana":
             from supagent import grafana as G
@@ -252,7 +278,7 @@ def _effective(source: str, rows: list[Any]) -> dict[int, bool]:
     for r in rows:
         if r.gone_at is not None:
             out[r.id] = False
-        elif source == "grafana" and r.kind == "panel":
+        elif source in OWNED and r.kind == "panel":
             parent = by_ref.get(r.parent or "")
             out[r.id] = bool(r.active) and (parent is None or bool(parent.active))
         else:
@@ -276,14 +302,21 @@ def summary(source: str) -> dict[str, Any]:
     try:
         from supagent import settings
 
-        url = str(settings.get("grafana.url" if source == "grafana" else "osd.url") or "")
+        url = "" if source == SUPERSET else str(settings.get("grafana.url" if source == "grafana" else "osd.url") or "")
     except Exception:  # pylint: disable=broad-except
         pass
-    return {"source": source, "name": NAMES[source], "configured": configured(source), "url": url,
+    off = False                                            # (0.16.1) the whole system switched off in Settings
+    if _light():
+        from supagent.light import switched_on
+
+        off = not switched_on(source)
+    from supagent.light import NAMES as SHORT
+
+    return {"source": source, "name": SHORT[source] if _light() else NAMES[source], "configured": configured(source), "url": url,
             "read_new": read_new(source), "listed_at": max(seen).isoformat() + "Z" if seen else None,
             "dashboards": len(boards), "dashboards_read": sum(1 for r in boards if reads.get(r.id)),
             "kids": len(kids), "kids_read": sum(1 for r in kids if reads.get(r.id)),
-            "kid": "panels" if source == "grafana" else "visualizations",
+            "kid": {"grafana": "panels", SUPERSET: "charts"}.get(source, "visualizations"), "off": off,
             "gone": len(rows) - len(live), "job": job(source)}
 
 
@@ -363,7 +396,7 @@ def children(source: str, ref: str) -> list[dict[str, Any]]:
 
     every = db.session.query(DashItem).filter(DashItem.source == _source(source)).all()
     reads = _effective(source, every)
-    if source == "grafana":
+    if source in OWNED:
         mine = [r for r in every if r.kind == "panel" and r.parent == ref and r.gone_at is None]
     else:
         mine = [r for r in every if r.kind in KIDS["osd"] and ref in (r.parents or []) and r.gone_at is None]
@@ -417,7 +450,7 @@ def _apply_flags(source: str, every: list[Any], targets: list[Any], active: bool
             continue
         if r.kind == "dashboard":
             (again if r.active else off).add(r.ref)
-        elif source == "grafana" and r.parent:
+        elif source in OWNED and r.parent:
             again.add(r.parent)
         else:
             again.update(p for p in (r.parents or []) if boards.get(p) is not None and boards[p].active)
@@ -471,7 +504,7 @@ def set_all(source: str, active: bool, by: str) -> dict[str, Any]:
     every = db.session.query(DashItem).filter(DashItem.source == _source(source)).all()
     targets = [r for r in every if r.kind == "dashboard" or source == "osd"]   # Grafana: the dashboards (each
     out = _apply_flags(source, every, targets, bool(active), by)               # panel keeps its own flag)
-    settings.set_value(f"{source}.read_new", bool(active), by=by)
+    settings.set_value(_new_key(source), bool(active), by=by)
     db.session.commit()
     out["items"] = len(targets)
     out["read_new"] = bool(active)
@@ -481,7 +514,7 @@ def set_all(source: str, active: bool, by: str) -> dict[str, Any]:
 def set_default(source: str, active: bool, by: str) -> dict[str, Any]:
     from supagent import settings
 
-    settings.set_value(f"{_source(source)}.read_new", bool(active), by=by)
+    settings.set_value(_new_key(source), bool(active), by=by)
     return {"read_new": bool(active)}
 
 
@@ -540,6 +573,8 @@ def pages_follow(source: str, done: dict[str, Any], dispatch: bool = True) -> di
     (in the background of this process); the pages of those read again or changed written again in the background
     (no LLM: an AI explanation already written for the same facts comes back, a new one is written at the next
     learning)."""
+    if _light():
+        return _chat_follows(source, done, dispatch)
     ids = drop_pages(source, done.get("off") or [])
     _forget_pieces(ids)
     again = list(done.get("again") or [])
@@ -548,6 +583,40 @@ def pages_follow(source: str, done: dict[str, Any], dispatch: bool = True) -> di
 
         dispatch_dash(source, "pages", again)
     return {"pages_removed": len(ids), "pages_to_write": len([r for r in again if r])}
+
+
+def _chat_follows(source: str, done: dict[str, Any], dispatch: bool) -> dict[str, Any]:
+    """(0.16.1, the light mode) The dashboards switched off leave the chat now; those switched on, and those with a panel that
+    changed, are read in the background. A reading going on may have begun before the change: one more after it."""
+    from superset import db
+
+    from supagent.light import cards
+    from supagent.models import BoardCard
+
+    off, gone = [str(r)[:190] for r in done.get("off") or []], 0
+    for i in range(0, len(off), 500):
+        gone += db.session.query(BoardCard).filter(BoardCard.system == source, BoardCard.board.in_(off[i:i + 500])).delete(synchronize_session=False)
+    db.session.commit()
+    again = [r for r in done.get("again") or [] if r]
+    if dispatch and (done.get("again") or cards.busy(source)):
+        from supagent.tasks import dispatch_dash
+
+        dispatch_dash(source, "chat", again)
+    return {"pages_removed": 0, "left_the_chat": gone, "pages_to_write": len(again)}
+
+
+def _read_for_chat(source: str) -> dict[str, Any]:
+    """The dashboards of the source read again for the chat, after the reading that goes on."""
+    from supagent.light import cards, finder
+
+    until = time.time() + WAIT_READING
+    while True:
+        got = cards.sync([source]).get(source) or {}
+        if not got.get("note") or time.time() > until:
+            break
+        time.sleep(3)
+    finder.index(fresh=True)
+    return got
 
 
 def _context_on(source: str) -> bool:
@@ -656,7 +725,8 @@ def _job(source: str, **values: Any) -> None:
 
 
 def run_job(source: str, what: str, refs: list[str] | None = None) -> dict[str, Any]:
-    """(the background) `what` list: the list read now (no LLM, no page); pages: the pages of `refs` written again."""
+    """(the background) `what` list: the list read now (no LLM, no page); pages: the pages of `refs` written again; chat
+    (0.16.1): the dashboards read again for the chat of the light mode."""
     from superset import db
 
     t0 = time.time()
@@ -664,6 +734,8 @@ def run_job(source: str, what: str, refs: list[str] | None = None) -> dict[str, 
     try:
         if what == "list":
             stats = listing(source)
+        elif what == "chat":
+            stats = _read_for_chat(source)
         else:
             stats = write_pages(source, list(refs or []))
         _job(source, running=False, done=_now().isoformat() + "Z", seconds=round(time.time() - t0, 1),
@@ -682,9 +754,36 @@ def listing(source: str) -> dict[str, Any]:
         from supagent.knowledge import grafana_pages as GP
 
         return GP.listing()
+    if source == SUPERSET:
+        return _superset_listing()
     from supagent import osd
 
     return osd.listing()
+
+
+def _superset_listing() -> dict[str, Any]:
+    """(0.16.1) Superset's own dashboards and their charts."""
+    from sqlalchemy.orm import selectinload
+    from superset import db
+    from superset.models.dashboard import Dashboard
+
+    t0, items = time.time(), []
+
+    def by(o: Any) -> str:
+        try:
+            return str(o.changed_by or "")
+        except Exception:  # pylint: disable=broad-except   (its user is gone)
+            return ""
+
+    boards = db.session.query(Dashboard).options(selectinload(Dashboard.slices)).order_by(Dashboard.id).all()
+    for d in boards:
+        link, charts = f"/superset/dashboard/{d.id}/", list(d.slices or [])
+        items.append({"kind": "dashboard", "ref": str(d.id), "title": d.dashboard_title or f"Dashboard {d.id}", "folder": "Published" if d.published else "Draft", "link": link,
+                      "children": len(charts), "updated_at": d.changed_on, "updated_by": by(d)})
+        items += [{"kind": "panel", "ref": panel_ref(d.id, {"id": s.id}), "parent": str(d.id), "title": s.slice_name or f"Chart {s.id}", "type": s.viz_type, "link": link,
+                   "updated_at": s.changed_on, "updated_by": by(s)} for s in charts]
+    done = record(SUPERSET, items, listed=True, read={str(d.id) for d in boards})
+    return {"dashboards": len(boards), "charts": len(items) - len(boards), **done, "seconds": round(time.time() - t0, 1)}
 
 
 # --------------------------------------------------------------------------------------------------------------- #

@@ -53,6 +53,7 @@ class Found:
     done: set[str] = field(default_factory=set)                          # read already by the part before of the same round
     waiting: list[str] = field(default_factory=list)                     # not read in the time given: the first ones next time
     broken: int = 0                                                      # panels whose description was not understood
+    items: list[dict[str, Any]] = field(default_factory=list)            # (0.16.1) for the list where one chooses what is read
 
     def facts(self) -> dict[str, Any]:
         why = next(iter(self.failed.values()), None)
@@ -150,18 +151,22 @@ def _slice_columns(params: dict[str, Any]) -> list[str]:
 
 
 def superset_rows(found: Found | None = None) -> Found:
-    """Every dashboard of Superset and its charts (who may see one is checked when it is found and read)."""
+    """The dashboards of Superset the agent reads and their charts (who may see one is checked when it is found and read)."""
     from sqlalchemy.orm import selectinload
     from superset.models.dashboard import Dashboard
 
-    found = found or Found()
+    from supagent import dashlist
+
+    found, r = found or Found(), dashlist.reading("superset")
     uses_of: dict[Any, tuple[Any, list[str]]] = {}              # a dataset is behind many charts: looked at once
     boards = db.session.query(Dashboard).options(selectinload(Dashboard.slices)).order_by(Dashboard.id)
     for d in boards:
+        if not r.dashboard(d.id):                                  # (0.16.1) switched off in Documents and sites
+            continue
         found.listed += 1
         title = d.dashboard_title or f"Dashboard {d.id}"
         try:
-            rows = _superset_board(d, title, uses_of, found)
+            rows = [x for x in _superset_board(d, title, uses_of, found) if not x["panel"] or r.panel(d.id, {"id": x["panel"]})]
         except Exception as ex:  # pylint: disable=broad-except   (the other dashboards are read; its rows stay)
             log.warning("supagent: Superset dashboard %s not read: %s", d.id, _why(ex), exc_info=True)
             found.failed[str(d.id)] = f"{title}: {_why(ex)}"
@@ -427,10 +432,12 @@ def grafana_rows(deadline: float, waiting: list[str] | None = None, known: set[s
     deadline. A round reads each of them once, in as many parts as it takes: a part begins with the ones never read, then
     those that `waiting` names, and leaves the others for the next round."""
     from supagent import dashlist, grafana as G
-    from supagent.knowledge.grafana_pages import _all_dashboards
+    from supagent.knowledge.grafana_pages import _all_dashboards, _list_items
 
     r, found = dashlist.reading("grafana"), Found()
-    boards = [b for b in _all_dashboards(10 * BOARDS_MAX)[0] if r.dashboard(b.get("uid"))]
+    every, folders = _all_dashboards(10 * BOARDS_MAX)
+    found.items = [x for b in every for x in _list_items(b, None)]
+    boards = [b for b in every if r.dashboard(b.get("uid"))]
     found.listed = len(boards)
     first = {u: n for n, u in enumerate(waiting or [])}
     turn = {str(b["uid"]): (known is not None and str(b["uid"]) in known, first.get(str(b["uid"]), len(first)))
@@ -457,6 +464,10 @@ def grafana_rows(deadline: float, waiting: list[str] | None = None, known: set[s
                 found.failed[uid] = f"{b.get('title') or uid}: {' '.join(str(raw).split())[:200]}"
                 log.warning("supagent: Grafana dashboard %s not read: %s", uid, str(raw)[:200])
                 continue
+            try:
+                found.items += _list_items(b, G.condense(raw, folders))
+            except Exception:  # pylint: disable=broad-except   (its line in the list stays as it was)
+                log.info("supagent: Grafana dashboard %s: its panels were not listed", uid, exc_info=True)
             try:
                 found.rows += _grafana_board(b, raw, r, sources, found)
             except Exception as ex:  # pylint: disable=broad-except   (the others are read; its rows stay)
@@ -504,6 +515,10 @@ def osd_rows() -> Found:
     from supagent import dashlist, osd as O
 
     every, found = O.everything(cached=False), Found()
+    try:
+        found.items = O.items(every)
+    except Exception:  # pylint: disable=broad-except   (the list stays as it was)
+        log.info("supagent: Kibana: its dashboards were not listed", exc_info=True)
     r = dashlist.reading("osd")
     boards_of = O._boards_of(every)
     for b in every["dashboards"]:
@@ -632,6 +647,26 @@ def _claims(st: dict[str, Any]) -> dict[str, float]:
     return {k: float(v) for k, v in got.items() if float(v) > time.time()} if isinstance(got, dict) else {}
 
 
+def busy(system: str) -> bool:
+    """Whether a reading of it goes on somewhere."""
+    return system in _claims(state())
+
+
+def _listed(system: str, found: Found) -> None:
+    """(0.16.1) The list where one chooses what the chat looks at (Documents and sites), from what was just read."""
+    from supagent import dashlist
+
+    try:
+        if system == "superset":
+            dashlist.listing(system)
+        elif found.items:
+            best = {(x["kind"], x["ref"]): x for x in found.items}    # (a dashboard read whole comes after its line in the search)
+            dashlist.record(system, list(best.values()), listed=len(best) < 10 * BOARDS_MAX, read={x["ref"] for x in best.values() if x["kind"] == "dashboard" and "children" in x})
+    except Exception:  # pylint: disable=broad-except   (the chat has its dashboards: the list alone is late)
+        db.session.rollback()
+        log.warning("supagent: the list of the dashboards of %s was not written", system, exc_info=True)
+
+
 def due() -> list[str]:
     """The systems in use whose reading is older than light.refresh_minutes, was cut by its time limit, or failed a few
     minutes ago; none that is being read now."""
@@ -713,6 +748,7 @@ def sync(systems: list[str] | tuple[str, ...] | None = None, seconds: float = 12
             else:
                 found = osd_rows()
             res: dict[str, Any] = {**_write(system, found), **found.facts()}
+            _listed(system, found)
             now = {**res, "at": time.time(), "seconds": round(time.time() - t0, 1), "waiting": found.waiting}
         except Exception as ex:  # pylint: disable=broad-except   (the others are read; its rows stay)
             db.session.rollback()

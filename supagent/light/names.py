@@ -131,7 +131,7 @@ def kept() -> dict[tuple[str, int, str, str], tuple[list[str], int]]:
     from supagent.models import Names
 
     try:
-        return {(r.how, r.source_id, r.name, r.parent or ""): (list(r.held or []), r.total or 0) for r in db.session.query(Names)}
+        return {(r.how, r.source_id, r.name, r.parent or ""): (list(r.held or []), r.total or 0) for r in db.session.query(Names).filter(Names.source_id > 0)}
     except sa.exc.DatabaseError:
         db.session.rollback()
         return {}
@@ -141,7 +141,7 @@ def signature() -> str:
     from supagent.models import Names
 
     try:
-        return "|".join(str(x) for x in db.session.query(sa.func.count(Names.id), sa.func.max(Names.read_at)).one())
+        return "|".join(str(x) for x in db.session.query(sa.func.count(Names.id), sa.func.max(Names.read_at)).filter(Names.source_id > 0).one())      # (0: texts.py)
     except sa.exc.DatabaseError:
         db.session.rollback()
         return ""

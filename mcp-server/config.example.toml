@@ -1,0 +1,55 @@
+# The MCP server. Copy to config.toml. A secret is never written here: "env:NAME" (a variable) or "file:/path" (a file only the service reads).
+
+[server]
+name = "monitoring"
+host = "127.0.0.1"                # this machine only; 0.0.0.0 to be reached from the others (kind = "none" is refused then)
+port = 8460                       # the MCP address is http(s)://host:port/mcp
+# cert = "/etc/mcp/server.crt"    # HTTPS made here; leave both out when a gateway in front makes it
+# key = "/etc/mcp/server.key"
+plugins = "plugins"               # your own tools, one python file each (plugins/_example.py)
+
+# ---- who may call this server: the token in their "Authorization: Bearer ..."
+[auth]
+kind = "jwt"                      # jwt | introspection | tokens | none (this machine only). live_test.py --token-only says which one your middleware needs
+# kind = "jwt": the token is signed; it is checked here with the middleware's public keys
+jwks_url = "https://middleware.example/oauth2/jwks"
+issuer = "https://middleware.example"
+audience = "monitoring-mcp"       # without it, a token made for any other service of the middleware is accepted here
+scopes = []                       # each of these must be in the token
+# algorithm = "RS256"
+# kind = "introspection": the token says nothing by itself; the middleware is asked about it
+# url = "https://middleware.example/oauth2/introspect"
+# consumer_key = "env:MCP_CONSUMER_KEY"
+# consumer_secret = "env:MCP_CONSUMER_SECRET"
+# kind = "tokens": fixed tokens, one for each caller
+# [auth.tokens]
+# assistant = "env:MCP_TOKEN_ASSISTANT"
+# for the calls to the middleware (jwt and introspection):
+# ca_bundle = "/etc/pki/company-ca.pem"
+# cert_path = "/etc/mcp/client.crt"
+# key_path = "/etc/mcp/client.key"
+
+# ---- how this server gets a token for itself: the same options as supagent's llm.middleware.* (OAuth2 client credentials)
+# Needed only when an [[api]] below has auth = "middleware".
+[middleware]
+token_url = "https://middleware.example/oauth2/token"
+consumer_key = "env:MCP_CONSUMER_KEY"
+consumer_secret = "env:MCP_CONSUMER_SECRET"
+scope = ""
+renew_before = 60                 # seconds before its end
+# cert_path = "/etc/mcp/client.crt"      # client certificate
+# key_path = "/etc/mcp/client.key"
+# ca_bundle = "/etc/pki/company-ca.pem"
+# verify_tls = true
+
+# ---- where the tools come from. Several blocks: several services (each answers GET <url> and POST <url>/<tool> as supagent does)
+[[api]]
+name = "supagent"
+url = "https://superset.example/supagent/api/tools"
+key = "env:SUPAGENT_KEY"          # superset supagent api add <name> --user <user>
+auth = "none"                     # what the way to this service asks for in Authorization: none | middleware | token (a company gateway in front of Superset: middleware)
+# token = "env:GATEWAY_TOKEN"     # auth = "token"
+# prefix = ""                     # put before the names of its tools, when two services have the same names
+# refresh = 60                    # seconds a list of tools is kept: a new tool appears by itself
+# timeout = 90                    # seconds for one answer
+# ca_bundle = "/etc/pki/company-ca.pem"

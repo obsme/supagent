@@ -231,7 +231,7 @@ def test_an_admin_shows_and_hides_a_kind(world):
     settings.set_value("map.hide", ["TEAM"])
     settings.set_value("map.show", ["mode"])                  # a word that describes, asked for all the same
     db.session.commit()
-    E._STATE["checked"] = 0.0
+    again()
     assert "teams" not in E.atlas().kinds and set(E.atlas().kinds["modes"].values) == {"idle", "user"}
 
 
@@ -362,11 +362,22 @@ def big(world, monkeypatch):
     db.session.commit()
 
 
+def again():
+    """Thirty seconds later: the map is made again behind the one that is shown (0.16.1)."""
+    from supagent.light import entities as E
+
+    E._STATE["checked"] = 0.0
+    E.atlas()
+    making = E._STATE["thread"]
+    if making is not None:
+        making.join()
+
+
 def fresh():
     from supagent.light import entities as E
     from supagent.light import finder
 
-    E._STATE["checked"] = 0.0
+    again()
     finder.index(fresh=True)
 
 
@@ -613,7 +624,7 @@ def test_the_tools_for_other_programs_are_few_short_and_read_only(world, app, mo
 
     monkeypatch.setenv("SUPAGENT_MCP_USER", "admin")
     tools = {f.__name__: M.bound(f, app) for f in M.TOOLS}
-    assert list(tools) == ["system_map", "find", "describe", "how_linked", "read", "production_status"]
+    assert list(tools) == ["system_map", "find", "describe", "how_linked", "read"]
     assert all("username" not in inspect.signature(t).parameters for t in tools.values())
     assert sum(len(f.__doc__ or "") for f in M.TOOLS) < 1500
 

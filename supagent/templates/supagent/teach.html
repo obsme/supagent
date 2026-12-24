@@ -1,0 +1,18 @@
+{% extends "supagent/base.html" %}
+{% block title %}Teach{% endblock %}
+{% block content %}
+<div class="teach" id="teach">
+  <h1>Teach</h1>
+  <p class="teach-lead">Write one sentence, as to a colleague. You see what was understood before it is kept.</p>
+  <form id="teach-form" class="teach-form">
+    <label for="teach-text" class="visually-hidden">A sentence, a wiki address or a question</label>
+    <div class="teach-line"><input id="teach-text" type="text" autocomplete="off" maxlength="1500" placeholder="failed jobs = runs with STATUS=FAILED">
+      <button type="submit" class="btn primary">Read it</button></div>
+    <p class="teach-hint">Also: <b>late = more than 2 hours after the planned time</b>, <b>stock = dashboard Shop</b>, the address of a wiki page, or a question ending with <b>?</b> to see where it goes.</p>
+  </form>
+  <div id="teach-said" class="teach-said" role="status" aria-live="polite" hidden></div>
+  <div id="teach-list" aria-live="polite"><p class="atlas-wait">Reading&hellip;</p></div>
+  <p class="teach-more" id="teach-more"></p>
+</div>
+{% endblock %}
+{% block scripts %}<script src="{{ supagent_static('teach.js') }}"{% if csp_nonce is defined %} nonce="{{ csp_nonce() }}"{% endif %}></script>{% endblock %}

@@ -1641,14 +1641,18 @@
      agent reads: each one switched on or off (an admin's), all off then the needed ones on, the last modified date to
      choose from. A switch saves at once; the pages of a dashboard switched off leave the Context and the search. */
   var DASH = { source: null, q: "", kind: "dashboard", state: "", sort: "updated", rows: [], total: 0, sources: [],
-               can: false, poll: null, qTimer: null, seq: 0 };
+               can: false, poll: null, qTimer: null, seq: 0, asked: {} };
   var DASH_PAGE = 200;
-  var KID_NAMES = { grafana: ["panel", "panels"], osd: ["visualization", "visualizations"] };
+  var KID_NAMES = { grafana: ["panel", "panels"], osd: ["visualization", "visualizations"], superset: ["chart", "charts"] };
+  var LIGHT = !!document.querySelector(".dict.light");       // (0.16.1) what a switch does is said for the chat
+  var DASH_WORDS = { grafana: ["Folder", "Panel", "Panels", "By folder"], superset: ["State", "Chart", "Charts", "By state"],
+                     osd: ["Index patterns", "Visualization", "Visualizations and saved searches", "By index pattern"] };
+  function dashWord(i) { return (DASH_WORDS[DASH.source] || DASH_WORDS.osd)[i]; }
   function dashSource() { return DASH.sources.filter(function (x) { return x.source === DASH.source; })[0]; }
   function dashKid(n) { var k = KID_NAMES[DASH.source] || ["item", "items"]; return n === 1 ? k[0] : k[1]; }
   function dashLoad() {
     var box = $("dash");
-    if (!box) return null;
+    if (!box || !admin) return null;
     return S.admin("GET", "dashlist").then(function (d) {
       if (!d || d.error) { box.innerHTML = ""; box.appendChild(el("div", { class: "result bad", text: (d && d.error) || "not read" })); return; }
       DASH.can = !!d.can_change;
@@ -1702,10 +1706,13 @@
       head.appendChild(el("div", { class: "result warn", text: s.name + " is not set up: " + (s.source === "grafana" ?
         "grafana.mcp_url (its MCP server)" : "osd.url and its sign-in (osd.auth, osd.user, osd.secret)") + " in Settings." }));
     }
+    if (s.off) {
+      head.appendChild(el("div", { class: "result warn", text: s.name + " is switched off in Settings (Read " + (s.source === "osd" ? "Kibana" : s.name) + "): the chat looks at none of these." }));
+    }
     if (job.running) {
-      head.appendChild(el("div", { class: "result", role: "status", text: (job.what === "list" ? "Listing" : "Writing the pages") + " since " + S.when(job.started) + "…" }));
+      head.appendChild(el("div", { class: "result", role: "status", text: (job.what === "list" ? "Listing" : job.what === "chat" ? "The chat reads them" : "Writing the pages") + " since " + S.when(job.started) + "…" }));
     } else if (job.error) {
-      head.appendChild(el("div", { class: "result bad", text: "Last " + (job.what === "list" ? "listing" : "writing") + ": " + job.error }));
+      head.appendChild(el("div", { class: "result bad", text: "Last " + (job.what === "list" ? "listing" : job.what === "chat" ? "reading" : "writing") + ": " + job.error }));
     }
     if (!DASH.can) return;
     var res = el("span", { class: "result", role: "status" });
@@ -1722,15 +1729,15 @@
     var all = function (on) {
       return function () {
         S.admin("POST", "dashlist/" + s.source + "/all", { active: on }).then(function (r) {
-          result(res, r, on ? "all read: their pages are written now" : "none read: " + S.num(r.pages_removed || 0) + " page" + (r.pages_removed === 1 ? "" : "s") + " left the Context");
+          result(res, r, LIGHT ? (on ? "all on: the chat reads them now" : "all off: the chat looks at none of them") : on ? "all read: their pages are written now" : "none read: " + S.num(r.pages_removed || 0) + " page" + (r.pages_removed === 1 ? "" : "s") + " left the Context");
           if (!r.error) { saved(); dashLoad(); }
         });
       };
     };
     var offAll = sureButton("Deactivate all", all(false), "Deactivate every dashboard of " + s.name + "?",
-      "The agent stops reading them: their pages leave the Context and the search now, and new dashboards wait until someone activates them. Activate the ones needed after.", "Deactivate all");
+      LIGHT ? "The chat, the daily report and the map stop looking at them now, and new dashboards wait until someone switches them on. Your data are still asked. Switch on the ones needed after." : "The agent stops reading them: their pages leave the Context and the search now, and new dashboards wait until someone activates them. Activate the ones needed after.", "Deactivate all");
     var onAll = sureButton("Activate all", all(true), "Activate every dashboard of " + s.name + "?",
-      "The agent reads them all again (their pages are written in the background), and new dashboards too.", "Activate all");
+      LIGHT ? "The chat looks at them all again in a moment, and at new dashboards too." : "The agent reads them all again (their pages are written in the background), and new dashboards too.", "Activate all");
     var nw = el("select", { "aria-label": "New dashboards" }, [["1", "New ones: read"], ["0", "New ones: not read until activated"]].map(function (o) {
       return el("option", { value: o[0], text: o[1], selected: (s.read_new ? "1" : "0") === o[0] ? "selected" : null }); }));
     nw.addEventListener("change", function () {
@@ -1740,6 +1747,7 @@
       });
     });
     head.appendChild(el("div", { class: "actions" }, [listNow, offAll, onAll, nw, res]));
+    if (LIGHT && s.configured && !s.off && !s.listed_at && !job.running && !job.error && !DASH.asked[s.source]) { DASH.asked[s.source] = true; listNow.click(); }      // the first time: listed at once
   }
   function dashBody() {
     var body = $("dash-body"), s = dashSource();
@@ -1747,11 +1755,11 @@
     body.innerHTML = "";
     var q = el("input", { type: "search", "aria-label": "Search the dashboards", placeholder: "Search a title, a folder, a type" });
     q.value = DASH.q;
-    var kind = el("select", { "aria-label": "Show" }, [["dashboard", "Dashboards"], ["kids", s.source === "grafana" ? "Panels" : "Visualizations and saved searches"]].map(function (o) {
+    var kind = el("select", { "aria-label": "Show" }, [["dashboard", "Dashboards"], ["kids", dashWord(2)]].map(function (o) {
       return el("option", { value: o[0], text: o[1], selected: DASH.kind === o[0] ? "selected" : null }); }));
     var state = el("select", { "aria-label": "Read or not" }, [["", "Read or not"], ["read", "Read by the agent"], ["unread", "Not read"]].map(function (o) {
       return el("option", { value: o[0], text: o[1], selected: DASH.state === o[0] ? "selected" : null }); }));
-    var sort = el("select", { "aria-label": "Sort" }, [["updated", "Last modified first"], ["title", "By title"], ["folder", s.source === "grafana" ? "By folder" : "By index pattern"]].map(function (o) {
+    var sort = el("select", { "aria-label": "Sort" }, [["updated", "Last modified first"], ["title", "By title"], ["folder", dashWord(3)]].map(function (o) {
       return el("option", { value: o[0], text: o[1], selected: DASH.sort === o[0] ? "selected" : null }); }));
     var reload = function () { DASH.q = q.value; DASH.kind = kind.value; DASH.state = state.value; DASH.sort = sort.value; dashRows(false); };
     q.addEventListener("input", function () { clearTimeout(DASH.qTimer); DASH.qTimer = setTimeout(reload, 300); });
@@ -1781,8 +1789,8 @@
       }
       var boards = DASH.kind === "dashboard";
       th.innerHTML = "";
-      (boards ? ["Read", "Dashboard", s.source === "grafana" ? "Folder" : "Index patterns", s.kid.charAt(0).toUpperCase() + s.kid.slice(1), "Last modified"]
-              : ["Read", s.source === "grafana" ? "Panel" : "Visualization", "Type", s.source === "grafana" ? "Dashboard" : "On dashboards", "Last modified"]).forEach(function (h) {
+      (boards ? ["Read", "Dashboard", dashWord(0), s.kid.charAt(0).toUpperCase() + s.kid.slice(1), "Last modified"]
+              : ["Read", dashWord(1), "Type", s.source === "osd" ? "On dashboards" : "Dashboard", "Last modified"]).forEach(function (h) {
         th.appendChild(el("th", { text: h })); });
       if (!more) { tb.innerHTML = ""; DASH.rows = []; }
       DASH.total = d.total || 0;
@@ -1840,7 +1848,8 @@
         x.read = on && !(x.kind === "panel" && note.textContent);
         tr.className = x.read ? "" : "dash-off";
         note.className = "muted small-note";
-        note.textContent = on ? "read: its page is written now" + (r.cascaded ? " (and " + S.num(r.cascaded) + " " + dashKid(r.cascaded) + ")" : "")
+        if (LIGHT) note.textContent = (on ? "on: the chat reads it now" : "off: the chat no longer looks at it") + (r.cascaded ? " (and " + S.num(r.cascaded) + " " + dashKid(r.cascaded) + ")" : "");
+        else note.textContent = on ? "read: its page is written now" + (r.cascaded ? " (and " + S.num(r.cascaded) + " " + dashKid(r.cascaded) + ")" : "")
                               : "not read" + (r.pages_removed ? ": its page left the Context" : "") + (r.cascaded ? " (and " + S.num(r.cascaded) + " " + dashKid(r.cascaded) + ")" : "");
         saved();
         S.admin("GET", "dashlist").then(function (d) { if (d && !d.error) { DASH.sources = d.sources || DASH.sources; dashTabsCount(); } });
@@ -2880,7 +2889,8 @@
   });
   D.register("catalog", function () { catLoad(false); });
   D.register("memory", memLoad);
-  D.register("docs", function () { docsLoad(); if (admin) dashLoad(); });
+  D.register("docs", function () { docsLoad(); if (admin && !LIGHT) dashLoad(); });
+  D.register("dashboards", dashLoad);
   D.register("notes", notesLoad);
   if (S.isAdmin) D.register("overview", overviewLoad);       // (0.12.0) an admin's only
   D.register("categories", function () {

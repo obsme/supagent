@@ -16,7 +16,7 @@ from superset.extensions import encrypted_field_factory
 
 from supagent.textsafe import SafeString, SafeText
 
-SCHEMA_VERSION = 23
+SCHEMA_VERSION = 24
 
 
 def _now() -> dt.datetime:
@@ -798,6 +798,20 @@ class Names(db.Model):  # type: ignore[name-defined]
     read_at = sa.Column(sa.DateTime, default=_now)
 
 
+class Known(db.Model):  # type: ignore[name-defined]
+    """(0.18.0) What the LLM chose for a question (the source, the calculation; no figure): the same words are answered without it (light.known)."""
+
+    __tablename__ = "supagent_known"
+    id = sa.Column(sa.Integer, primary_key=True)
+    mark = sa.Column(SafeString(40), unique=True, index=True)      # of its words, without the dates and the names
+    words = sa.Column(SafeText)
+    question = sa.Column(SafeText)
+    chosen = sa.Column(sa.JSON)                      # {"measures", "plan", "unused"}
+    stamp = sa.Column(SafeString(80))                # what the team had written then
+    used = sa.Column(sa.Integer, default=0)
+    created_at = sa.Column(sa.DateTime, default=_now)
+
+
 class Report(db.Model):  # type: ignore[name-defined]
     """(0.13.0, schema 22) A report a person asked for in the chat ("send me the production status every day at 8"):
     run once on each of its days by the beat task supagent.reports, as its owner; each run is an answer in the
@@ -826,7 +840,7 @@ class Report(db.Model):  # type: ignore[name-defined]
 TABLES = [Meta, Setting, Source, KObject, Relation, Run, Change, Conversation, Message, File, Example, Document,
           Entry, EntryVersion, Recipe, QueryStat, Memory, Doc, Chunk, Association, Usage, ContextPage, LLMCall,
           Route, Facet, Tag, Link, Classified, ItemUse, Note, ChartScan, KUnit, KFact, GrafanaAction, DashItem,
-          Overview, Triage, BoardCard, Names, Report]
+          Overview, Triage, BoardCard, Names, Report, Known]
 
 
 def _add_missing_columns(engine: sa.engine.Engine) -> list[str]:

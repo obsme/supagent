@@ -6,7 +6,7 @@
     <div class="sec-head"><h1>Data dictionary</h1>
       <button type="button" class="info" aria-controls="x-dict" aria-label="About the Data dictionary">i</button></div>
     <div class="explain" id="x-dict">{% if light %}What the chat uses beside your dashboards: the pages of your team
-      (<b>Documents and sites</b>), your definitions (<b>Catalog</b>), your notes, and the names of the metrics and
+      (<b>Documents and sites</b>), the <b>Dashboards</b> it may look at, your definitions (<b>Catalog</b>), your notes, and the names of the metrics and
       fields it learned (<b>Data</b>). The parts of the full agent are hidden while the light mode is on.{% else %}Everything the agent knows and uses in its answers: what the team wrote (the catalog,
       the team memory, the documents and sites, the notes), the Context written from it, and what the agent learns
       every day from the data and the chats. Texts marked <span class="badge llm">AI-written</span> are the LLM's until
@@ -39,6 +39,7 @@
       <button type="button" data-sub="catalog">Catalog</button>
       <button type="button" data-sub="memory" class="full-only">Team memory</button>
       <button type="button" data-sub="docs">Documents and sites</button>
+      {% if light %}<button type="button" data-sub="dashboards" class="admin-only">Dashboards</button>{% endif %}
       <button type="button" data-sub="notes">Notes</button>
       <button type="button" data-sub="context" class="full-only">Context</button>
       <button type="button" data-sub="learned" class="full-only">Learned by the agent</button>
@@ -149,7 +150,8 @@
         <thead><tr><th>Document</th><th>Category</th><th class="num">Pages</th><th class="num">Size</th>
           <th class="num">In the search</th><th>State</th><th>Read</th><th></th></tr></thead>
         <tbody></tbody></table></div>
-      <div class="admin-only full-only">
+      {% if not light %}
+      <div class="admin-only">
         <div class="sec-head dash-title"><h3>Dashboards and visualizations</h3>
           <button type="button" class="info" aria-controls="x-dash" aria-label="About the dashboards">i</button></div>
         <div class="explain" id="x-dash">The dashboards of the team's Grafana and OpenSearch Dashboards that the agent
@@ -161,6 +163,17 @@
           set in Settings (grafana.*, osd.*); only an admin changes what is read.</div>
         <div id="dash"></div>
       </div>
+      {% endif %}
+    </div>
+
+    <div id="sub-dashboards" class="sub" hidden>
+      {% if light %}<div class="sec-head"><h2>Dashboards</h2>
+        <button type="button" class="info" aria-controls="x-dash" aria-label="About the dashboards">i</button></div>
+      <div class="explain" id="x-dash">The dashboards of Superset, Grafana and Kibana that the chat, the daily report and the map look at. Switch off
+        those it should not use: they leave the chat at once. To keep only a few: Deactivate all, then switch on the ones needed (new dashboards
+        then wait until someone switches them on). A question on a figure (the CPU of a server, the failed jobs) is asked to the data themselves,
+        whatever is chosen here. A whole system is switched on or off in Settings; only an admin changes what is looked at.</div>
+      <div id="dash"></div>{% endif %}
     </div>
 
     <div id="sub-notes" class="sub" hidden>

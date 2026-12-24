@@ -253,7 +253,7 @@
     if (key !== undefined && openSteps[key]) d.open = true;
     if (key !== undefined) d.addEventListener("toggle", function () { openSteps[key] = d.open; });
     var light = steps.every(function (s) { return DOING[s.tool]; });      // (0.13.0) the light mode: in words
-    d.appendChild(el("summary", { text: light ? "How this was answered (" + steps.reduce(function (n, s) { return n + (s.seconds || 0); }, 0).toFixed(1) + " s)" :
+    d.appendChild(el("summary", { text: light ? "How this was answered" :
       steps.length + (steps.length === 1 ? " tool call: " : " tool calls: ") + steps.map(function (s) { return s.tool; }).join(", ") }));
     steps.forEach(function (s) {
       if (DOING[s.tool] && s.args && s.args.state) {      // (0.13.0) what a follow-up goes on from: not to read
@@ -378,8 +378,8 @@
     card.appendChild(holder);
     show(results.length - 1);
     if (results[results.length - 1].tool === "read_dashboard" || results[results.length - 1].tool === "read_metric") {
-      var fold = el("details", { class: "figures" }, [el("summary", { text: "All the figures read (" +
-        results.reduce(function (n, r) { return n + (r.row_count || 0); }, 0) + " rows, Excel and CSV)" })]);
+      var many = results.reduce(function (n, r) { return n + (r.row_count || 0); }, 0);
+      var fold = el("details", { class: "figures" }, [el("summary", { text: "All the figures read (" + many + (many === 1 ? " row" : " rows") + ", Excel and CSV)" })]);
       fold.addEventListener("toggle", function () { if (fold.open) show(results.length - 1); });     // drawn at its real width
       fold.appendChild(card);
       return fold;
@@ -474,10 +474,12 @@
   function feedbackView(m) {
     var wrap = el("span", { class: "fb-wrap" });
     var why = el("form", { class: "fb-why", hidden: true });
-    var input = el("input", { type: "text", maxlength: "1000", "aria-label": "What was wrong",
-      placeholder: "What was wrong? e.g. killed jobs count as failed too (optional)" });
+    var light = !!document.getElementById("open-reports"), teaches = "";      // (0.18.0) light mode: what is right is taught, by who may
+    var input = el("input", { type: "text", maxlength: "1000", "aria-label": light ? "What is right?" : "What was wrong",
+      placeholder: light ? "What is right? e.g. failed jobs = runs with STATUS=FAILED or KILLED" : "What was wrong? e.g. killed jobs count as failed too (optional)" });
     why.appendChild(input);
-    why.appendChild(el("button", { type: "submit", class: "fb", text: "Send" }));
+    why.appendChild(el("button", { type: "submit", class: "fb", text: light ? "OK" : "Send" }));
+    var lesson = el("div", { class: "teach-said fb-lesson", role: "status", hidden: true });
     var said = el("span", { class: "fb-said muted" });
     function showReason() {
       said.textContent = m.feedback === -1 && m.feedback_reason ? "Your note: " + m.feedback_reason : "";
@@ -487,15 +489,32 @@
       ev.preventDefault();
       var reason = input.value.trim();
       if (!reason) { why.hidden = true; return; }
+      if (teaches) { S.teach(reason, lesson, { edit: function (t) { input.value = t; input.focus(); }, done: function () { why.hidden = true; taught(); } }); return; }
       S.chat("POST", "messages/" + m.id + "/feedback", { value: -1, reason: reason }).then(function (r) {
         m.feedback_reason = r.feedback_reason;
         showReason();
-        toast("Thank you: the admins see it, and the agent learns what it says about the data");
+        toast(light ? "Thank you: the people who teach the chat see it" : "Thank you: the admins see it, and the agent learns what it says about the data");
       });
     });
-    [[1, "Helpful"], [-1, "Not helpful"]].forEach(function (p) {
+    function taught() {                                        // kept: the same question, answered the right way
+      var node = wrap.closest(".msg"), q = node && node._question;
+      lesson.hidden = false;
+      lesson.replaceChildren(el("p", {}, ["Kept in ", el("a", { href: (document.body.dataset.chatApi || "").replace(/api\/$/, "") + "teach", text: "Teach" }), "."]),
+        q ? el("div", { class: "actions" }, [el("button", { type: "button", class: "btn small primary", text: "Ask again", onclick: function () { lesson.hidden = true; askThis(q); } })]) : el("span"));
+    }
+    function always(sentence) {                                // Helpful: the way it was read can be kept, in one click
+      lesson.hidden = false;
+      var yes = el("button", { type: "button", class: "btn small primary", text: "Yes, keep it", onclick: function () {
+        yes.disabled = true;
+        S.chat("POST", "teach/read", { text: sentence }).then(function (d) {
+          return d.error ? d : S.chat("POST", "teach", { keep: d.keep });
+        }).then(function (r) { if (r.error) lesson.replaceChildren(el("p", { class: "teach-bad", text: r.error })); else { lesson.hidden = true; toast("Kept in Teach"); } });
+      } });
+      lesson.replaceChildren(el("p", {}, ["Always answer it this way? ", el("b", { text: sentence })]), el("div", { class: "actions" }, [yes, el("button", { type: "button", class: "btn small", text: "No", onclick: function () { lesson.hidden = true; } })]));
+    }
+    [[1, "Helpful"], [-1, light ? "Not right?" : "Not helpful"]].forEach(function (p) {
       var b = el("button", { type: "button", class: "fb" + (m.feedback === p[0] ? " on" : ""), text: p[1],
-        title: document.getElementById("open-reports") ? (p[0] === 1 ? "This answer helped me" : "This answer did not help me") : p[0] === 1 ? "Keep this answer's SQL as an example for similar questions" : "Mark this answer as not helpful",
+        title: light ? (p[0] === 1 ? "This answer helped me" : "Say what is right") : p[0] === 1 ? "Keep this answer's SQL as an example for similar questions" : "Mark this answer as not helpful",
         onclick: function () {
           var value = m.feedback === p[0] ? 0 : p[0];
           S.chat("POST", "messages/" + m.id + "/feedback", { value: value }).then(function (r) {
@@ -505,13 +524,16 @@
             if (r.feedback === p[0]) b.classList.add("on");
             if (r.example_kept) toast("Kept as an example for similar questions");
             showReason();
-            if (r.feedback === -1) input.focus();
+            lesson.hidden = true; teaches = r.feedback === -1 ? r.teach || "" : "";
+            if (r.feedback === 1 && r.teach) always(r.teach);
+            if (r.feedback === -1) { if (teaches && !input.value) input.value = teaches; input.focus(); }
           });
         } });
       wrap.appendChild(b);
     });
     wrap.appendChild(why);
     wrap.appendChild(said);
+    wrap.appendChild(lesson);
     showReason();
     return wrap;
   }
@@ -574,10 +596,10 @@
   }
 
   /* (0.13.0) the light mode's steps in words */
-  var DOING = { find: "Finding the right dashboards", plan: "Choosing the data and what to calculate", read_dashboard: "Reading the panels", read_metric: "Reading the metric",
+  var DOING = { find: "Finding what the question is about", plan: "Choosing the data and what to calculate", read_dashboard: "Reading the panels", read_metric: "Reading the metric",
                 explain: "Writing the explanation", search: "Looking for other dashboards", report: "Preparing the report" };
   function doing(step) {
-    var said = DOING[step.tool];
+    var said = step.tool === "read_dashboard" && step.args && step.args.same ? "Asking the data, as this panel does" : DOING[step.tool];
     if (!said) return "Running " + step.tool + "…";
     return said + (/^\d+ \/ \d+$/.test(step.result || "") ? " (" + step.result + ")" : "") + "…";
   }

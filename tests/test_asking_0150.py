@@ -27,7 +27,7 @@ def data(light, monkeypatch):  # noqa: F811
     from supagent import tools
     from supagent.light import agent as A
     from supagent.light import asking, finder
-    from supagent.models import Entry, KObject, Source
+    from supagent.models import Entry, KObject, Known, Source
 
     con = duckdb.connect()
     con.execute('CREATE TABLE "parcel-runs" ("STARTED_AT" TIMESTAMP, "STATUS" VARCHAR, "ROBOT" VARCHAR, "ZONE" VARCHAR, "DURATION_S" DOUBLE, "ERROR_CATEGORY" VARCHAR)')
@@ -62,7 +62,7 @@ def data(light, monkeypatch):  # noqa: F811
 
     def run(database, sql, most, extract=False):
         asked.append(sql)
-        got = con.execute(sql).fetchall()
+        got = con.cursor().execute(sql).fetchall()            # (a cursor of its own: several figures are read at the same time)
         return [], got[:most], len(got) > most
     monkeypatch.setattr(tools, "_run", run)
     monkeypatch.setattr("supagent.security.can_use_database", lambda d: True)
@@ -70,8 +70,11 @@ def data(light, monkeypatch):  # noqa: F811
     monkeypatch.setattr(A.LightAgent, "sources", lambda self: {sid})
     monkeypatch.setattr(asking, "explained", lambda d, sql: "parcel-runs reads 1 index, 28,800 documents")
     finder._STATE.update(index=None, checked=0.0)
+    db.session.query(Known).delete()
+    db.session.commit()
     yield NS(asked=asked, con=con, index=ix, fields=f, metric=m, source=sid)
     db.session.rollback()
+    db.session.query(Known).delete()
     for model, i in reversed(made):
         db.session.query(model).filter(model.id == i).delete()
     db.session.commit()
@@ -290,8 +293,10 @@ def test_panels_that_only_come_near_a_precise_question_leave_it_to_the_data(data
     llm = Talk(form(source="S1", calculate="count", only=["STATUS=FAILED"], by="ROBOT"))
     answer, trace, _a = _ask(monkeypatch, "how many failed runs per robot with a battery problem?", llm)      # ("Battery level" is a panel)
     assert "| robot-3 |" in answer and [t for t in trace if t["tool"] == "plan"]
-    _answer, trace, _a = _ask(monkeypatch, "battery level", Talk("fine"))
-    assert not [t for t in trace if t["tool"] == "plan"]                                    # a panel's own title: that panel, no LLM
+    _answer, _t, agent = _ask(monkeypatch, "battery level", Talk("fine"))                    # (0.17.0) the data are tried first; they hold nothing: the panel
+    assert [t for t, _w in agent.read] == ["Battery level"]
+    _answer, trace, agent = _ask(monkeypatch, "analyse battery level")                       # asked for: that panel, nothing is tried
+    assert [t for t, _w in agent.read] == ["Battery level"] and not [t for t in trace if t["tool"] == "plan"]
 
 
 def test_a_long_list_says_what_is_in_the_table_and_what_is_not(ctx):

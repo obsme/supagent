@@ -22,7 +22,7 @@ import re
 from typing import Any, Iterator
 
 import sqlalchemy as sa
-from flask import Response, g, request
+from flask import Response, g, redirect, request, url_for
 from flask_appbuilder import BaseView, expose
 from flask_appbuilder.security.decorators import has_access, has_access_api
 from sqlalchemy.orm import defer
@@ -313,13 +313,42 @@ def _light_questions() -> list[str]:
         return ["Which dashboards do you know?"]
 
 
+def _remove_doc(doc_id: int) -> Response:
+    """A document and its pieces: from the Data dictionary, and from Teach."""
+    from superset import db
+
+    from supagent.models import Doc
+
+    d = db.session.get(Doc, doc_id)
+    if d is None:
+        abort(404)
+    from supagent.knowledge.docs import AGAIN_KEY, READ_LOG_KEY
+    from supagent.knowledge.index import DOC_PIECES
+    from supagent.models import Meta
+
+    try:
+        _lock_wait()
+        # (0.11.9) its pieces mark and its read-again mark go with it
+        db.session.query(Meta).filter(Meta.key.in_([READ_LOG_KEY.format(doc_id), DOC_PIECES.format(doc_id),
+                                                    AGAIN_KEY.format(doc_id)])).delete(synchronize_session=False)
+        db.session.delete(d)
+        db.session.commit()
+    except sa.exc.OperationalError as ex:
+        db.session.rollback()
+        if not _lock_timed_out(ex):
+            raise
+        return _json({"error": BUSY.format("deleted")}, 409)
+    _sync_chunks(f"doc:{doc_id}#")                   # (0.10.9.2) this document's pieces only
+    return _json({"deleted": doc_id})
+
+
 def _nav(active: str) -> dict:
     from superset.extensions import security_manager
 
-    from supagent import __version__
+    from supagent import __version__, light
     from supagent.theme import superset_theme
 
-    return {"active": active, "user": g.user.username if getattr(g, "user", None) else "", "version": __version__,
+    return {"active": active, "light": light.enabled(), "user": g.user.username if getattr(g, "user", None) else "", "version": __version__,
             "can_chat": security_manager.can_access("can_read", ChatView.class_permission_name),
             "can_dictionary": security_manager.can_access("can_read", KnowledgeView.class_permission_name),
             "is_admin": _is_admin(), "can_edit": _can_edit(), "can_delete": _can_delete(), "can_share": _can_share(),
@@ -412,7 +441,7 @@ class ChatView(BaseView):
                               "search_chats": "read", "notes": "read", "add_note": "write", "change_note": "write",
                               "delete_note": "write", "promote_note": "write", "sharing": "share",
                               # (0.13.0) the daily reports: each user's own
-                              "reports": "read", "prepare_boards": "read", "production_now": "read", "map_page": "read", "map_read": "read", "map_checks": "read", "map_edits": "read", "map_edit": "write", "map_restore": "write", "map_find": "read", "map_doc": "read", "map_doc_file": "read", "add_report": "write", "change_report": "write", "delete_report": "write",
+                              "reports": "read", "prepare_boards": "read", "production_now": "read", "map_page": "read", "map_read": "read", "map_checks": "read", "map_edits": "read", "map_edit": "write", "map_restore": "write", "map_find": "read", "map_names": "read", "map_doc": "read", "map_doc_file": "read", "routing_page": "read", "teach_page": "read", "teach_list": "read", "teach_read": "read", "teach_keep": "write", "teach_remove": "write", "routing_suggest": "write", "add_report": "write", "change_report": "write", "delete_report": "write",
                               "run_report": "write"}
     template_folder = os.path.join(HERE, "templates")
 
@@ -443,9 +472,12 @@ class ChatView(BaseView):
         from supagent.light import entities
 
         ref = (request.args.get("ref") or "").strip()[:300]
+        if not entities.ready():                               # (0.16.1: the page asks again)
+            return _json({"making": True})
         if not ref:
-            return _json({**entities.overview(g.user.username), "can_edit": _can_edit()})
-        got = entities.about(ref, g.user.username)
+            asks = entities.atlas().what.asks if entities.atlas().what else []
+            return _json({**entities.overview(g.user.username), "can_edit": _can_edit(), "questions": len(asks) if _can_edit() else 0})
+        got = entities.about(ref, g.user.username, asks=request.args.get("now") == "1")      # (drawn at once, then with its links)
         if got is None:
             return _json({"message": " ".join(("The map has nothing of this name that you may see.", entities.unlisted(entities.Viewer(g.user.username)))).strip(), "can_edit": _can_edit()}, 404)
         if not (edit := _can_edit()):
@@ -473,7 +505,7 @@ class ChatView(BaseView):
         some = {k.key: k.named for k in at.kinds.values() if viewer.kind(k)}
         for _c, label, _n in entities.FAMILIES:
             some.setdefault(entities.plain_name(label), label)
-        return _json({"changes": edits.listed(edits.current(), at), "versions": edits.versions(), "verbs": sorted(edits.BACK),
+        return _json({"changes": edits.listed(edits.current(), at), "versions": edits.versions(), "verbs": sorted(edits.BACK), **edits.learned(at, viewer),
                       "kinds": [{"kind": k, "label": label} for k, label in sorted(some.items(), key=lambda x: x[1].lower())]})
 
     def _map_change(self, make: Any) -> Response:
@@ -509,13 +541,155 @@ class ChatView(BaseView):
         return _json({"found": entities.find(
             (request.args.get("q") or "")[:100], g.user.username, 60 if request.args.get("kind") else 12, (request.args.get("kind") or "")[:80])})
 
+    @expose("/api/map/names", methods=("GET",))
+    @has_access_api
+    def map_names(self) -> Response:
+        """(0.16.1) The names of the map in one list: ?which=confirm|hand|all &q= &kind= &in=<a label or a field> &offset=."""
+        from supagent.light import entities, listing
+
+        if not _can_edit():
+            return _json({"error": "your role may not change the map"}, 403)
+        if not entities.ready():
+            return _json({"making": True})
+        return _json(listing.names(g.user.username, request.args.to_dict(), max(0, _int(request.args.get("offset"), 0))))
+
+    @expose("/teach")
+    @has_access
+    def teach_page(self) -> Any:
+        """(0.18.0) One box, one sentence, one list: what the words of the team mean (light.teach)."""
+        return self.render_template("supagent/teach.html", nav=_nav("teach"))
+
+    @expose("/routing")
+    @has_access
+    def routing_page(self) -> Any:
+        """The page of 0.17.0: what it held is in Teach."""
+        return redirect(url_for("ChatView.teach_page"))
+
+    @expose("/api/teach", methods=("GET",))
+    @has_access_api
+    def teach_list(self) -> Response:
+        from supagent.light import teach
+
+        got = teach.listed()
+        if not _can_edit():
+            got["said"] = []                                  # (what a colleague wrote is for those who can put it right)
+        return _json({**got, "can_edit": _can_edit()})
+
+    @expose("/api/teach/read", methods=("POST",))
+    @has_access_api
+    def teach_read(self) -> Response:
+        """What a sentence teaches, or where a question goes: nothing is kept. {"text": ..., "as_said": true: an explanation, whatever it could be}."""
+        from supagent.light import teach
+
+        body = _body()
+        text = str(body.get("text") or "")
+        if not _can_edit() and not text.strip().endswith("?"):
+            return _json({"error": "your role may ask, not teach"}, 403)
+        try:
+            return _json(teach.read(text, g.user.username, bool(body.get("as_said")), str(body.get("instead_of") or "")))
+        except teach.Refused as ex:
+            return _json({"error": str(ex)}, 400)
+
+    @expose("/api/teach", methods=("POST",))
+    @has_access_api
+    def teach_keep(self) -> Response:
+        """{"keep": what was understood, "instead_of": the line of the list it was changed from}."""
+        from supagent.knowledge.curated import catalog_texts
+        from supagent.light import teach
+
+        if not _can_edit():
+            return _json({"error": "your role may ask, not teach"}, 403)
+        body = _body()
+        what, instead_of = body.get("keep") if isinstance(body.get("keep"), dict) else {}, str(body.get("instead_of") or "")
+        try:
+            if what.get("page"):
+                return self._teach_page(str(what["page"]), str(what.get("title") or ""), instead_of)
+            before = catalog_texts()
+            got = teach.keep(what, g.user.username, instead_of)
+        except teach.Refused as ex:
+            return _json({"error": str(ex)}, 400)
+        _catalog_changed(before)
+        return _json(got)
+
+    @staticmethod
+    def _teach_page(address: str, title: str, instead_of: str) -> Response:
+        """One page, never the ones under it; read in the background. A line changed: the same page at its new address."""
+        from superset import db
+
+        from supagent.knowledge.docs import DocError, check_url, configure, refuse_space
+        from supagent.models import Doc
+        from supagent.tasks import dispatch_doc
+
+        d = db.session.get(Doc, _int(instead_of[5:], 0)) if instead_of.startswith("page:") else None
+        there = db.session.query(Doc.id).filter(Doc.url == address).first()
+        if there is not None and (d is None or d.id != there[0]):
+            return _json({"error": "this page is in the list already"}, 400)
+        try:
+            check_url(address)
+            refuse_space(address)
+            if d is None:
+                d = Doc(kind="url", created_by=g.user.username, max_pages=1, refresh_days=7)
+                d.url = address
+                configure(d, {})
+                db.session.add(d)
+            d.url, d.title = address, title or d.title
+        except DocError as ex:
+            db.session.rollback()
+            return _json({"error": str(ex)}, 400)
+        db.session.commit()
+        dispatch_doc(d.id)
+        return _json({"id": f"page:{d.id}"})
+
+    @expose("/api/teach/remove", methods=("POST",))
+    @has_access_api
+    def teach_remove(self) -> Response:
+        """{"id": a line of the list} -> {"back": what POST api/teach takes to put it back; null for a page}."""
+        from supagent.knowledge.curated import catalog_texts
+        from supagent.light import teach
+
+        if not _can_edit():
+            return _json({"error": "your role may ask, not teach"}, 403)
+        ident = str(_body().get("id") or "")
+        if re.fullmatch(r"page:\d+", ident):
+            return _remove_doc(int(ident[5:]))
+        before = catalog_texts()
+        try:
+            back = teach.take_out(ident, g.user.username)
+        except teach.Refused as ex:
+            return _json({"error": str(ex)}, 400)
+        _catalog_changed(before)
+        return _json({"removed": ident, "back": back or None})
+
+    @expose("/api/routing/suggest", methods=("POST",))
+    @has_access_api
+    def routing_suggest(self) -> Response:
+        """{}: the sources no route names yet. {"ask": "index:..."}: what the LLM proposes for that one; nothing is saved."""
+        from supagent.light import routing, teach
+        from supagent.light.reading import _short
+
+        if not _can_edit():
+            return _json({"error": "your role may not change the routing"}, 403)
+        ask = str(_body().get("ask") or "").strip()
+        if not ask:
+            return _json({"sources": routing.unrouted(g.user.username)})
+        try:
+            got = routing.suggest(ask, g.user.username)
+            return _json({**got, "routes": [{**r, "said": teach.sentence(routing.route(r))} for r in got["routes"]]})
+        except routing.Refused as ex:
+            return _json({"error": str(ex)}, 400)
+        except Exception as ex:  # pylint: disable=broad-except   (the LLM is away: said on the page)
+            log.warning("supagent: routing: nothing suggested for %s", ask[:100], exc_info=True)
+            return _json({"error": f"The LLM did not answer: {_short(ex)}"}, 502)
+
     @expose("/api/map/doc", methods=("GET",))
     @has_access_api
     def map_doc(self) -> Response:
         """The documentation, written now from the map and the dashboards for what this user may see (light.docs)."""
-        from supagent.light import docs
+        from supagent.light import docs, entities
 
-        sections, about = docs.book(g.user.username)
+        if not entities.ready():
+            return _json({"making": True})
+        sections, about = docs.kept(g.user.username)
         return _json({"about": about, "sections": [{"key": s.key, "title": s.title, "html": render_markdown(s.markdown),
                                                     "parts": [{"title": t, "html": render_markdown(m)} for t, m in s.parts]} for s in sections]})
 
@@ -529,7 +703,7 @@ class ChatView(BaseView):
         if fmt not in ("md", "docx", "pdf"):
             abort(404)
         title, now = "Monitoring documentation", dt.datetime.now()
-        sections, _about = docs.book(g.user.username)
+        sections, _about = docs.kept(g.user.username)
         if fmt == "md":
             data, mime = docs.markdown(sections, title).encode(), "text/markdown; charset=utf-8"
         else:
@@ -1161,6 +1335,10 @@ class ChatView(BaseView):
                           "recipes": 0})
         m.feedback = value if value in (-1, 1) else None
         m.feedback_reason = (reason or None) if value == -1 else None
+        if value == -1:
+            from supagent.light import known
+
+            known.forget(m.steps or [])              # (0.18.0) the same question will be chosen again
         db.session.query(Example).filter_by(message_id=m.id).delete(synchronize_session=False)
         kept = False
         if value == 1:
@@ -1183,7 +1361,7 @@ class ChatView(BaseView):
         from supagent import light
 
         if light.enabled():                          # (0.13.0) counted; nothing is learned from it, no LLM call
-            return _json({"feedback": m.feedback, "feedback_reason": m.feedback_reason, "example_kept": False, "recipes": 0})
+            return _json({"feedback": m.feedback, "feedback_reason": m.feedback_reason, "example_kept": False, "recipes": 0, "teach": self._to_teach(m) if value and _can_edit() else ""})
         from supagent.governed.gate import confirm
 
         confirm(m.id, {1: "helpful", -1: "not_helpful"}.get(value))   # the decider's route of it teaches (Helpful)
@@ -1207,6 +1385,19 @@ class ChatView(BaseView):
                     dispatch_memory(m.id)
         return _json({"feedback": m.feedback, "feedback_reason": m.feedback_reason, "example_kept": kept,
                       "recipes": recipes})
+
+    @staticmethod
+    def _to_teach(m: Any) -> str:
+        """(0.18.0) The sentence of Teach an answer leads to: the way it was read, to keep (Helpful) or to change (Not helpful)."""
+        from superset import db
+
+        from supagent.light import teach
+        from supagent.models import Message
+
+        q = db.session.query(Message.content).filter(Message.conversation_id == m.conversation_id, Message.id < m.id, Message.role == "user").order_by(Message.id.desc()).first()
+        if q is None:
+            return ""
+        return (teach.from_answer if m.feedback == 1 else teach.to_correct)(q[0] or "", m.steps or [])
 
     @expose("/api/files/<int:fid>", methods=("GET",))
     @has_access_api
@@ -1640,7 +1831,7 @@ class KnowledgeView(_RecipesMixin, BaseView):
 
         dbs = _visible_databases()
         entries = []
-        for e in (db.session.query(Entry).filter(Entry.deleted_at.is_(None), Entry.enabled.is_(True), Entry.classification != "map")
+        for e in (db.session.query(Entry).filter(Entry.deleted_at.is_(None), Entry.enabled.is_(True), Entry.classification.notin_(("map", "routing")))
                   .order_by(Entry.classification, Entry.category, Entry.title)):
             database_id = (e.evidence or {}).get("database_id")
             if database_id is not None and int(database_id) not in dbs:
@@ -2635,31 +2826,7 @@ class AdminView(BaseView):
     @expose("/api/docs/<int:doc_id>", methods=("DELETE",))
     @has_access_api
     def delete_doc(self, doc_id: int) -> Response:
-        from superset import db
-
-        from supagent.models import Doc
-
-        d = db.session.get(Doc, doc_id)
-        if d is None:
-            abort(404)
-        from supagent.knowledge.docs import AGAIN_KEY, READ_LOG_KEY
-        from supagent.knowledge.index import DOC_PIECES
-        from supagent.models import Meta
-
-        try:
-            _lock_wait()
-            # (0.11.9) its pieces mark and its read-again mark go with it
-            db.session.query(Meta).filter(Meta.key.in_([READ_LOG_KEY.format(doc_id), DOC_PIECES.format(doc_id),
-                                                        AGAIN_KEY.format(doc_id)])).delete(synchronize_session=False)
-            db.session.delete(d)
-            db.session.commit()
-        except sa.exc.OperationalError as ex:
-            db.session.rollback()
-            if not _lock_timed_out(ex):
-                raise
-            return _json({"error": BUSY.format("deleted")}, 409)
-        _sync_chunks(f"doc:{doc_id}#")                   # (0.10.9.2) this document's pieces only
-        return _json({"deleted": doc_id})
+        return _remove_doc(doc_id)
 
     # ---- (0.10.10) the dashboards and visualizations of Grafana and OpenSearch Dashboards the agent reads
     @expose("/api/dashlist", methods=("GET",))
@@ -2668,7 +2835,7 @@ class AdminView(BaseView):
         """Each source: set up or not, its counts (read / all), when it was listed, its job, its default."""
         from supagent import dashlist
 
-        return _json({"sources": [dashlist.summary(s) for s in dashlist.SOURCES], "can_change": _is_admin()})
+        return _json({"sources": [dashlist.summary(s) for s in dashlist.sources()], "can_change": _is_admin()})
 
     @expose("/api/dashlist/<source>", methods=("GET",))
     @has_access_api

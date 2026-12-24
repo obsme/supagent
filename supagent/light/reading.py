@@ -96,6 +96,14 @@ class Reading:
     note: str = ""                     # what the reader of its values must know (a filter it cannot have)
     seconds: float = 0.0
     partial: bool = False              # cut by the time limit (or a server too busy): shown, never kept for the next question
+    every: dict[str, float] = field(default_factory=dict)      # (0.18.0) all the values read, by name: two figures are put side by side with them
+    full: bool = True                  # (0.18.0) `every` holds all the names there are
+    whole: Any = None                  # (0.18.0) dates without hours: the days it was read over, from midnight to midnight
+    adds: bool = False                 # (0.18.0) a count or a sum: a name that is not there has 0 of it
+    window: Any = None                 # (0.18.0) the period really read (whole days, up to the last record)
+    at: str = ""                       # (0.18.0) the second date of a comparison: its name
+    called: str = ""                   # (0.18.0) what the question calls this figure
+    of: str = ""                       # (0.18.0) the thing it was read for, when its title does not say it (application = RISK): in the line of the sources
 
     @property
     def state(self) -> str:
@@ -286,6 +294,7 @@ class Shared:
     where: dict[str, str] = field(default_factory=dict)       # {"application": "RISK"}: values the question names (the
     #                                                           field's name in lower case, matched to each source's)
     back: bool = False                                        # a dashboard asked by its name: without a record in the period, what it shows
+    exact: bool = False                                       # (0.18.0) the second date of a comparison: read as it is said, never moved to where the data end
     within: float = 600.0                                     # a reading this many seconds old at most is used again
     extents: dict[Any, tuple[Any, Any]] = field(default_factory=dict)
     locks: dict[Any, threading.Lock] = field(default_factory=dict)
@@ -321,7 +330,8 @@ def _moment(v: Any) -> dt.datetime | None:
     if v is None or isinstance(v, bool):
         return None
     if isinstance(v, dt.datetime):
-        return v.replace(tzinfo=None)
+        v = v.to_pydatetime(warn=False) if hasattr(v, "to_pydatetime") else v      # (0.18.0) pandas' own dates have no astimezone()
+        return v.replace(tzinfo=None) if v == v else None      # (NaT is a datetime too, and equal to nothing)
     text = str(v).strip()
     if re.fullmatch(r"(?:19|20)\d\d[01]\d[0-3]\d(?:\.0)?", text):
         try:
@@ -728,6 +738,9 @@ def whole_days(r: Reading, w: Window, first: dt.datetime | None, last: dt.dateti
         return None
     shift = dt.timedelta(hours=last.hour, minutes=last.minute, seconds=last.second)      # (a date kept in UTC: 01:00 here)
     shift -= day if shift > day / 2 else dt.timedelta(0)
+    here = last.astimezone().utcoffset() or dt.timedelta(0)
+    if abs(shift) > dt.timedelta(hours=3) and shift != here:      # (0.18.0) every day at 18:00 is an hour (the parcels leave), no date without one
+        return None
     today, midnight = dt.datetime.combine(now.date(), dt.time()) + shift, dt.time()
     if w.end >= now - 10 * minute and w.start.time() != midnight:      # "last 24 hours", "last 7 days": as many whole days
         end = today
@@ -744,6 +757,7 @@ def whole_days(r: Reading, w: Window, first: dt.datetime | None, last: dt.dateti
         win = replace(w, start=start, end=start + day)
     r.open = win.start <= today < win.end
     a, b = win.start - shift, win.end - shift
+    r.whole = replace(w, start=a, end=b)
     r.days = f"{a:%d/%m}" if b - a <= day else dated(a, dt.datetime.combine((b - minute).date(), midnight) + day, False)
     return win
 

@@ -1,4 +1,4 @@
-# supagent 0.16.0: install it and use it on your platform
+# supagent 0.18.0: install it and use it on your platform
 
 For Apache Superset 6.1. One page; the details are in `INSTALL.txt` (every option) and `USER-GUIDE.md` (every page).
 
@@ -15,12 +15,12 @@ For Apache Superset 6.1. One page; the details are in `INSTALL.txt` (every optio
 
 ```bash
 PY=$(head -1 "$(command -v superset)" | sed 's/^#!//')
-$PY -m pip install supagent-0.16.0-py3-none-any.whl
-superset supagent init          # once, on one host: tables v23 and the permissions
+$PY -m pip install supagent-0.18.0-py3-none-any.whl
+superset supagent init          # once, on one host: tables v24 and the permissions
 superset supagent check         # what works, what is missing, what to do
 ```
 
-Already on 0.14.x: install the wheel, restart, then *Settings → Daily learning → Learn now* once (it reads the git repositories whole: a few minutes).
+Already on 0.14.4 or later: install the wheel, `superset supagent init`, restart; nothing to learn again. Before 0.14.4: the same, then *Settings → Daily learning → Learn now* once (it reads the git repositories whole: a few minutes).
 
 New installation only: one line in `superset_config.py`, before `init`: `from supagent import init_app as FLASK_APP_MUTATOR`.
 Then restart the web server, the Celery workers and Celery beat.
@@ -34,7 +34,7 @@ does → light mode* off. Nothing it knew is lost.
 | | Do | Where on the page |
 |---|---|---|
 | 1 | Connect the LLM, then *Test the LLM* | LLM |
-| 2 | Give the addresses of Grafana's MCP server and of OpenSearch Dashboards, *Test the connection* | Grafana, OpenSearch Dashboards |
+| 2 | Give the addresses of Grafana's MCP server and of OpenSearch Dashboards, *Test the connection* | Connections (closed: click it) |
 | 3 | *Refresh the dashboards*, then choose the **production dashboards**: 3 to 5 titles | What the chat does |
 | 4 | *Learn now* | Daily learning |
 | 5 | **Check everything**: every line should be green; the others say what to do | Is it ready? |
@@ -47,7 +47,9 @@ does → light mode* off. Nothing it knew is lost.
 2. *How is production?*, then *Why did it happen?*, then *And yesterday evening?*
 3. *Any problem on* + one of your servers or applications.
 4. **Map**: type the name of a server or an application.
-5. *Send me the production report every day at 8:00*
+5. Two figures at once: *failed jobs and CPU per server yesterday*; then the same with *last Monday*.
+6. **Teach**: *failed jobs = runs with STATUS=FAILED*, with a word and a field of yours. See what is understood, keep it, ask.
+7. *Send me the production report every day at 8:00*
 
 ## Before showing it to people
 
@@ -71,6 +73,6 @@ does → light mode* off. Nothing it knew is lost.
 
 ## Go back
 
-Install the wheel of the version you had and restart: its pages and its commands work on the tables of 0.14 (tried with 0.12.2). Nothing has to be
+Install the wheel of the version you had and restart: its pages and its commands work on the tables of this one (tried with 0.12.2 on those of 0.14; 0.18.0 only adds a table). Nothing has to be
 removed.
 The full agent (questions on any data, charts, the data dictionary's review) is still there: *What the chat does → light mode* off.

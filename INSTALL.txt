@@ -1,8 +1,8 @@
-supagent 0.16.0 - the AI agent inside Apache Superset
+supagent 0.18.0 - the AI agent inside Apache Superset
 =====================================================
 
 What is in this folder
-  supagent-0.16.0-py3-none-any.whl     the package for Superset 6.1 (pure Python; nothing else to install)
+  supagent-0.18.0-py3-none-any.whl     the package for Superset 6.1 (pure Python; nothing else to install)
   START-HERE.md                       this file on one page: begin there
   USER-GUIDE.md                       how to use it every day: the chat, the map, the reports
   LLM-INPUT-GUIDE.md                  what the LLM is given, and how to keep it small with 100,000 metrics
@@ -14,7 +14,7 @@ What is in this folder
 
 After any step, superset supagent check says what works, what is missing and what to do.
 
-Upgrading? From 0.14.x: pip install this wheel on every host and restart (tables unchanged, v23): "From 0.15.0 to 0.16.0" and "From 0.14.4 to 0.15.0" below, and from 0.14.0 to 0.14.3 "From 0.14.2 to 0.14.4" too (Learn now once). From 0.13.x: pip install this wheel on every host, run superset supagent init once (tables v23), restart:
+Upgrading? From 0.14.x: pip install this wheel on every host, superset supagent init once (tables v24), restart: "From 0.17.0 to 0.18.0", "From 0.16.1 to 0.17.0", "From 0.16.0 to 0.16.1", "From 0.15.0 to 0.16.0" and "From 0.14.4 to 0.15.0" below, and from 0.14.0 to 0.14.3 "From 0.14.2 to 0.14.4" too (Learn now once). From 0.13.x: pip install this wheel on every host, run superset supagent init once (tables v23), restart:
 "From 0.13 to 0.14" below. From 0.12.2: the same, and "From 0.12.2 to 0.13.0" below. THE LIGHT MODE IS ON AFTER IT. From 0.12.1: the same, and "From 0.12.1 to
 0.12.2" below. From 0.12.0: the same, and "From 0.12.0 to 0.12.1" below. From 0.11.9: the same, run superset supagent init once, and "From 0.11.9 to 0.12.0" below. From 0.11.8.3, 0.11.8.2, 0.11.8.1, 0.11.8, 0.11.7, 0.11.6.1, 0.11.6 or 0.11.5: the same, and the sections below. From 0.11.4: the same, and "From 0.11.4 to 0.11.5" below. From 0.11.3: the same, and "From 0.11.3 to 0.11.4" below. From 0.11.1.1: the same, and "From 0.11.1.1 to 0.11.3" below. From 0.11.1: the same, and "From 0.11.1 to 0.11.1.1" below. From 0.11.0: the same, and "From 0.11.0 to 0.11.1" below. From 0.10.12.1: the same, and "From 0.10.12.1 to 0.11.0" below. From 0.10.12: the same, and "From 0.10.12 to 0.10.12.1" below. From 0.10.11.2: the same, and "From 0.10.11.2 to 0.10.12" below. From 0.10.11.1: the same, and "From 0.10.11.1 to 0.10.11.2" below. From 0.10.11: the
 same, and "From 0.10.11 to 0.10.11.1" below. From 0.10.10: the
@@ -46,7 +46,7 @@ role): three packages must be pinned, or Superset itself does not start (none is
 1. Install in Superset's virtualenv (pip only)
 
    PY=$(head -1 "$(command -v superset)" | sed 's/^#!//')
-   $PY -m pip install supagent-0.16.0-py3-none-any.whl
+   $PY -m pip install supagent-0.18.0-py3-none-any.whl
    Superset 6.1: nothing else is needed (offline too).
 
 2. Register it: one line in superset_config.py (no logic)
@@ -199,10 +199,34 @@ role): three packages must be pinned, or Superset itself does not start (none is
    search at once and is no longer read, explained or watched; the agent says it exists and is switched off when a
    question names it. "List now" reads the list again (no AI); every learning does too.
 
+From 0.17.0 to 0.18.0
+---------------------
+pip install the wheel on every host, superset supagent init once on one host (v24: one new table, supagent_known, for the questions
+asked before; no other table changes), then restart the web server, the workers and beat. Nothing to learn again. Without the init the
+chat works, and makes this table by itself when Superset's database user may create one. New: several figures, sources and dates in one
+question; the tab Teach in place of Routing (what was kept there is in its list). Programs that called the tool production_status: use
+ask with "How is production?". To go back: install the wheel you had and restart; the table may stay.
+
+From 0.16.1 to 0.17.0
+---------------------
+pip install the wheel on every host and restart the web server, the workers and beat (tables unchanged, v23). Nothing to learn
+again. New: the tab Routing (which source answers which question), and the tools for other programs over HTTP, closed until you
+make a caller: superset supagent api add <name> --user <the Superset user it reads as>. Three new settings: api.callers (written by
+that command), api.at_once (2), api.seconds (50: keep it under the time limit of your web server, gunicorn --timeout). The MCP
+server that relays these tools is in the folder mcp-server of the source, with its own README. To go back: install the wheel you
+had and restart; the routes stay in the catalog.
+
+From 0.16.0 to 0.16.1
+---------------------
+pip install the wheel on every host and restart the web server, the workers and beat (tables unchanged, v23). Nothing to learn
+again. The chat now asks the indices and the metrics first, and reads a dashboard when it is asked for. One new setting:
+light.superset_new (on: a new dashboard of Superset is read by the chat; off: it waits to be switched on). To go back: install the
+wheel you had and restart; the changes made to the map stay in the catalog.
+
 From 0.15.0 to 0.16.0
 ---------------------
 pip install the wheel on every host and restart the web server, the workers and beat (tables unchanged, v23). Nothing to learn
-again. New: the map is changed by hand (Edit on a box, + Add under the map), by an AI Editor or an AI Admin. All of it is one entry
+again. New: the map is changed by hand (Edit on a box, + Add at the top), by an AI Editor or an AI Admin. All of it is one entry
 of the catalog, "The map: what people changed". To go back: install the wheel you had and restart.
 
 From 0.14.4 to 0.15.0

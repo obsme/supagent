@@ -331,7 +331,7 @@ def details(run: Any, source: Any, database: Any, deadline: float, progress: Any
 # the documents and the repositories
 # --------------------------------------------------------------------------------------------- #
 def documents(every: bool, seconds: float, progress: Any = None) -> dict[str, Any]:
-    """(0.14.3) The wiki pages, the sites and the git repositories of the Data dictionary read again: all of them when a person
+    """(0.14.3) The wiki pages, the sites and the git repositories that were added read again: all of them when a person
     asks to learn (one at the same commit costs one request), else those due, and the repositories an older version cut to one
     file. Each one on its own; what could not be read is said with its reason."""
     from supagent.knowledge import docs as D
@@ -344,7 +344,7 @@ def documents(every: bool, seconds: float, progress: Any = None) -> dict[str, An
     db.session.commit()
     if not rows:
         return {"note": "none is due"} if due or db.session.query(Doc.id).filter(Doc.kind == "url").first() else {
-            "note": "no page and no repository is added (Data dictionary, Documents)"}
+            "note": "no page and no repository is added (Teach)"}
     out: dict[str, Any] = {"read": 0, "files": 0}
     lost: list[str] = []
     for n, (ident, title) in enumerate(rows):
@@ -487,8 +487,9 @@ def run_steps(run_id: int, username: str, databases: list[str] | None, steps: An
     step("the chat's finder", finder_index)
 
     def sorted_names() -> dict[str, Any]:
-        from supagent.light import entities
+        from supagent.light import entities, texts
 
+        texts.current(wait=True)                              # (0.16.1) read once, here, for every web process
         at = entities.atlas(fresh=True)
         return {**(at.what.counts() if at.what else {}), "kinds": len(at.kinds), "links": len(at.ties)}
 

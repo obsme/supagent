@@ -358,17 +358,8 @@ def test_other_programs_read_the_platform(learned, app, monkeypatch):
     assert "not on the map" in call(M.how_linked, a="srv-3", b="nothing-like-it")
     said = call(M.read, question="Load of the servers on srv-3")
     assert "srv-3" in said and "60.1" in said
-    said = call(M.production_status)
-    assert "panels" in said and "unusual" in said or "attention" in said, said
-    from supagent.light import say
-
-    monkeypatch.setattr(say, "brief", lambda *a, **k: 1 / 0)
-    assert call(M.production_status).startswith("Not read: ")
-    from supagent.light.agent import LightAgent
-
-    monkeypatch.setattr(LightAgent, "_status_boards", lambda self: [])
-    assert "light.status_boards" in call(M.production_status)
-
+    monkeypatch.setattr(M, "read", lambda username, question: 1 / 0)
+    assert call(M.read, question="x").startswith("Not read: ")
 
 
 def test_the_page_of_a_metric_no_dashboard_shows(learned):
@@ -718,7 +709,7 @@ def test_no_place_says_nothing_unusual_of_panels_that_were_not_read(learned, mon
         monkeypatch.setattr(G, "production", lambda viewer: (w, len(got), got))
         monkeypatch.setattr(E, "production", lambda viewer: (w, len(got), got))
         monkeypatch.setattr(A.LightAgent, "_read", lambda self, target, *a, **k: list(got))
-        out = {"glance": G.glance("admin"), "map": E.overview(E.Viewer("admin")), "sure": E.states(E.Viewer("admin")).sure, "mcp": M.production_status("admin")}
+        out = {"glance": G.glance("admin"), "map": E.overview(E.Viewer("admin")), "sure": E.states(E.Viewer("admin")).sure}
         agent = A.LightAgent("admin")
         out["report"] = reports.compose(agent, None, False)
         return out
@@ -728,7 +719,6 @@ def test_no_place_says_nothing_unusual_of_panels_that_were_not_read(learned, mon
         d = of(good + lost)
         assert (d["glance"]["level"], d["glance"]["title"]) == ("unusual", "10 production panels could not be read; nothing unusual on the 4 that could")
         assert d["map"]["lost"] == 10 and "10 of 14 production panels could not be read" in d["map"]["text"] and d["sure"] is False
-        assert d["mcp"].startswith("**10 panels could not be read**; nothing unusual on the 4 that could") and "All normal" not in d["mcp"]
         assert "**10 panels could not be read**" in d["report"] and "All normal" not in d["report"]
         d = of(good + lost[:1])                                                   # most were read: calm, and the one lost is named
         assert (d["glance"]["level"], d["glance"]["title"]) == ("normal", "1 production panel could not be read; nothing unusual on the 4 that could") and d["sure"] is False
