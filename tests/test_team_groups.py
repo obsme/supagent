@@ -77,20 +77,5 @@ def test_a_viewer_writes_for_themselves_only(app, team):
         assert r.status_code == 403
         r = c.post("/supagent/api/notes", json={"text": "My own note, as a viewer", "scope": "user"})
         assert r.status_code == 200 and r.get_json()["note"]["scope"] == "user"
-        assert c.post("/supagent/api/memory", json={"text": "Team: durations in minutes", "scope": "team"}).status_code == 403
-        assert c.post("/supagent/api/memory", json={"text": "Me: durations in minutes", "scope": "user"}).status_code == 200
 
 
-def test_a_groups_memory_goes_to_its_members(app, team):
-    from superset.extensions import db, security_manager as sm
-
-    from supagent.knowledge.memory import add, memories_for
-
-    with app.app_context():
-        alice, bob = sm.find_user(username="alice"), sm.find_user(username="bob")
-        m = add(alice.id, "Payments team: amounts in thousands of euros", scope="group", group_id=team,
-                approved_by="alice")
-        assert m is not None and m.scope == "group" and m.status == "active"
-        assert m.id in [x.id for x in memories_for(alice.id, groups=[team])]
-        assert m.id not in [x.id for x in memories_for(bob.id, groups=[])]
-        db.session.rollback()

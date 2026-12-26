@@ -85,13 +85,19 @@ def test_by_email(R, monkeypatch):
     """The address of the account, checked as every other; the report sent with whole links; a refusal written on the report."""
     from superset.extensions import db
 
-    from supagent import tools
+    from supagent import files
     from supagent.light import agent as A
     from supagent.models import Message
 
     sent = []
-    monkeypatch.setattr(tools, "_check_recipients", lambda to: None)
-    monkeypatch.setattr(tools, "send_email", lambda to, subject, body: sent.append((to, subject, body)) or ({"error": "smtp refused"} if len(sent) > 1 else {}))
+    monkeypatch.setattr(files, "check_recipients", lambda to: None)
+
+    def send(to, subject, body):
+        sent.append((to, subject, body))
+        if len(sent) > 1:
+            raise OSError("smtp refused")
+
+    monkeypatch.setattr(files, "send_email", send)
     monkeypatch.setattr(A, "read_cards", lambda u, cards, shared, seconds, usual=True, done=None, **_kw: _readings(cards))
     monkeypatch.setattr("supagent.llm.LLM", lambda *a, **k: Talk("Errors of CARDPAY peaked at 31.4% at 04:15."))
     answer, _t, _g = _ask(monkeypatch, "email me the production report every day at 8:00")
@@ -113,7 +119,7 @@ def test_by_email(R, monkeypatch):
     def refused(to):
         raise ValueError("domain not allowed")
 
-    monkeypatch.setattr(tools, "_check_recipients", refused)
+    monkeypatch.setattr(files, "check_recipients", refused)
     assert "No e-mail: your account has no address" in _ask(monkeypatch, "email me a report on Warehouse robots every day at 9:00")[0]
     _set(agent__disabled_tools=["send_email"])
     try:
@@ -152,7 +158,7 @@ def test_a_deleted_report_a_switch_and_a_broken_mark(R, monkeypatch):
     ("send me a report on the robots every day at 9", "Warehouse robots"), ("envoie-moi un rapport sur le shop chaque lundi à 9h", "Shop overview"),
     ("report on delivery", "Delivery delays"), ("daily report for the warehouse at 7:30 by email", "Warehouse robots")])
 def test_a_dashboard_named_by_a_word_of_its_title(R, q, title):
-    from supagent.knowledge.resolve import norm
+    from supagent.knowledge.words import norm
     from supagent.light.agent import LightAgent
 
     from supagent.security import acting_as
@@ -166,7 +172,7 @@ def test_a_dashboard_named_by_a_word_of_its_title(R, q, title):
     "send me the production report every day at 8:00", "report for yesterday", "a report of the production status every weekday at 7:30", "rapport de production tous les jours à 7h30",
     "daily report at 8 by email please", "report for last week", "report on monday at 8", "bilan de la semaine", "rapport du matin", "report on everything every morning"])
 def test_no_dashboard_is_named(R, q):
-    from supagent.knowledge.resolve import norm
+    from supagent.knowledge.words import norm
     from supagent.light.agent import LightAgent
     from supagent.security import acting_as
 

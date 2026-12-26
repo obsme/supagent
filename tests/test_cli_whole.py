@@ -2,13 +2,14 @@
 entries named, what the documents state, the team's charts, wrong names refused with the way out."""
 from __future__ import annotations
 
-import json
 import types
 
 import pytest
 
-from test_cli_commands import rights_as_they_were, run  # noqa: F401
-from test_platform_learned import learned, patch, platform  # noqa: F401
+from test_cli_commands import run  # noqa: F401
+from test_platform_learned import learned  # noqa: F401
+from test_platform_learned import patch  # noqa: F401
+from test_platform_learned import platform  # noqa: F401
 
 
 @pytest.fixture()
@@ -73,65 +74,3 @@ def test_the_check_says_what_to_do_and_its_exit_code(run, monkeypatch):  # noqa:
     assert "1 line" in run("check")
     lines.append(types.SimpleNamespace(state=ready.BAD))
     assert "2 line" in run("check", "--user", "admin", code=1)
-
-
-def test_what_is_wrong_in_the_knowledge_is_printed(run, monkeypatch):  # noqa: F811
-    from supagent.knowledge import audit, catalog, consolidate, lint, reset
-
-    monkeypatch.setattr(catalog, "conflicts", lambda: {"conflicts": [{"kind": "check", "name": "load", "entries": ["a", "b"], "kept": "a"}], "errors": [{"entry": "c", "error": "not YAML"}]})
-    out = run("export-catalog")
-    assert "# conflict: check load in ['a', 'b'], kept a" in out and "# skipped entry 'c': not YAML" in out
-    monkeypatch.setattr(lint, "warnings", lambda: [{"kind": "name", "subject": "shop", "why": "two things", "fix": "rename one"}])
-    assert "[name] shop\n  why: two things\n  fix: rename one\n1 warning\n" in run("lint") and json.loads(run("lint", "--json"))[0]["subject"] == "shop"
-    monkeypatch.setattr(consolidate, "run", lambda **k: {"groups": 1, "examples": [("a b", "a-b")]})
-    assert "a b = a-b" in run("consolidate", "--dry-run")
-    whole = audit.audit()
-    monkeypatch.setattr(audit, "audit", lambda: {**whole, "vectors": {"model": "bge", "missing": 4}, "problems": ["a rule nobody reads"]})
-    out = run("check-knowledge", code=1)
-    assert "without a vector of bge: 4" in out and "- a rule nobody reads" in out
-
-    def refused(*a, **k):
-        raise reset.ResetError("a learning runs")
-
-    monkeypatch.setattr(reset, "run", refused)
-    assert "a learning runs" in run("reset-knowledge", "--context", "--yes", code=1)
-    from superset.extensions import security_manager
-
-    monkeypatch.setattr(security_manager, "find_role", lambda name: None)
-    assert "no role" in run("grant", "admin", "--role", "viewer", code=1)
-
-
-def test_what_the_documents_state(run, monkeypatch):  # noqa: F811
-    from supagent.knowledge import docs, proposals, understand
-
-    monkeypatch.setattr(understand, "run", lambda **k: {"units": 2})
-    monkeypatch.setattr(understand, "export", lambda: {"relations": [{"from": "shop", "kind": "calls", "to": "cart", "sources": ["doc 1"], "units": 1, "quote": "shop calls cart"}],
-                                                       "data_links": [{"part": "shop", "kind": "logs_in", "object_kind": "index", "object": "logs-shop", "sources": ["doc 1"]}]})
-    monkeypatch.setattr(proposals, "propose", lambda **k: {"values": 1})
-    out = run("understand", "--show", "--propose")
-    assert "shop calls cart  [doc 1; 1 unit(s)]" in out and "shop logs_in index logs-shop" in out and 'proposed: {"values": 1}' in out
-    monkeypatch.setattr(docs, "refresh_due", lambda: [{"id": 4, "status": "error", "pages": 0, "error": "HTTP 500"}])
-    assert "document 4: error, 0 page(s) HTTP 500" in run("index", "--refresh-docs")
-
-
-def test_the_teams_charts(run, monkeypatch):  # noqa: F811
-    import datetime as dt
-
-    from superset.extensions import db
-
-    from supagent.knowledge import charts as K
-    from supagent.models import ChartScan
-
-    monkeypatch.setattr(K, "describe_finding", lambda f: "errors: 5 times their usual")
-    db.session.add(ChartScan(chart_id=7, status="done", day=dt.date(2026, 12, 22), checked=3, findings=[{"x": 1}], understanding="The errors  of the shop"))
-    db.session.commit()
-    try:
-        out = run("charts")
-        assert "chart 7: done 2026-12-22 3 series" in out and "errors: 5 times their usual" in out and "shows: The errors of the shop" in out
-    finally:
-        db.session.query(ChartScan).filter_by(chart_id=7).delete()
-        db.session.commit()
-
-
-def test_what_the_agent_gives_the_llm(run, monkeypatch):  # noqa: F811
-    assert "=== with the question" in run("prompt", "How many errors in shop?", "--user", "admin") and "=== instructions\n" in run("prompt", "How many errors?", "--user", "admin", "--full")

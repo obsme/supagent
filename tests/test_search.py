@@ -3,7 +3,6 @@ memories (personal / team, approval), documents and sites."""
 
 from __future__ import annotations
 
-import json
 
 import numpy as np
 import pytest
@@ -16,9 +15,9 @@ def clean_knowledge(world):
     from superset.extensions import db
 
     from supagent.knowledge.catalog import invalidate
-    from supagent.models import Chunk, Doc, Entry, EntryVersion, Memory, Recipe
+    from supagent.models import Chunk, Doc, Entry, EntryVersion
 
-    for model in (Chunk, Doc, Memory, Recipe, EntryVersion, Entry):
+    for model in (Chunk, Doc, EntryVersion, Entry):
         db.session.query(model).delete()
     db.session.commit()
     invalidate()
@@ -43,32 +42,6 @@ def test_pieces_follow_their_origin(clean_knowledge):
     assert sync()["changed"] == 1
     delete_entry(rule.id, by="t")
     assert sync()["removed"] == 1
-
-
-def test_words_find_only_what_the_user_may_see(clean_knowledge):
-    from superset.extensions import security_manager as sm
-
-    from supagent.knowledge.index import sync
-    from supagent.knowledge.memory import add
-    from supagent.knowledge.search import search
-    from supagent.security import acting_as
-
-    bob = sm.find_user(username="bob").id
-    add(bob, "Bob wants the CPU numbers per server in percent", scope="user")
-    add(bob, "Servers named srv-* belong to the compute grid", scope="team", approved_by="admin")
-    add(bob, "Unapproved team rule about servers", scope="team")          # proposed: not used yet
-    sync()
-    with acting_as("admin"):
-        kinds = {r["kind"] for r in search("cpu seconds server", k=10)}
-    assert "metric" in kinds
-    with acting_as("alice"):
-        found = search("cpu seconds server jobs", k=10)
-    texts = " ".join(f["title"] + f["text"] for f in found)
-    assert "node_cpu_seconds_total" not in texts                 # alice may not query the metrics database
-    assert "Bob wants" not in texts                               # bob's personal memory
-    assert "compute grid" in texts and "Unapproved" not in texts      # the team's approved memory only
-    with acting_as("bob"):
-        assert "Bob wants" in " ".join(f["text"] for f in search("cpu server percent", k=10))
 
 
 def test_vectors_rank_by_meaning(clean_knowledge, monkeypatch):
@@ -105,63 +78,6 @@ def test_vectors_rank_by_meaning(clean_knowledge, monkeypatch):
         assert all(not f["title"].startswith("metric") for f in search("processor load", k=5))
 
 
-def test_memory_signals_approval_and_prompt(clean_knowledge):
-    from superset.extensions import security_manager as sm
-
-    from supagent.knowledge.memory import add, learn_from_message, prompt_block, worth_learning
-    from supagent.models import Conversation, Memory, Message
-    from superset.extensions import db
-
-    assert worth_learning("From now on show durations in minutes") and worth_learning("Retiens que D-1 = hier")
-    assert not worth_learning("How many jobs failed yesterday?")
-    alice = sm.find_user(username="alice").id
-    assert add(alice, "Show durations in minutes") is not None
-    assert add(alice, "show   durations in MINUTES") is None           # the same thing
-    conv = Conversation(user_id=alice, title="t")
-    db.session.add(conv)
-    db.session.flush()
-    db.session.add(Message(conversation_id=conv.id, role="user", content="Always exclude UAT, for everyone"))
-    answer = Message(conversation_id=conv.id, role="assistant", content="Done: UAT excluded.", status="done")
-    db.session.add(answer)
-    db.session.commit()
-
-    class FakeLLM:
-        def chat(self, messages, tools=None, max_tokens=None):
-            return {"content": json.dumps([{"text": "Exclude the UAT environment", "scope": "team", "kind": "rule",
-                                            "category": "environments"}])}
-
-    made = learn_from_message(answer.id, llm=FakeLLM())
-    m = db.session.get(Memory, made[0])
-    assert (m.scope, m.status, m.kind) == ("team", "proposed", "rule")      # waits for an admin
-    block = prompt_block(alice)
-    assert "Show durations in minutes" in block and "UAT" not in block
-    # 0.9: a memory that says when it applies is no filter for the other questions ("show only BILLING data" was
-    # applied to "How many jobs failed yesterday?")
-    assert 'one that says when it applies ("when the user says X", "for the desk Y") applies only then' in block
-    m.status = "active"
-    db.session.commit()
-    assert "Exclude the UAT environment" in prompt_block(sm.find_user(username="bob").id)
-    assert "durations" not in prompt_block(sm.find_user(username="bob").id)
-
-
-def test_memories_given_with_every_question_have_a_budget(clean_knowledge):
-    """Statements are learned at once for their author. (0.10.9.1) Every memory is given, whole: rules and preferences
-    before facts, none left out, on top of the knowledge found (memory.prompt_chars is no longer used)."""
-    from superset.extensions import security_manager as sm
-
-    from supagent.knowledge.memory import add, prompt_block
-
-    alice = sm.find_user(username="alice").id
-    for i in range(12):
-        assert add(alice, f"Fact {i}: " + " ".join(f"word{i}x{j}" for j in range(40)), kind="fact") is not None
-    add(alice, "Always give durations in minutes", kind="rule")
-    add(alice, "I prefer tables sorted by the largest value", kind="preference")
-    block = prompt_block(alice)
-    lines = block.strip().splitlines()[1:]
-    assert "durations in minutes" in lines[0] and "sorted by the largest" in lines[1]    # rules, preferences first
-    assert len(lines) == 14 and sum(len(x) for x in lines) > 2000                        # all of them, whole
-
-
 def test_documents_are_read_safely(clean_knowledge, monkeypatch):
     from supagent import settings
     from supagent.knowledge import docs as D
@@ -195,21 +111,20 @@ def test_documents_are_read_safely(clean_knowledge, monkeypatch):
     assert db.session.query(Chunk).filter(Chunk.kind == "doc").count() >= 2
 
 
-def test_memory_and_documents_api(app):
+def test_notes_and_documents_api(app):
     from conftest import login
 
     with app.test_client() as c:
         login(c, "alice")
-        r = c.post("/supagent/api/memory", json={"text": "Numbers with two decimals", "scope": "user"})
+        r = c.post("/supagent/api/notes", json={"text": "Numbers with two decimals", "scope": "user"})
         assert r.status_code == 200
-        mid = r.get_json()["memory"]["id"]
-        data = c.get("/supagent/api/memory").get_json()
-        assert any(m["id"] == mid for m in data["mine"])
+        mid = r.get_json()["note"]["id"]
+        assert any(m["id"] == mid for m in c.get("/supagent/api/notes").get_json()["notes"])
         assert c.get("/supagent/admin/api/docs").status_code in (401, 403)
         assert c.get("/supagent/dictionary/api/search?q=numbers").status_code == 200
     with app.test_client() as c:
         login(c, "bob")
-        assert c.delete(f"/supagent/api/memory/{mid}").status_code == 404        # not bob's
+        assert c.delete(f"/supagent/api/notes/{mid}").status_code in (403, 404)        # not bob's
     with app.test_client() as c:
         login(c, "admin")
         r = c.post("/supagent/admin/api/docs", json={"name": "runbook.md", "content": "# Runbook\nRestart pool 7."})
@@ -222,45 +137,6 @@ def test_memory_and_documents_api(app):
         assert up.content_hash and up.fetched_at                       # read for definitions like a site
         bad = c.post("/supagent/admin/api/docs", json={"url": "http://127.0.0.1/secret"})
         assert bad.status_code == 400 and "private" in bad.get_json()["error"]
-        assert c.get("/supagent/admin/api/memory").status_code == 200
-
-
-def test_learned_answers_and_memories_about_vanished_data_are_not_given(clean_knowledge):
-    """A metric the learning saw disappear: the learned answers that name it are not given to the agent any more
-    (they would send it to data that is not there); (0.10.9.1) a memory is, said to name data that is gone."""
-    import datetime as dt
-
-    from superset.extensions import db, security_manager as sm
-
-    from supagent.knowledge import resolve
-    from supagent.knowledge.experience import recipes_for
-    from supagent.knowledge.memory import add, prompt_block
-    from supagent.models import KObject, Recipe
-    from supagent.security import acting_as
-
-    world = clean_knowledge
-    alice = sm.find_user(username="alice").id
-    for q, sql in (("cpu of the servers", 'SELECT AVG(rate) FROM "node_cpu_seconds_total"'),
-                   ("cpu load of the servers", 'SELECT COUNT(*) FROM "jobs"')):
-        db.session.add(Recipe(question=q, words=" ".join(sorted({"cpu", "server", "load"})), tool="execute_sql",
-                              database_id=world["jobs"].id, query=sql, signature=f"sig-{q}", status="confirmed",
-                              uses=1, generic=True))
-    db.session.commit()
-    add(alice, "node_cpu_seconds_total is the CPU of the grid servers", kind="fact")
-    add(alice, "Always show CPU in percent", kind="rule")
-    resolve._CACHE.clear()
-    with acting_as("admin"):
-        assert len(recipes_for("cpu load of the servers")) == 2
-    assert "node_cpu_seconds_total" in prompt_block(alice)
-    db.session.query(KObject).filter_by(kind="metric", name="node_cpu_seconds_total").one().gone_at = dt.datetime.utcnow()
-    db.session.commit()
-    resolve._CACHE.clear()
-    with acting_as("admin"):
-        assert [r["query"] for r in recipes_for("cpu load of the servers")] == ['SELECT COUNT(*) FROM "jobs"']
-    block = prompt_block(alice)          # (0.10.9.1) a memory is never left out: given, the data it names said gone
-    assert "node_cpu_seconds_total is the CPU of the grid servers (it names data that no longer exists: " \
-           "node_cpu_seconds_total)" in block and "CPU in percent" in block
-    assert resolve.mentions_gone("see node_cpu_seconds_total") and not resolve.mentions_gone("see node_cpu")
 
 
 def test_weak_neighbours_found_by_meaning_only_are_left_out(clean_knowledge, monkeypatch):
@@ -291,85 +167,3 @@ def test_weak_neighbours_found_by_meaning_only_are_left_out(clean_knowledge, mon
         assert all(f["via"] != "meaning" for f in S.search("processor load", k=8))     # nothing close enough
 
 
-def test_the_dictionary_search_lists_every_piece_with_its_link(app):
-    """The Data dictionary's search: every piece found (not the 12 best), page by page in the page, each name a
-    link to where it is read or edited; a piece is opened only by a user who may search it."""
-    from conftest import login
-    from superset.extensions import db
-
-    from supagent.knowledge.index import sync
-    from supagent.knowledge.search import link_of
-    from supagent.models import Memory
-
-    assert link_of("superset:chart:42") == {"href": "/explore/?slice_id=42", "where": "superset"}
-    assert link_of("superset:dashboard:7:3") == {"href": "/superset/dashboard/7/", "where": "superset"}
-    assert link_of("object:12") == {"href": "#open/object%3A12", "where": "dictionary"}
-    assert link_of("entry:5#settlement-date") == {"href": "#open/entry%3A5", "where": "dictionary"}
-    assert link_of("note:9#2")["href"] == "#open/note%3A9" and link_of("data:1:jobs") is None
-    with app.app_context():
-        mems = [Memory(scope="team", kind="rule", status="active", source="manual",
-                       text=f"Settlement batch rule number {i}: amounts in EUR (paging test)") for i in range(40)]
-        db.session.add_all(mems)
-        db.session.commit()
-        sync()
-        ids = [m.id for m in mems]
-    try:
-        with app.test_client() as c:
-            login(c, "alice")
-            d = c.get("/supagent/dictionary/api/search?all=1&q=settlement+batch+rule").get_json()
-            refs = [r["ref"] for r in d["results"]]
-            assert d["total"] == len(refs) and len(set(refs) & {f"memory:{i}" for i in ids}) == 40
-            hit = next(r for r in d["results"] if r["ref"] == f"memory:{ids[0]}")
-            assert hit["link"] == {"href": f"#open/memory%3A{ids[0]}", "where": "dictionary"}
-            assert len(c.get("/supagent/dictionary/api/search?q=settlement+batch+rule").get_json()["results"]) == 12
-            got = c.get(f"/supagent/dictionary/api/item?ref=memory:{ids[0]}").get_json()
-            assert "rule number 0" in got["text"] and got["kind"] == "memory"
-            assert c.get("/supagent/dictionary/api/item?ref=memory:999999").status_code == 404
-            assert c.get("/supagent/dictionary/api/item?ref=memory%25").status_code == 404
-    finally:
-        with app.app_context():
-            db.session.query(Memory).filter(Memory.text.like("%(paging test)%")).delete(synchronize_session=False)
-            db.session.commit()
-            sync()
-
-
-def test_a_private_note_or_memory_is_never_listed_nor_opened_for_another_user(app):
-    """The dictionary's search lists everything found and opens any item by its address: a user's personal note and
-    personal memory stay theirs (the search's own filter, before ranking and in api/item)."""
-    from conftest import login
-    from superset.extensions import db, security_manager
-
-    from supagent.knowledge.index import sync
-    from supagent.models import Memory, Note
-
-    with app.app_context():
-        alice = security_manager.find_user("alice").id
-        note = Note(scope="user", user_id=alice, title="Quokka meeting", text="Quokka budget is 42k (privacy test)")
-        mem = Memory(scope="user", user_id=alice, kind="preference", status="active", source="chat",
-                     text="Quokka figures in thousands (privacy test)")
-        team = Memory(scope="team", kind="rule", status="active", source="manual",
-                      text="Quokka reports go to the team (privacy test)")
-        db.session.add_all([note, mem, team])
-        db.session.commit()
-        sync()
-        refs = {"note": f"note:{note.id}", "memory": f"memory:{mem.id}", "team": f"memory:{team.id}"}
-    try:
-        for user, sees in (("alice", True), ("bob", False)):
-            with app.test_client() as c:
-                login(c, user)
-                found = {r["ref"].split("#")[0] for r in
-                         c.get("/supagent/dictionary/api/search?all=1&q=quokka").get_json()["results"]}
-                assert refs["team"] in found
-                for k in ("note", "memory"):
-                    assert (refs[k] in found) is sees, (user, k)
-                    r = c.get(f"/supagent/dictionary/api/item?ref={refs[k]}")
-                    assert r.status_code == (200 if sees else 404), (user, k)
-                    if sees:
-                        assert "Quokka" in r.get_json()["text"]
-                assert c.get(f"/supagent/dictionary/api/item?ref={refs['team']}").status_code == 200
-    finally:
-        with app.app_context():
-            db.session.query(Note).filter(Note.text.like("%(privacy test)%")).delete(synchronize_session=False)
-            db.session.query(Memory).filter(Memory.text.like("%(privacy test)%")).delete(synchronize_session=False)
-            db.session.commit()
-            sync()

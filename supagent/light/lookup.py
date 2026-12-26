@@ -10,7 +10,6 @@ import re
 import threading
 import time
 from dataclasses import dataclass, field
-from typing import Any
 
 from superset import db
 
@@ -48,7 +47,7 @@ def _ask(place: tuple[str, int, str, str], name: str, moment: dt.datetime) -> tu
     from supagent.light.measures import _ident, _text
     from supagent.models import KObject, Source
     from supagent.security import can_use_database
-    from supagent.tools import _promagg_connection, _run
+    from supagent.sources import _promagg_connection, _run
 
     how, sid, own, parent = place
     source = db.session.get(Source, sid)
@@ -78,7 +77,7 @@ def _ask(place: tuple[str, int, str, str], name: str, moment: dt.datetime) -> tu
 def find(name: str, username: str, sources: set[int], seconds: float = 4.0) -> Found:
     from flask import current_app
 
-    from supagent.agent import now
+    from supagent.common import now
     from supagent.security import acting_as
 
     out, places, moment = Found(), _places(sources), now()

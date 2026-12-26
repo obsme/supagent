@@ -27,6 +27,8 @@ from typing import Any, Iterator
 
 import requests
 
+from supagent.common import let_go
+
 RETRY_STATUS = {429, 500, 502, 503, 504}
 # a busy or restarting server (llama.cpp answers 503 "Loading model" for a minute or two): about 3 minutes
 _TEMPLATE_KWARGS: dict[str, bool] = {}     # base URL -> accepts chat_template_kwargs
@@ -69,19 +71,14 @@ class LLMError(Exception):
 # Llama, Mistral, DeepSeek...
 # --------------------------------------------------------------------------- #
 PROFILE_KEY = "llm_profile"
-DOWN_S = 600.0                   # background work tries a server found dead once per call, without retries, this long
+ASLEEP_S, QUICK_S = 60.0, 2.0     # an answer asks first whether a server that did not answer less than a minute ago is there
 _DOWN: dict[str, float] = {}     # base URL -> when it was last found not reachable (this process)
-PROBE_CALL_S = 120.0             # one call of the learning's probe at most, its retries included
-PROFILE_DAYS = 7                 # probed again by the nightly learning after this many days
 PROFILE_READ_S = 60.0            # a process reads the stored profile again at most this often
 _PROFILE: dict[str, Any] = {"read_at": {}, "value": None}
 FAMILIES = (("gpt-oss", r"gpt-oss"), ("qwen", r"qwen|qwq"), ("deepseek", r"deepseek"), ("llama", r"llama"),
             ("mistral", r"mistral|mixtral|magistral|codestral|ministral"), ("gemma", r"gemma"), ("phi", r"\bphi"),
             ("granite", r"granite"), ("command", r"command-r|\bcohere"), ("glm", r"\bglm"),
             ("openai", r"\bgpt-[345]|(?<![\w-])o[134](?:-mini|-pro)?(?![\w-])"), ("claude", r"claude"))
-PROFILE_FIELDS = ("reasons", "short_answer_empty", "reasoning_field", "reasoning_effort", "template_kwargs",
-                  "tool_calls", "tool_choice_required", "tool_choice_none", "harmony_in_content", "typography",
-                  "context")
 
 
 def family_of(model: str) -> str:
@@ -194,12 +191,6 @@ def profile_said(prof: dict | None) -> list[str]:
     if prof.get("context"):
         out.append(f"context: {int(prof['context']):,} tokens" + (" (small for long investigations: 32k or more "
                                                                      "advised)" if int(prof["context"]) < 32768 else ""))
-    try:                                                   # (0.10.9.1) what the agent fills of it
-        from supagent.budget import described
-
-        out.append("context profile: " + described())
-    except Exception:  # pylint: disable=broad-except   (outside an app: no settings)
-        pass
     return out
 
 
@@ -361,15 +352,13 @@ class EmptyAnswer(LLMError):
 
 log = logging.getLogger(__name__)
 EMPTY_RETRIES = 2                # an empty answer is asked again this many times (the same request)
-_BACKGROUND = threading.local()
 _TASK: contextvars.ContextVar[dict | None] = contextvars.ContextVar("supagent_llm_task", default=None)
 
 
 @contextmanager
 def llm_task(task: str, user_id: int | None = None, message_id: int | None = None,
              run_id: int | None = None) -> Iterator[None]:
-    """What the LLM calls made inside are for (the admins' usage page): an answer (for a person), the
-    daily learning, the Context, the memory... The innermost wins."""
+    """What the LLM calls made inside are for (the admins' usage page): an answer, a daily report, a test. The innermost wins."""
     token = _TASK.set({"task": task, "user_id": user_id, "message_id": message_id, "run_id": run_id})
     try:
         yield
@@ -385,7 +374,7 @@ def _record(model: str, usage: dict[str, Any] | None, seconds: float, tools: int
 
         from supagent.models import LLMCall
 
-        who = _TASK.get() or {"task": "background" if getattr(_BACKGROUND, "on", False) else "other"}
+        who = _TASK.get() or {"task": "other"}
         u = usage or {}
         with db.engine.begin() as conn:
             conn.execute(LLMCall.__table__.insert().values(
@@ -396,18 +385,6 @@ def _record(model: str, usage: dict[str, Any] | None, seconds: float, tools: int
                 ok=error is None, error=(error or None) and error[:300]))
     except Exception as ex:  # pylint: disable=broad-except
         log.debug("supagent: LLM call not recorded: %s", ex)
-
-
-@contextmanager
-def background() -> Iterator[None]:
-    """LLM calls made inside wait while answers are being computed (daily learning, learned
-    answers, memory from a Helpful): the people waiting for an answer are served first."""
-    before = getattr(_BACKGROUND, "on", False)
-    _BACKGROUND.on = True
-    try:
-        yield
-    finally:
-        _BACKGROUND.on = before
 
 
 def _usage(body: dict, seconds: float) -> dict[str, Any]:
@@ -490,7 +467,7 @@ def _token_key(cfg: LLMConfig) -> str:
 
 def middleware_token(cfg: LLMConfig, force: bool = False, timeout: float | None = None) -> str:
     """A valid access token from the middleware (cached until it is about to expire). (0.12.1) timeout: the most
-    seconds it may take (the probe's llm.probe_seconds: waiting for the lock and the token call), else 60 s a call."""
+    seconds it may take (waiting for the lock and the token call), else 60 s a call."""
     key = _token_key(cfg)
     t0 = time.monotonic()
     if not _TOKEN_LOCK.acquire(timeout=-1 if timeout is None else max(0.0, timeout)):   # (-1: as long as it takes)
@@ -556,10 +533,10 @@ def auth_headers(cfg: LLMConfig, force: bool = False, timeout: float | None = No
     return {}
 
 
-def reachable(base_url: str | None = None, timeout: float | None = None) -> tuple[bool, str]:
+def reachable(base_url: str | None = None, timeout: float = QUICK_S, keep: float = PROBE_CACHE_SECONDS) -> tuple[bool, str]:
     """(0.12.1) Is the LLM server there? One GET <base>/models with the LLM's authentication and no retries (the
-    client's own retries cost minutes on a host that is down), within llm.probe_seconds. (True, "") on an HTTP status
-    below 500, else (False, why). Cached per base URL for PROBE_CACHE_SECONDS."""
+    client's own retries cost minutes on a host that is down), within `timeout`. (True, "") on an HTTP status
+    below 500, else (False, why). Cached per base URL for `keep` seconds."""
     from supagent import settings as st
 
     cfg = LLMConfig.from_settings()
@@ -569,9 +546,9 @@ def reachable(base_url: str | None = None, timeout: float | None = None) -> tupl
     now = time.monotonic()
     with _PROBE_LOCK:
         hit = _PROBES.get(base)
-        if hit and now - hit[0] < PROBE_CACHE_SECONDS:
+        if hit and now - hit[0] < keep:
             return hit[1]
-    wait = float(timeout if timeout is not None else (st.get("llm.probe_seconds") or 5))
+    wait = float(timeout)
     began = time.monotonic()
     try:                                           # (0.12.1) the middleware's token call within the same time
         headers = {**(cfg.extra_headers or {}), **auth_headers(cfg, timeout=wait)}
@@ -607,18 +584,17 @@ class LLM:
         for attempt in range(len(RETRY_DELAYS) + 1):
             headers = {"Content-Type": "application/json", **(self.cfg.extra_headers or {}),
                        **auth_headers(self.cfg, force=renewed)}
+            let_go()
             try:
                 r = self.session.request(method, self.base + path, headers=headers, verify=self.cfg.verify(),
                                          timeout=self.cfg.timeout, **kw)
             except requests.exceptions.SSLError as ex:
                 raise LLMError(f"LLM {self.base}: TLS refused ({ex}); check llm.ca_bundle") from ex
             except requests.exceptions.ReadTimeout as ex:    # it has the question and did not answer in time: asking
+                _DOWN[self.base] = time.time()
                 raise LLMError(f"LLM {self.base}: no answer within {self.cfg.timeout} s") from ex   # again doubles it
             except requests.exceptions.RequestException as ex:
-                # (0.14.0) each step of a learning waited three minutes for the same dead server: once is enough. An
-                # answer someone waits for keeps its retries.
-                known = getattr(_BACKGROUND, "on", False) and time.time() - _DOWN.get(self.base, 0.0) < DOWN_S
-                if not known and attempt < len(RETRY_DELAYS) and in_time(RETRY_DELAYS[attempt]):
+                if attempt < len(RETRY_DELAYS) and in_time(RETRY_DELAYS[attempt]):
                     time.sleep(RETRY_DELAYS[attempt])
                     continue
                 _DOWN[self.base] = time.time()
@@ -668,22 +644,18 @@ class LLM:
             log.info("supagent: the LLM %s fills in no JSON form (%s): asked as a tool call", self.model, said[:200])
             _FORMS[self.base] = False
             _learned(self.base, self.model, "json_schema", False)
-        return self.chat(messages, tools=tool, max_tokens=max_tokens, tool_choice="required")
+        return self.chat(messages, tools=tool, max_tokens=2 * max_tokens, tool_choice="required")      # (room for what it explains first)
 
     def chat(self, messages: list[dict], tools: list[dict] | None = None, max_tokens: int | None = None,
              tool_choice: str | None = None, stop: list[str] | None = None, answer: dict | None = None) -> dict:
         """One chat completion; returns the assistant message (content and/or tool_calls). An empty
         answer (seen with local models, often right after a big tool result) is asked again
-        EMPTY_RETRIES times before EmptyAnswer. Inside background(), waits first while answers
-        are being computed. tool_choice "required": the model must call a tool (a server that refuses it
+        EMPTY_RETRIES times before EmptyAnswer. tool_choice "required": the model must call a tool (a server that refuses it
         is asked again with "auto")."""
-        if getattr(_BACKGROUND, "on", False):
-            try:
-                from supagent.priority import wait_for_answers
-
-                wait_for_answers()
-            except Exception:  # pylint: disable=broad-except   (never blocks the work)
-                pass
+        if time.time() - _DOWN.get(self.base, 0.0) < ASLEEP_S:      # (0.19.0) it did not answer just now: is it there at all?
+            there, why = reachable(self.base, QUICK_S, 5.0)       # (a server that hangs held each question for the whole time of its call)
+            if not there:
+                raise LLMError(f"LLM {self.base} not reachable: {why}")
         body: dict[str, Any] = {"model": self.model, "messages": messages, "temperature": self.cfg.temperature}
         reasoning = self.reasons()
         effort = str(getattr(self.cfg, "reasoning_effort", "") or "")
@@ -955,31 +927,6 @@ class LLM:
         except Exception as ex:  # pylint: disable=broad-except   (the test itself answered)
             out["profile"] = {"said": [f"not profiled: {type(ex).__name__}: {str(ex)[:200]}"]}
         return out
-
-
-def ensure_profile() -> dict | None:
-    """(0.10.7) The LLM profiled when none is known for its address and model, or it is PROFILE_DAYS old (the
-    nightly learning calls it): what a new or upgraded server does is found before the users' questions meet it.
-    (0.10.9.1) A profile made before the context window was read (0.10.8) is made again: the context profile needs
-    it."""
-    try:
-        client = LLM()
-        prof = stored_profile()
-        fresh = prof and prof.get("source") == "probe" and prof.get("base") == client.base and \
-            prof.get("model") == client.model and prof.get("at") and "context" in prof and \
-            datetime.datetime.utcnow() - datetime.datetime.fromisoformat(str(prof["at"])) < \
-            datetime.timedelta(days=PROFILE_DAYS)
-        if fresh:
-            return prof
-        there, why = reachable(client.base)              # (0.14.0) one try of a few seconds: a dead server held the learning
-        if not there:
-            _DOWN[client.base] = time.time()
-            raise LLMError(why)
-        with bounded(client, PROBE_CALL_S):
-            return client.probe()
-    except Exception as ex:  # pylint: disable=broad-except   (the learning goes on without it)
-        log.info("supagent: the LLM not profiled: %s", str(ex)[:300])
-        return None
 
 
 @contextmanager

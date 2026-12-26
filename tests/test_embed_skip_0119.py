@@ -105,10 +105,3 @@ def test_a_new_model_tries_the_skipped_pieces(world):
     assert embed_pending(limit=100)["skipped"] == 1       # tried again with the new model, rejected again
 
 
-def test_the_audit_does_not_count_skipped_pieces(world):
-    from supagent.knowledge.audit import audit
-    from supagent.knowledge.index import embed_pending
-
-    embed_pending(limit=100)
-    assert _poison().embed_model == "!fake"
-    assert audit()["vectors"]["missing"] == 0

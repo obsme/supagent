@@ -3,8 +3,8 @@ writes the LLM context again in the background (it reads the whole dictionary), 
 writes again that document's search pieces only, never every document's."""
 from __future__ import annotations
 
-from test_knowledge import world  # noqa: F401  (the fixture)
 from test_search import clean_knowledge  # noqa: F401  (the fixture)
+from test_knowledge import world  # noqa: F401
 
 
 def _paged_doc(n: int, label: str):
@@ -60,23 +60,3 @@ def test_a_prefix_with_like_signs_is_taken_literally(clean_knowledge):
     assert db.session.query(Chunk).filter(Chunk.ref == "memory:1").count() == 1
 
 
-def test_the_llm_context_follows_a_deactivation_through_the_applier(clean_knowledge, app, monkeypatch):
-    from superset.extensions import db
-
-    from conftest import login
-    from supagent.knowledge import apply, llm_context
-    from supagent.models import KObject
-
-    built = []
-    monkeypatch.setattr(llm_context, "build", lambda: built.append(1) or 0)
-    m = db.session.query(KObject).filter_by(kind="metric").first()
-    with app.app_context(), app.test_client() as c:
-        login(c, "admin")
-        r = c.post(f"/supagent/dictionary/api/objects/{m.id}", json={"active": False})
-        body = r.get_json()
-        assert r.status_code == 200 and body["deactivated"] is True and m.id in body["changed"]
-    assert built == [1]                                 # (the tests apply at once: the background in production)
-    assert apply.run({"llm_context": True}) == {} and built == [1, 1]
-    with app.app_context(), app.test_client() as c:
-        login(c, "admin")
-        c.post(f"/supagent/dictionary/api/objects/{m.id}", json={"active": True})

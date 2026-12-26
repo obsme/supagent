@@ -73,7 +73,7 @@ def known() -> Known:
 def _build(sign: str) -> Known:
     from supagent.knowledge.docs import reader_of
     from supagent.knowledge.projects import inventories
-    from supagent.knowledge.understand import units_of
+    from supagent.knowledge.index import units_of
     from supagent.light.entities import DOMAIN
     from supagent.models import Doc
 

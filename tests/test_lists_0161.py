@@ -133,7 +133,7 @@ def chosen(ctx, monkeypatch):
     from supagent import settings
     from supagent.models import BoardCard, DashItem, Meta, Setting
 
-    keys = ("light.enabled", "light.superset", "light.superset_new", "light.grafana")
+    keys = ("light.superset", "light.superset_new", "light.grafana")
 
     def clean():
         db.session.rollback()
@@ -143,7 +143,7 @@ def chosen(ctx, monkeypatch):
         db.session.query(Setting).filter(Setting.key.in_(keys)).delete(synchronize_session=False)
         db.session.commit()
     clean()
-    settings.set_value("light.enabled", True)
+    pass
     charts = [Slice(slice_name=n, viz_type="table", datasource_type="table", params="{}") for n in ("Orders", "Returns", "Robots")]
     boards = [Dashboard(dashboard_title="Shop floor", published=True, slices=charts[:2]), Dashboard(dashboard_title="Old robots", published=False, slices=charts[2:])]
     db.session.add_all([*charts, *boards])
@@ -265,8 +265,7 @@ def test_the_page_lists_the_three_systems_in_the_light_mode(chosen, app):
     assert dashlist.sources() == ("superset", "grafana", "osd")
     settings.set_value("light.superset", False)
     assert dashlist.summary("superset")["off"]
-    settings.set_value("light.enabled", False)
-    assert dashlist.sources() == ("grafana", "osd") and dashlist.summary("osd")["name"] == "OpenSearch Dashboards" and not dashlist.summary("grafana")["off"]
+    assert dashlist.sources() == ("superset", "grafana", "osd") and dashlist.summary("osd")["name"] == "Kibana" and not dashlist.summary("grafana")["off"]
     with pytest.raises(dashlist.ListError):
         dashlist.rows("elsewhere")
 
@@ -278,9 +277,5 @@ def test_the_pages_say_where_to_choose_and_no_more_what_waits_for_review(chosen,
     login(client, "admin")
     pages = {k: v for k, v in (("settings", "/supagent/admin/"), ("dictionary", "/supagent/dictionary/"))}
     got = {k: client.get(v, follow_redirects=True).get_data(as_text=True) for k, v in pages.items()}
-    assert "go-review" not in got["settings"] and 'data-go="dashboards"' in got["settings"] and 'data-go="names"' in got["settings"] and "To review" not in got["settings"]
-    assert 'data-sub="dashboards"' in got["dictionary"] and got["dictionary"].count('id="dash"') == 1
-    settings.set_value("light.enabled", False)
-    got = {k: client.get(v, follow_redirects=True).get_data(as_text=True) for k, v in pages.items()}
-    assert "go-review" in got["settings"] and 'data-go="names"' not in got["settings"]
-    assert 'data-sub="dashboards"' not in got["dictionary"] and got["dictionary"].count('id="dash"') == 1 and 'id="sub-dashboards"' in got["dictionary"]
+    assert "go-review" not in got["settings"] and 'data-go="dashboards"' in got["settings"] and "To review" not in got["settings"]
+    assert 'data-tab="dashboards"' in got["dictionary"] and 'id="sub-dashboards"' in got["dictionary"] and got["dictionary"].count('id="dash"') == 1

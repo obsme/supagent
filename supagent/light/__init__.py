@@ -1,20 +1,21 @@
-"""The light mode (0.13.0): the chat checks metrics and analyses dashboards, and nothing else.
+"""The chat's agent: it reads metrics, indices and dashboards, and says what they show.
 
-The full agent lets the LLM plan and call tools until it is done: right for an investigation, slow for "how is
-production this morning?" (a median of 72 seconds, minutes when the checks send an answer back). Here the code does
-the work and the LLM only explains it:
+The code does the work and the LLM only chooses and explains: a question costs one or two calls to it, not a plan and a dozen tools
+(a median of 72 seconds before 0.13.0, minutes when a check sent an answer back).
 
     question -> find (finder: an index in memory, milliseconds for 100,000 metrics and fields)
-             -> read (reading: the panels' values and their usual ones, in parallel, under a time limit)
-             -> say  (agent: ONE LLM call with 2,000 to 3,000 tokens of data, a second one when it asks for more)
+             -> choose (asking: the LLM fills in a form: the source, the calculation, the conditions; known questions skip it)
+             -> read (measures, ops: the program writes the query; reading: the panels of a dashboard, in parallel, under a time limit)
+             -> say  (say: the figures with what is usual; the LLM adds a sentence when there is something to explain)
 
 * cards     the dashboards and panels of Superset, Grafana and OpenSearch Dashboards (Kibana), kept in a table with
             what each panel reads: the relationships between a metric and the dashboards that show it
 * finder    which dashboard, panel, metric, field or value a question is about
 * window    the period a question names, and the usual periods it is compared with
 * reading   the values of a panel, a metric or a field over that period, against the usual ones
-* osdquery  an OpenSearch Dashboards visualization as an OpenSearch query
-* agent     the chat's agent (same interface as supagent.agent.Agent: runner.run_answer does not know the difference)
+* kpis      the figures a team wrote, computed by the program
+* entities  the map: the things the data names, and what links them
+* api, mcp  the same tools for other programs
 * reports   the daily report
 
 Everything runs as the user who asks: what Superset does not let them read is not found, not read, not said."""
@@ -42,10 +43,6 @@ def setting(key: str, default: Any = None) -> Any:
     return default if value is None else value
 
 
-def enabled() -> bool:
-    return bool(setting("light.enabled", True))
-
-
 def switched_on(system: str) -> bool:
     """The Settings page's switch of a system."""
     return bool(setting({"osd": "light.kibana"}.get(system, f"light.{system}"), True))
@@ -68,7 +65,7 @@ def configured(system: str) -> bool:
 
 
 def systems(user: Any = None) -> list[str]:
-    """The systems the light mode reads: switched on, with an address, open to this user (grafana.roles, osd.roles)."""
+    """The systems that are read: switched on, with an address, open to this user (grafana.roles, osd.roles)."""
     out = []
     for s in SYSTEMS:
         if not switched_on(s) or not configured(s):

@@ -11,7 +11,6 @@ import zipfile
 import pytest
 
 from test_backup_090 import knowledge  # noqa: F401
-from test_brief import system  # noqa: F401
 from test_knowledge import world  # noqa: F401
 
 
@@ -28,43 +27,26 @@ def _edited(path, change):
             z.writestr(n, v)
 
 
-def test_batches_vectors_routes_and_the_map_come_back(knowledge, monkeypatch):  # noqa: F811
+def test_batches_and_vectors_come_back(knowledge, monkeypatch):  # noqa: F811
     from superset.extensions import db
 
     from supagent.knowledge import backup
-    from supagent.models import Doc, Facet, Link, Meta, Route
+    from supagent.models import Doc, Entry, Note
 
     monkeypatch.setattr(backup, "BATCH", 2)
-    db.session.query(Route).delete()
-    db.session.add(Route(question="How many orders?", chosen=["data:1:orders"], signal="confirmed"))
+    db.session.add_all([Note(scope="team", user_id=knowledge["alice"], title=f"n{i}", text="x") for i in range(5)])
     db.session.commit()
-    before = {m: db.session.query(m).count() for m in (Facet, Link, Doc)}
+    before = {m: db.session.query(m).count() for m in (Note, Entry, Doc)}
     seen = []
     made = backup.make(vectors=True, progress=lambda part, n: seen.append(part))
     assert "vectors" in seen and "dictionary" in seen
-    extra = [Doc(kind="text", title=f"Later {i}", content="x", enabled=True, status="ok") for i in range(5)]
-    db.session.add_all(extra)
-    db.session.query(Route).delete()
-    db.session.query(Link).delete()
-    row = db.session.get(Meta, "system_map")
-    if row is not None:
-        db.session.delete(row)
+    db.session.add_all([Doc(kind="text", title=f"Later {i}", content="x", enabled=True, status="ok") for i in range(5)])
+    db.session.query(Note).delete()
     db.session.commit()
     out = backup.restore(made["name"], by="admin", safety=False)
     db.session.expire_all()
-    assert out and {m: db.session.query(m).count() for m in (Facet, Link, Doc)} == before
-    assert db.session.query(Route).filter(Route.signal == "confirmed").count() == 1 and "Infra" in db.session.get(Meta, "system_map").value
+    assert "error" not in out and {m: db.session.query(m).count() for m in (Note, Entry, Doc)} == before
     assert db.session.get(Doc, knowledge["doc"]).secret == "s3cr3t-token-of-the-wiki"
-    # a backup of a day without a map, then one of before the categories had their settings
-    _edited(made["path"], {"categories/meta.json": {"system_map": None}})
-    backup.restore(made["name"], ["categories"], safety=False)
-    db.session.expire_all()
-    assert db.session.get(Meta, "system_map") is None
-    _edited(made["path"], {"categories/meta.json": None})
-    backup.restore(made["name"], ["categories"], safety=False)
-    assert db.session.query(Facet).count() == before[Facet]
-    db.session.query(Route).delete()
-    db.session.commit()
 
 
 def test_objects_learned_no_more_are_counted(knowledge):  # noqa: F811
@@ -72,8 +54,8 @@ def test_objects_learned_no_more_are_counted(knowledge):  # noqa: F811
 
     made = backup.make()
     line = {"database": "gone", "kind": "metric", "name": "nothing_total", "parent": None, "description": "x"}
-    _edited(made["path"], {"dictionary/objects.jsonl": (json.dumps(line) + "\n\n").encode(), "learned/supagent_route.jsonl": None})
-    out = json.dumps(backup.restore(made["name"], ["dictionary", "learned"], safety=False))
+    _edited(made["path"], {"dictionary/objects.jsonl": (json.dumps(line) + "\n\n").encode()})
+    out = json.dumps(backup.restore(made["name"], ["dictionary"], safety=False))
     assert '"not_learned_now": 1' in out and '"objects": 0' in out
 
 
@@ -150,7 +132,7 @@ def test_a_file_brought_from_elsewhere(knowledge):  # noqa: F811
     with zipfile.ZipFile(made["path"]) as z:
         manifest = json.loads(z.read("manifest.json"))
     raw = open(made["path"], "rb").read()
-    assert backup.save_upload(io.BytesIO(raw), "mine.zip")["parts"]["memory"] == 1
+    assert backup.save_upload(io.BytesIO(raw), "mine.zip")["parts"]["notes"] == 1
     for change, words in (({"parts": {}}, "holds no part"), ({"schema": 9999}, "later version")):
         _edited(made["path"], {"manifest.json": {**manifest, **change}})
         with pytest.raises(ValueError, match=words):
@@ -159,3 +141,33 @@ def test_a_file_brought_from_elsewhere(knowledge):  # noqa: F811
         backup.save_upload(io.BytesIO(b"PK nothing"), "mine.zip")
     with pytest.raises(ValueError, match="larger than"):
         backup.save_upload(io.BytesIO(raw), "mine.zip", limit=10)
+
+
+@pytest.mark.parametrize("reason", ("too old", "one too many", "removed by a worker meanwhile"))
+def test_a_restore_never_loses_the_backup_it_puts_back(knowledge, monkeypatch, reason):  # noqa: F811
+    """Seen: a backup of 2 October restored on 25 December. The present state is saved first, that save removes what is too old: the file being restored was gone, and nothing was put back."""
+    from superset.extensions import db
+
+    from supagent.knowledge import backup
+    from supagent.models import Entry
+
+    made = backup.make(by="admin")["path"]
+    old = {"too old": "supagent-knowledge-20260101-010000.zip", "one too many": "supagent-knowledge-20261220-010000-before-restore.zip"}.get(reason, os.path.basename(made))
+    os.rename(made, os.path.join(knowledge["dir"], old))
+    if reason == "too old":                                    # (the newest one is always kept: another one is newer)
+        with open(os.path.join(knowledge["dir"], "supagent-knowledge-20260102-010000.zip"), "wb") as f:
+            f.write(b"x")
+    if reason == "one too many":
+        for i in range(backup.BEFORE_RESTORE):
+            with open(os.path.join(knowledge["dir"], f"supagent-knowledge-2026122{i}-020000-before-restore.zip"), "wb") as f:
+                f.write(b"x")
+    db.session.get(Entry, knowledge["entry"]).content = "changed after the backup"
+    db.session.commit()
+    if reason == "removed by a worker meanwhile":
+        real = backup.make
+        monkeypatch.setattr(backup, "make", lambda **k: (os.remove(os.path.join(knowledge["dir"], old)), real(**k))[1])
+    out = backup.restore(old, ["catalog"], by="admin")
+    db.session.expire_all()
+    assert "error" not in out and db.session.get(Entry, knowledge["entry"]).content == "Sales are PAID orders.", out
+    assert os.path.exists(os.path.join(knowledge["dir"], old)) is (reason != "removed by a worker meanwhile")      # (it can be put back again)
+    assert out["saved_first"] in os.listdir(knowledge["dir"])

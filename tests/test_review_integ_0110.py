@@ -56,20 +56,6 @@ def test_a_yes_no_setting_refuses_a_word_that_says_neither(ctx):
         settings.set_value("llm.verify_tls", None)
 
 
-def test_a_json_setting_keeps_the_shape_of_its_default(ctx):
-    from supagent import settings
-
-    for key, bad in (("llm.extra_headers", "[1]"), ("grafana.rule_labels", '"x"'), ("mcp.servers", "{}")):
-        with pytest.raises(ValueError):
-            settings.set_value(key, bad)
-        assert settings.get(key) == settings.BY_KEY[key].default
-    try:
-        settings.set_value("llm.extra_headers", '{"X-Team": "a"}')
-        assert settings.get("llm.extra_headers") == {"X-Team": "a"}
-    finally:
-        settings.set_value("llm.extra_headers", None)
-
-
 # --------------------------------------------------------------------------------------------- #
 # the command line: a wrong word is said, never a traceback
 # --------------------------------------------------------------------------------------------- #

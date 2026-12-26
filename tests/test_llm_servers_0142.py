@@ -111,15 +111,6 @@ def test_the_model_is_the_first_the_server_lists(server):
         client(server, model="").model  # noqa: B018
 
 
-def test_background_work_goes_on_when_the_priority_cannot_be_read(server, monkeypatch):
-    import supagent.priority as P
-    from supagent.llm import background
-
-    monkeypatch.setattr(P, "wait_for_answers", lambda *a: 1 / 0)
-    with background():
-        assert client(server).chat(ASK)["content"] == "OK"
-
-
 @pytest.mark.parametrize("text, name, args", [
     ("I look.\n<tool_call>\n<function=read>\n<parameter=id>\nD12\n</parameter>\n<parameter=days>\n7\n</parameter>\n</function>\n</tool_call>", "read", {"id": "D12", "days": 7}),
     ("<function=read><parameter=days>seven</parameter></function>", "read", {"days": "seven"}),                       # not the number it should be: as written

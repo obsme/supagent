@@ -1,10 +1,10 @@
-"""Exports of the documentation: pages of Markdown (the Context) as a Word (.docx) or a PDF file, and an image (the
-system map) as a one-page PDF. Written with the standard library only, plus Pillow (Superset ships it) for the image:
+"""Exports of the documentation: pages of Markdown (light/docs.py) as a Word (.docx) or a PDF file, and an image (the
+map) as a one-page PDF. Written with the standard library only, plus Pillow (Superset ships it) for the image:
 nothing to install.
 
-    doc = Document("Context", [Section("Functional", [Page("Billing", "# Billing\\n...", note="AI-written")])])
+    doc = Document("Monitoring", [Section("Dashboards", [Page("Billing", "# Billing\\n...", note="")])])
     to_docx(doc), to_pdf(doc)                                   # bytes: DOCX_MIME, PDF_MIME
-    image_pdf(png_bytes, "System map", note="Exported 2 Oct 2026")
+    image_pdf(png_bytes, "Map", note="Exported 2 Oct 2026")
 
 The Markdown is read once (Markdown -> HTML -> a small block model: headings, paragraphs with bold, italic, code and
 links, lists, tables, code blocks, quotes, rules) and both writers draw that model. The PDF uses the standard fonts
@@ -22,11 +22,8 @@ import zipfile
 import zlib
 from dataclasses import dataclass, field
 from html.parser import HTMLParser
-from typing import Any, Union
+from typing import Any
 from urllib.parse import quote
-
-DOCX_MIME = "application/vnd.openxmlformats-officedocument.wordprocessingml.document"
-PDF_MIME = "application/pdf"
 
 
 # --------------------------------------------------------------------------------------------- #
@@ -108,9 +105,6 @@ class Quote:
 @dataclass
 class Rule:
     pass
-
-
-Block = Union[Heading, Para, ListBlock, Table, Code, Quote, Rule]
 
 
 class _Node:
@@ -1170,48 +1164,6 @@ def _pdf_file(pages: list[_Canvas], title: str,
     out.write(b"trailer\n<< /Size %d /Root %d 0 R /Info %d 0 R >>\nstartxref\n%d\n" % (count + 1, catalog, info, xref))
     out.write(b"%%EOF\n")
     return out.getvalue()
-
-
-def image_pdf(png: bytes, title: str, note: str = "", dpi: float | None = None) -> bytes:
-    """An image (the system map) on one landscape page: A4, or A3 / A2 when the image would shrink by more than
-    30 % on the smaller page (its text unreadable); the title above it, and the note. The image is read at `dpi`
-    (a 2x capture: 192), else at the dpi its PNG says, else at 96."""
-    from PIL import Image
-
-    im = Image.open(io.BytesIO(png))
-    im.load()
-    dpi = (dpi, dpi) if dpi else (im.info.get("dpi") or (96, 96))   # a 2x capture: 192 dpi; else 96 (a screen's)
-    if im.mode in ("RGBA", "LA", "PA") or (im.mode == "P" and "transparency" in im.info):
-        im = im.convert("RGBA")
-        ground = Image.new("RGB", im.size, (255, 255, 255))
-        ground.paste(im, mask=im.split()[-1])
-        im = ground
-    else:
-        im = im.convert("RGB")
-    buf = io.BytesIO()
-    im.save(buf, "JPEG", quality=92, subsampling=0, optimize=True)
-    wpx, hpx = im.size
-    try:
-        per_px = 72.0 / max(48.0, min(600.0, float(dpi[0])))
-    except (TypeError, ValueError, IndexError):
-        per_px = 0.75
-    margin, head = 36.0, (44.0 if note else 30.0)
-    for pw, ph in ((841.89, 595.28), (1190.55, 841.89), (1683.78, 1190.55)):     # A4, A3, A2 landscape
-        aw, ah = pw - 2 * margin, ph - 2 * margin - head
-        scale = min(aw / (wpx * per_px), ah / (hpx * per_px), 2.0)
-        if scale >= 0.7:                               # its text still readable: this page is large enough
-            break
-    dw, dh = wpx * per_px * scale, hpx * per_px * scale
-    page = _Canvas(footer=False, size=(pw, ph))
-    label = _ansi(" ".join((title or "").split()))
-    page.text(margin, ph - margin - 14, label, "F2", 15.0, INK)
-    if note:
-        page.text(margin, ph - margin - 30, _ansi(" ".join(note.split())), "F3", 9.5, MUTED)
-    x = (pw - dw) / 2
-    y = margin + (ah - dh) / 2
-    page.images.append(("Im1", wpx, hpx, buf.getvalue()))
-    page.ops.append(b"q %s 0 0 %s %s %s cm /Im1 Do Q" % (_n(dw), _n(dh), _n(x), _n(y)))
-    return _pdf_file([page], title or "Image")
 
 
 # --------------------------------------------------------------------------------------------- #

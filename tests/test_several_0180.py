@@ -247,7 +247,7 @@ def test_what_is_computed_comes_from_the_words(data):  # noqa: F811
     share = [{"name": "failure rate", "formula": "100 \u00d7 A / B"}]
     every = one("all runs")
     llm = Talk(told(FAILED, every, compute=share))
-    assert fill(data, llm, "failed runs as a percentage of all runs")[1].formulas == [("failure rate", "100 * A / B")] and "fill in compute" in llm.asked[0][0][1]["content"]
+    assert fill(data, llm, "failed runs as a percentage of all runs")[1].formulas == [("failure rate", "100 * A / B")] and "It asks for a result between figures" in llm.asked[0][0][1]["content"]
     assert fill(data, Talk(told(FAILED, every, compute=share)), "failed runs and all runs")[1].formulas == []                      # nobody asked for it
     assert fill(data, Talk(told(FAILED, every, compute=[{"name": "x", "formula": "A + Z"}, "no", {"formula": "A"}])), "ratio of failed runs to all runs")[1].formulas == [("failed runs / all runs", "100 * A / B")]
 
@@ -289,7 +289,7 @@ def answer(readings, p, q="", french=False, lost=(), w=None):
 
 def test_two_sources_are_joined_on_the_name_of_the_server():
     text, table = answer([reading("failed jobs", {"srv-a.example.net": 9.0, "SRV-B": 4.0, "None": 7.0}), reading("CPU", {"srv-a:9100": 60.0, "srv-b": 20.0, "srv-c": 99.0}, "percent", False)], plan("failed jobs", "CPU", by="NODE_NAME"))
-    assert text.startswith("**srv-a.example.net** is first for failed jobs: **9**; CPU 60") and "| Node name | Failed jobs | CPU |" in text
+    assert text.startswith("**srv-a.example.net** has the most failed jobs: **9**; CPU 60") and "| Node name | Failed jobs | CPU |" in text
     assert "srv-c" not in text and "| (empty) | 7 | \u2013 |" in text and text.index("SRV-B") < text.index("(empty)")          # its CPU alone answers nothing; no name comes last
     assert table["columns"] == ["node name", "failed jobs", "CPU"] and table["rows"][0][:2] == ["srv-a.example.net", "9"]
 
@@ -299,13 +299,28 @@ def test_a_missing_name_is_zero_for_a_count_only():
     assert "| DE | 2 | 0 | \u2013 |" in text
 
 
+def test_a_name_that_a_source_does_not_have_is_no_zero(data, monkeypatch):  # noqa: F811
+    """Seen: "HTTP errors and failed jobs per application": 0 HTTP errors for an application that no web server serves."""
+    from supagent.light import several
+
+    p = plan("failed jobs", "HTTP errors", by="app", held=[["RISK", "PNL", "SHOP"], ["SHOP", "web-1.example.net:9100"]])
+    text, _t = answer([reading("failed jobs", {"RISK": 30.0, "PNL": 10.0, "SHOP": 2.0}), reading("HTTP errors", {})], p)
+    assert "| RISK | 30 | \u2013 |" in text and "| SHOP | 2 | 0 |" in text and "that source has nothing of this name; it is no 0" in text, text
+    text, _t = answer([reading("failed jobs", {"RISK": 30.0}), reading("HTTP errors", {})], plan("failed jobs", "HTTP errors", by="app", held=[["RISK"], []]))      # (its names are not all known)
+    assert "| RISK | 30 | 0 |" in text and "no 0" not in text, text
+    monkeypatch.setattr(several, "known_values", lambda ident, key, how: [key, "x"])
+    two = [(data.index.id, ["ZONE"], {"agg": "count"}), (data.metric.id, ["belt"], {"agg": "count"})]      # (no record of a thing is none of them)
+    assert several.names_held(two, plan("runs", "stops", by="ZONE")) == [[], ["belt", "x"]]
+    assert several.names_held(two[1:], plan("stops", by="belt")) == [] and several.names_held(two, plan("runs", "stops", by="@day")) == []
+
+
 def test_two_dates_in_one_table():
     from supagent.light import several
 
     other = several.Window(NOW - 8 * DAY, NOW - 7 * DAY, "last week")
     p = plan("failed jobs", by="app", other=other)
     text, _t = answer([reading("failed jobs", {"RISK": 30.0, "PNL": 10.0}), reading("failed jobs", {"RISK": 20.0, "OLD": 5.0}, at="last week")], p)
-    assert "**RISK** is first for failed jobs: **30** (+50%, compared with last week)." in text and "In all: failed jobs **40** (yesterday), 25 (last week), **+60%**." in text
+    assert "**RISK** has the most failed jobs: **30** (+50%, compared with last week)." in text and "In all: failed jobs **40** (yesterday), 25 (last week), **+60%**." in text
     assert "| App | Yesterday | Last week | Change |" in text and "| PNL | 10 | 0 | new |" in text and "| OLD | 0 | 5 | -100% |" in text
     text, _t = answer([reading("failed jobs", {"RISK": 30.0, "PNL": 10.0}), reading("failed jobs", {"RISK": 40.0, "PNL": 5.0})], p, "which app increased the most?")
     assert text.startswith("**PNL** has the biggest increase of failed jobs: **+5**, from 5 (")
@@ -323,7 +338,7 @@ def test_a_rate_over_two_dates_is_said_in_points():
     other = several.Window(NOW - 8 * DAY, NOW - 7 * DAY, "last week")
     p = plan("failed", "all", by="app", other=other, formulas=[("failure rate", "100 * A / B")])
     text, _t = answer([reading("failed", {"A1": 5.0, "B1": 8.0}), reading("all", {"A1": 50.0, "B1": 200.0}), reading("failed", {"A1": 4.0, "B1": 8.0}), reading("all", {"A1": 50.0, "B1": 200.0})], p)
-    assert text.startswith("**A1** is first for failure rate: **10%** (+2 pts, compared with last week); failed 5, all 50.") and "| B1 | 8 | no change | 200 | no change | 4% | no change |" in text
+    assert text.startswith("**A1** has the highest failure rate: **10%** (+2 pts, compared with last week); failed 5, all 50.") and "| B1 | 4% | no change | 8 | no change | 200 | no change |" in text
     text, _t = answer([reading("orders", {"": 100.0}), reading("refunds", {"": 30.0}), reading("orders", {"": 90.0}), reading("refunds", {"": 30.0})], plan("orders", "refunds", other=other, formulas=[("net", "A - B")]))
     assert text.startswith("**Net**: **70** (yesterday), 60 (last week): **+17%**.") and "| orders | 100 | 90 | +11% |" in text
     text, _t = answer([reading("orders", {"": 100.0}), reading("refunds", {"": 30.0})], plan("orders", "refunds", formulas=[("net", "A - B")]))
@@ -332,7 +347,7 @@ def test_a_rate_over_two_dates_is_said_in_points():
 
 def test_a_total_beside_a_table_and_used_in_it():
     text, _t = answer([reading("jobs", {"RISK": 30.0, "PNL": 10.0}), reading("capacity", {"": 80.0}, None, False)], plan("jobs", "capacity", by="app", formulas=[("part", "100 * A / B")]))
-    assert "| RISK | 30 | 37.5% |" in text and "**Capacity**, for all together (nothing in it says which app): **80**." in text
+    assert "| RISK | 37.5% | 30 |" in text and "**Capacity**, for all together (nothing in it says which app): **80**." in text
 
 
 def test_day_by_day_side_by_side_with_the_other_week():
@@ -344,7 +359,7 @@ def test_day_by_day_side_by_side_with_the_other_week():
     text, _t = answer([reading("orders", days, window=w), reading("orders", {f"2026-09-{d}": 10.0 for d in (14, 15, 16, 17)}, window=other)], p, w=w)
     assert "| Mon 21/09 | 21 | 10 | +110% |" in text and "| Thu 24/09 (until 23:30) | 24 | 10 | +140% |" in text and "Orders: highest **Wed 23/09** (23), lowest **Mon 21/09** (21)." in text
     text, _t = answer([reading("orders", days, window=w), reading("CPU", {k: 5.0 for k in days}, "percent", False, window=w)], plan("orders", "CPU", by="@day"), "did the orders follow the CPU?", w=w)
-    assert "is not computed" in text and "CPU: highest" not in text                                                                                                       # (it never moved)
+    assert "too few points to say whether one follows" in text and "CPU: highest" not in text                                                                                                       # (it never moved)
     hours = {f"2026-09-24 {h:02d}:00": 1.0 * h for h in range(3)}
     text, _t = answer([reading("commandes", hours, window=w)], plan("commandes", by="@hour"), french=True, w=several.Window(dt.datetime(2026, 9, 24), dt.datetime(2026, 9, 24, 3), "x"))
     assert "| Heure | Commandes |" in text and "| jeu 24/09 02:00 | 2 |" in text and "au plus haut **jeu 24/09 02:00** (2)" in text
@@ -355,21 +370,21 @@ def test_what_was_not_read_not_found_or_cut_is_said():
 
     late = reading("CPU", {}, "percent", False, status="late", reason="not read within 30 seconds")
     text, _t = answer([reading("jobs", {f"A{n:02d}": 50.0 - n for n in range(20)}, full=False, lines=[Line("A03", value=47, usual=10, change=370.0, verdict="high")]), late], plan("jobs", "CPU", by="app"), lost=["the weather", "the weather", ""])
-    assert "5 more are in" in text and "**Not answered: \u201cthe weather\u201d**" in text and "Not read: CPU" in text and "more than 500 names" in text
+    assert "5 more in" in text and "**Not answered: \u201cthe weather\u201d**" in text and "Not read: CPU" in text and "more than 500 names" in text
     assert "| A03 | 47 (**+370%**) |" in text and "**Unusual**: A03, jobs (+370%)." in text
     text, _t = answer([late], plan("CPU"))
     assert text.startswith("Not read: CPU")
     text, _t = answer([reading("jobs", {"": 4.0}, lines=[Line("", value=4, usual=2, change=100.0, verdict="high")])], plan("jobs"))
     assert text == "- **Jobs**: **4**, usually 2 (**+100%**)"
     text, _t = answer([reading("jobs", {"A": 1.0, "B": 2.0})], plan("jobs", by="app", lowest=True), french=True)
-    assert text.startswith("**A** est le plus bas pour jobs: **1**.")
+    assert text.startswith("**A** a le moins de jobs: **1**.")
 
 
 # --------------------------------------------------------------------------- the whole question
 def test_two_figures_of_one_index_per_robot(data, monkeypatch):  # noqa: F811
     llm = Talk(told(FAILED, LONG, by="ROBOT"))
     text, trace, agent = _ask(monkeypatch, "failed runs and average duration per robot", llm)
-    assert text.startswith("**robot-3** is first for failed runs: **216**; average duration 104.5 s.") and "| robot-1 | 24 | 104.5 s |" in text and agent.calls == 1
+    assert text.startswith("**robot-3** has the most failed runs: **216**; average duration 104.5 s.") and "| robot-1 | 24 | 104.5 s |" in text and agent.calls == 1
     assert "| robot-3 | 216 (**+200%**) |" in text and "**Unusual**: robot-3, failed runs (+200%)." in text and "Source: documents in parcel-runs where STATUS = FAILED by ROBOT" in text
     steps = {t["tool"]: t for t in trace}
     assert steps["plan"]["args"]["plan"]["names"] == ["failed runs", "average duration"] and steps["read_metric"]["table"]["rows"][0][0] == "robot-3"
@@ -438,7 +453,7 @@ def test_a_reason_is_asked_of_the_llm_over_the_figures(data, monkeypatch):  # no
     text, _t, agent = _ask(monkeypatch, "explain the failed runs and the average duration per robot", llm)
     assert text.startswith("robot-3 failed 216 times.") and "| robot-3 | 216" in text and agent.calls == 2 and "| robot-3 | 216" in llm.asked[1][0][1]["content"]
     text, _t, _a = _ask(monkeypatch, "explain the failed runs and the average duration per robot", Talk(RuntimeError("away")))      # (asked before: one call only)
-    assert text.startswith("**robot-3** is first") and "| robot-3 | 216" in text
+    assert text.startswith("**robot-3** has the ") and "| robot-3 | 216" in text
 
 
 def test_the_llm_is_away_or_finds_nothing_the_question_goes_on(data, monkeypatch):  # noqa: F811
@@ -485,11 +500,13 @@ def test_the_words_that_are_values_are_never_forgotten(data):  # noqa: F811
 
     some = cards(data, "failed runs of the robots")
     form_ = {"source": "S1", "calculate": "count", "by": "ROBOT"}
-    got = asking.plan(Talk({"content": json.dumps(form_)}), "robots with the most failures", some, [], "yesterday")
-    assert got[0]["measure"][2]["only"] == [["STATUS", "=", ["FAILED"]]] == got[0]["only"]                       # one field has the word: put in, no second call
-    llm = Talk({"content": json.dumps({"source": "S1", "calculate": "average", "field": "DURATION_S"})}, {"content": json.dumps({"source": "S1", "calculate": "average", "field": "DURATION_S", "only": ["STATUS=FAILED"]})})
-    got = asking.plan(llm, "average duration of the failed runs", some, [], "yesterday")
-    assert got[0]["only"] == [["STATUS", "=", ["FAILED"]]] and "The question says \u201cfail\u201d: STATUS=FAILED" in llm.asked[1][0][-1]["content"]
+    first = lambda llm, q: asked_of(llm, q, some)[0][0][0]  # noqa: E731
+    from tests.test_asking_0150 import fill as asked_of
+
+    assert first(Talk(told(one("x"), by="ROBOT")), "robots with the most failures")[2]["only"] == [["STATUS", "=", ["FAILED"]]]                       # one field has the word: put in, no second call
+    mean = {"calculate": "average", "field": "DURATION_S"}
+    llm = Talk(told(one("x", **mean)), told(one("x", **mean, only=["STATUS=FAILED"])))
+    assert first(llm, "average duration of the failed runs")[2]["only"] == [["STATUS", "=", ["FAILED"]]] and "The question says \u201cfail\u201d: STATUS=FAILED" in llm.asked[1][0][-1]["content"]
     assert asking.completed("runs by status that failed", [asking.checked({**form_, "by": "STATUS"}, some)]) == ""                       # it is the split
     llm = Talk(told(one("runs"), LONG), told(FAILED, LONG))
     measures, _p, _l = fill(data, llm)
@@ -657,6 +674,7 @@ def test_a_question_asked_before_needs_no_llm(data, monkeypatch):  # noqa: F811
 
     db.session.query(Known).delete()
     db.session.commit()
+    monkeypatch.setattr(known, "keep_figure", lambda *_a, **_k: "")      # (the whole question alone; the figures: test_book_0190)
     quiet = Talk(RuntimeError("never asked"))
     first, trace, agent = _ask(monkeypatch, "how many failed runs per robot yesterday?", Talk(told_one := {"content": json.dumps({"source": "S1", "calculate": "count", "only": ["STATUS=FAILED"], "by": "ROBOT"})}))
     assert agent.calls == 1 and db.session.query(Known).count() == 1
@@ -762,7 +780,6 @@ def test_a_program_gets_a_row_for_each_figure_with_its_dates(data, monkeypatch):
     from supagent.light import agent as A
 
     monkeypatch.setattr(llm, "LLM", lambda: Talk(told(FAILED, LONG, by="ROBOT")))
-    monkeypatch.setattr(A, "_now", lambda: NOW, raising=False)
     got = api.ask("admin", "compare the failed runs and the average duration per robot of yesterday with last Monday")
     rows = got["data"]["rows"]
     assert {r["of"] for r in rows} >= {"failed runs", "average duration"} and all(r["period"] and r["name"].startswith("robot-") for r in rows), got
@@ -821,7 +838,7 @@ def test_taught_figures_in_a_longer_question_need_no_llm(routes, data, monkeypat
     text, trace, agent = _ask(monkeypatch, "compare the failed parcels of yesterday with last Monday", quiet())
     assert agent.calls == 0 and "Monday 21 September" in text, text
     text, _t, agent = _ask(monkeypatch, "which robot has the least failed parcels and what is its run time yesterday?", quiet())
-    assert agent.calls == 0 and "is the lowest" in text, text
+    assert agent.calls == 0 and "has the fewest" in text or "has the lowest" in text, text
     # one of them is known, the LLM reads the other one only
     llm = Talk(told(one("scans", only=["STATUS=SUCCESS"]), by="ROBOT"))
     text, _t, agent = _ask(monkeypatch, "failed parcels and scans that succeeded per robot yesterday", llm)
@@ -946,7 +963,7 @@ def test_things_ranked_by_a_figure_are_the_lines(data, monkeypatch):  # noqa: F8
 
 def test_a_rank_is_no_figure_that_nobody_holds(data, monkeypatch):  # noqa: F811
     text, _t, _a = _ask(monkeypatch, "top 2 robots by failed runs and their average duration yesterday", Talk(told(one("top 2 servers", source="none"), FAILED, LONG, by="ROBOT")))
-    assert "Not answered" not in text and text.count("| robot-") == 2 and "All the figures read" in text, text
+    assert "Not answered" not in text and text.count("| robot-") == 2 and "more in the details" in text, text
 
 
 def test_who_lost_the_most_is_the_lowest_total():
@@ -1154,7 +1171,7 @@ def test_hours_are_not_asked_of_dates_without_hours():
     assert text.startswith("The dates of this source have no hours: one line per day.") and "| Tue 22/09 | 795 |" in text and "00:00" not in text, text
 
 
-def test_a_word_of_the_field_of_one_figure_does_not_limit_the_other():
+def test_a_word_of_the_field_of_one_figure_does_not_limit_the_other(ctx):
     from supagent.light import asking, several
 
     card = asking.Card("S1", "index", 1, "returns", 1, fields={"REFUND_EUR": "number", "STATUS": "word", "REASON": "word"}, idents={"REFUND_EUR": 2, "STATUS": 3, "REASON": 4}, values={"STATUS": ["REFUNDED", "OPEN"], "REASON": ["SIZE"]})
@@ -1210,7 +1227,7 @@ def test_each_hour_has_one_line_and_after_the_last_record_nothing_is_known():
     text, _t = several.answer([a, b], several.Plan(["runs", "parcels"], "@hour"), w, "runs and parcels per hour", False)
     rows = [x for x in text.splitlines() if x.startswith("| Wed")]
     assert rows == ["| Wed 23/09 00:00 | 3 | 9 |", "| Wed 23/09 01:00 | 0 | 8 |", "| Wed 23/09 02:00 | 5 | 0 |", "| Wed 23/09 03:00 | 0 | \u2013 |", "| Wed 23/09 04:00 | 0 | \u2013 |", "| Wed 23/09 05:00 | 1 | \u2013 |"], text
-    assert "Parcels: highest **Wed 23/09 00:00** (9), lowest **Wed 23/09 02:00** (0)." in text
+    assert "Parcels: **17** in all; highest **Wed 23/09 00:00** (9), lowest **Wed 23/09 02:00** (0)." in text
 
 
 def test_the_longest_is_not_asked_of_a_histogram(monkeypatch, ctx):
@@ -1228,30 +1245,22 @@ def test_the_longest_is_not_asked_of_a_histogram(monkeypatch, ctx):
 def test_half_of_a_question_is_never_answered_in_silence(data, monkeypatch):  # noqa: F811
     from tests.test_asking_0150 import form
 
-    none = told(one("x", source="none"))
-    text, _t, _a = _ask(monkeypatch, "average and maximum duration of the parcel runs yesterday", Talk(none, form(source="S1", calculate="average", field="duration_s")))
-    assert "**Not answered: \u201cmaximum duration\u201d**. Ask it alone" in text and text.startswith("Average of"), text
-    text, _t, _a = _ask(monkeypatch, "parcel runs by robot yesterday compared with the day before", Talk(none, form(source="S1", calculate="count", by="ROBOT")))
-    assert "**Not compared with" in text, text
-
-
-def test_what_is_left_out():
-    from supagent.light import several
-    from supagent.light.agent import LightAgent
-
-    some = [("average duration", ["duration"]), ("maximum duration", ["duration"]), ("cpu", ["cpu"])]
-    assert several.left_out(some, [(1, [], {"agg": "max"})], [{"duration"}], LightAgent._aggregate) == ["average duration", "cpu"]
-    assert several.left_out(some[:1], [(1, [], "avg")], [{"parcel"}], LightAgent._aggregate) == ["average duration"] and several.left_out([("top 5 servers", ["server"])], [], [], LightAgent._aggregate) == []
+    average = form(source="S1", calculate="average", field="duration_s")
+    text, _t, _a = _ask(monkeypatch, "average and maximum duration of the parcel runs yesterday", Talk(average))
+    assert "**Not answered: \u201cmaximum duration" in text and "**Average duration**" in text, text
+    text, _t, agent = _ask(monkeypatch, "average and maximum duration of the parcel runs yesterday", Talk(told(one("x", source="none"))))
+    assert "duration" in text and "parcel-runs" in text and " s" not in text and not agent.read, text                 # none says it: no other figure instead
 
 
 def test_what_was_right_the_first_time_is_kept(ctx, monkeypatch):
     from supagent.light import several
 
-    turns = iter([((["figure"], None, []), "one: is not right"), (None, "broken")])
+    mine = ((1, [], {"agg": "count", "only": []}), None)
+    turns = iter([(([mine], several.Plan(["x"]), []), "one: is not right"), (None, "broken")])
     monkeypatch.setattr(several, "_checked", lambda *_a: next(turns))
     llm = NS(form=lambda *_a: told(one("x")), last_usage=None, timeout=1)
     monkeypatch.setattr("supagent.llm.bounded", lambda *_a: __import__("contextlib").nullcontext())
-    assert several.fill(llm, "q", [], [], [], "", [])[0] == ["figure"]
+    assert several.fill(llm, "q", [], [], [], "", [])[0] == [mine]
 
 
 def test_the_field_the_question_names_is_on_the_card(data):  # noqa: F811
@@ -1299,7 +1308,7 @@ def test_leaving_something_out_is_never_turned_into_counting_it_alone(q, value):
     assert m[2]["only"] == [["C", "!=", [value]]] and several.who_has_none(q) is None
 
 
-def test_the_part_of_each_in_the_total():
+def test_the_part_of_each_in_the_total(ctx):
     from supagent.light import asking, several
     from supagent.light.reading import Reading
     from supagent.light.window import Window
@@ -1313,7 +1322,7 @@ def test_the_part_of_each_in_the_total():
     w = Window(dt.datetime(2026, 9, 21), dt.datetime(2026, 9, 24), "this week")
     a, b = (Reading("data", "", "", "x", called="failures", every=e, adds=True, window=w) for e in ({"DATA": 30.0, "INFRA": 10.0}, {"DATA": 5.0, "INFRA": 5.0}))
     text, _t = several.answer([a], plan, w, q, False)
-    assert text.startswith("**DATA** is first for part of all failures: **75%**; failures 30.") and "| INFRA | 10 | 25% |" in text, text
+    assert text.startswith("**DATA** has the highest part of all failures: **75%**; failures 30.") and "| INFRA | 25% | 10 |" in text, text
     plan.other = Window(dt.datetime(2026, 9, 14), dt.datetime(2026, 9, 17), "last week")
     assert "+25 pts" in several.answer([a, b], plan, w, q, False)[0]
 
@@ -1343,21 +1352,51 @@ def test_the_rules_are_shown_in_the_notation_of_the_form():
     assert asking.as_form(["- Orders: CHANNEL <> 'TEST' and STATUS = 'IN PROGRESS'"]) == ["- Orders: CHANNEL!=TEST and STATUS=IN PROGRESS"]
     assert asking.as_form(["- Revenue: STATUS IN ('PAID', 'DELIVERED'), KIND not in (\"A\",\"B\")", 'the "late" ones']) == ["- Revenue: STATUS=PAID|DELIVERED, KIND!=A|B", 'the "late" ones']
     assert asking.as_form(["- Not a rule: the team's own (a > 5)"]) == ["- Not a rule: the team's own (a > 5)"]
-    assert "CHANNEL!=TEST" in asking.message("orders", [], ["- Orders: CHANNEL <> 'TEST'"], "today")
 
 
-def test_a_form_that_never_ends_is_asked_once_more_then_said(data, monkeypatch):  # noqa: F811
+def test_a_slow_llm_is_waited_for_and_never_asked_twice(data, monkeypatch):  # noqa: F811
+    """Measured on 870 forms: one try in thirteen was stopped at 25 s and asked again, on a server that other people had made slow."""
     from supagent.llm import LLMError
 
-    late, q = LLMError("LLM x: no answer within 25.0 s"), "failed runs and average duration by robot yesterday"
-    right = told(FAILED, LONG, by="ROBOT")
-    measures, _plan, _lost = fill(data, Talk(late, right))
-    assert len(measures) == 2
+    late, q = LLMError("LLM x: no answer within 90 s"), "failed runs and average duration by robot yesterday"
+    llm = Talk(late, told(FAILED, LONG, by="ROBOT"))
     with pytest.raises(LLMError):
-        fill(data, Talk(late, late))
-    text, _t, agent = _ask(monkeypatch, q, Talk(late, late, "never asked"))
+        fill(data, llm)
+    assert len(llm.answers) == 1                                # (the second answer was never asked for)
+    text, _t, agent = _ask(monkeypatch, q, Talk(late, "never asked"))
     assert text.startswith("**The LLM did not answer in time**") and "found no" not in text and "did not answer in time" in agent.route["said"], text
-    assert "robot-" in _ask(monkeypatch, q, Talk(late, right))[0]
+
+
+def test_a_form_that_never_ends_is_asked_again_shorter(data):  # noqa: F811
+    """A model that got lost is known by its length, not by the clock."""
+    right = told(FAILED, LONG, by="ROBOT")
+
+    class Lost(Talk):
+        def form(self, messages, tool, tokens, example=""):
+            self.seen = getattr(self, "seen", []) + [(messages[-1]["content"], tokens)]
+            self.last_finish = "length" if len(self.seen) == 1 else "stop"
+            return super().form(messages, tool, tokens, example)
+    llm = Lost({"content": '{"figures":[{"name":"failed failed failed'}, right)
+    assert len(fill(data, llm)[0]) == 2
+    (first, a), (second, b) = llm.seen
+    assert a == b <= 400 and second.startswith(first) and "nothing else" in second      # the same question, and no broken form given back to it
+
+
+def test_the_form_has_the_time_that_is_left(data, monkeypatch):  # noqa: F811
+    """A program that must answer in 50 s, or a person who waits: the first try has it all, and what is read afterwards has its share."""
+    from types import SimpleNamespace as NS
+
+    from supagent.light import several
+
+    class Timed(Talk):
+        def form(self, *a, **k):
+            self.had = getattr(self, "had", []) + [self.cfg.timeout]
+            return super().form(*a, **k)
+    for seconds, most in ((None, several.SECONDS), (31.0, 31.0), (1.0, 5.0)):
+        llm = Timed(told(FAILED, LONG, by="ROBOT"))
+        llm.cfg = NS(timeout=900)
+        several.fill(llm, "failed runs and average duration by robot yesterday", cards(data), [], [], "yesterday", [], **({} if seconds is None else {"seconds": seconds}))
+        assert most - 2 < llm.had[0] <= most and llm.cfg.timeout == 900
 
 
 def test_the_source_line_of_a_metric_says_of_whom():
@@ -1376,13 +1415,11 @@ def test_several_figures_in_the_chat_itself(data, monkeypatch):  # noqa: F811
     from superset.extensions import db
 
     from supagent import runner
-    from supagent.governed import pipeline
     from supagent.light import agent as A
     from supagent.models import Conversation, Message
 
-    real = pipeline.make_agent
-    monkeypatch.setattr(pipeline, "make_agent", lambda *a, **k: A.LightAgent("admin", llm=Talk(told(FAILED, LONG, by="ROBOT")), on_step=k.get("on_step"), should_stop=k.get("should_stop")))
-    assert callable(real)
+    real = A.LightAgent
+    monkeypatch.setattr(A, "LightAgent", lambda *a, **k: real("admin", **{**k, "llm": Talk(told(FAILED, LONG, by="ROBOT"))}))
     from superset.extensions import security_manager
 
     c = Conversation(user_id=security_manager.find_user("admin").id, title="t")
@@ -1427,7 +1464,8 @@ def test_what_the_team_taught_is_told_with_a_question_about_several_figures(data
     assert [r.words for r in routing.said_in("ratio of failed parcel runs to all parcel runs")] == [["failed runs"]]
     assert routing.said_in("how is production?") == []
     llm = Talk(told(FAILED, one("all runs"), by="ROBOT"))
-    _ask(monkeypatch, "ratio of failed parcel runs to all parcel runs by robot yesterday", llm)
+    got = _ask(monkeypatch, "ratio of failed parcel runs to all parcel runs by robot yesterday", llm)
+    assert llm.asked, got                                     # (failed once in twenty full runs, 2026-12-25: what it answered was not shown)
     assert 'questions about "failed runs" are asked of the index parcel-runs, calculate = count, where STATUS=FAILED|SUCCESS' in llm.asked[0][0][-1]["content"]
 
 

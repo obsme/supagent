@@ -136,33 +136,3 @@ def one_table_each(conn: Any, objects: dict[str, str], families: dict[str, list[
     return {o: i for o, i in objects.items() if o not in dropped}, said
 
 
-def lines(st: dict[str, Any], name: str) -> list[str]:
-    """What the agent is told of the container of a table: a data stream, an alias on several indices, its other
-    names, the aliases on a part of it."""
-    q = lambda n: f'"{n}"'  # noqa: E731
-    out = []
-    ds = st.get("data_stream")
-    if ds:
-        gone = (f"; its generations before {ds['gone_before']:06d} were deleted (retention): no data before its first "
-                f"document") if ds.get("gone_before") else ""
-        out.append(f"a data stream: its documents are in {ds['backing']} hidden backing indices, rolled over "
-                   f"({ds['first']} .. {ds['latest']}){gone}; query {q(name)}, it reads them all (never a backing index)")
-    al = st.get("alias")
-    if al and al.get("indices", 0) > 1:
-        out.append(f"an alias on {al['indices']} indices ({al['first']} .. {al['latest']}): {q(name)} reads them all")
-    names = [n["name"] for n in st.get("names") or []]
-    if names:
-        out.append(f"the same documents as {', '.join(q(n) for n in names)} (other names of this table: count once, "
-                   f"never add them)")
-    for p in st.get("parts") or []:
-        since = f" from {p['from']}" if p.get("from") else ""
-        which = "the newest" if p.get("newest") else "some"
-        out.append(f"{q(p['name'])} is an alias on only {len(p['indices'])} of its {p['of']} indices ({which}: "
-                   f"{', '.join(p['indices'][-2:])}): {p['docs']:,} documents{since}, not the history: count and "
-                   f"compare on {q(name)}")
-    return out
-
-
-def other_names(st: dict[str, Any]) -> set[str]:
-    """The names a table is also reached by (its other names, the aliases on a part of it)."""
-    return {n["name"] for n in st.get("names") or []} | {p["name"] for p in st.get("parts") or []}

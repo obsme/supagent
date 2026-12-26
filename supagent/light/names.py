@@ -68,7 +68,7 @@ def _of_label(conn: Any, name: str, metrics: list[str], now_ms: int) -> tuple[li
 def _of_field(database: Any, index: str, name: str, source_id: int, moment: dt.datetime) -> tuple[list[str], int]:
     from supagent.light.measures import _ident
     from supagent.models import KObject
-    from supagent.tools import _run
+    from supagent.sources import _run
 
     row = db.session.query(KObject.stats).filter_by(source_id=source_id, kind="index", name=index).first()
     t = ((row[0] if row else None) or {}).get("time_field")
@@ -80,10 +80,10 @@ def _of_field(database: Any, index: str, name: str, source_id: int, moment: dt.d
 
 def read(source_id: int, database: Any, until: float, progress: Any = None) -> dict[str, Any]:
     """Reads and keeps them for one database; {} when nothing was cut. One that fails is said, the others go on."""
-    from supagent.agent import now
+    from supagent.common import now
     from supagent.light.reading import _short
     from supagent.models import Names
-    from supagent.tools import _promagg_connection
+    from supagent.sources import _promagg_connection
 
     labels, fields = wanted(source_id)
     todo: list[tuple[str, str, str]] = [("label", "", n) for n in labels] if database.backend == "promagg" else [("field", p, n) for p, n in fields]

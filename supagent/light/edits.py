@@ -29,7 +29,7 @@ from typing import Any, Iterable
 import yaml
 from superset import db
 
-from supagent.knowledge.resolve import norm
+from supagent.knowledge.words import norm
 from supagent.light.evidence import HAND, Proof
 
 log = logging.getLogger(__name__)
@@ -1017,7 +1017,7 @@ def asked_with(values: Iterable[str], viewer: Any) -> list[tuple[int, list[str],
 
 def checks(ref: str, username: str, seconds: float | None = None) -> list[dict[str, Any]]:
     """The metrics set for a thing, read now for it alone, each against its usual; [] when none is set."""
-    from supagent.agent import now
+    from supagent.common import now
     from supagent.light import entities as E
     from supagent.light import say, setting
     from supagent.light import window as W

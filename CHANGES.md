@@ -1,5 +1,212 @@
 # Changes
 
+## 0.19.1 — 2026-12-26
+
+**The figure of one question given to the next person is corrected; one short question back when a word is not known here.** Same tables (v24), same settings: from any version, install the wheel on every host, `superset supagent init` once, restart.
+
+**Fixed: a figure of one question given to the next person (0.19.0)**
+
+* After *how many orders this week in France?*, the next *how many orders yesterday?* could be of France only, with nothing but the line *Source* to say it. What is kept for everybody holds no condition of one question any more, and what an older
+  version kept so is not used again.
+* A percentage against a period that the source holds only in part (the data begin on the 18th of last month: *this month against last month: +166 %*) is not given any more: the answer says from which day the source has records. So does a period that
+  begins before the data.
+* *Is any server down?* and *how many servers are down?* are of the servers that did not answer; they gave everything that had gone wrong. *What is new?* was limited to the records whose status is NEW.
+* *Is the database fine?*, when its source has no record in the period, is no *nothing unusual* any more: *no record, nothing says how it goes*, with the day of the last one.
+* **A region, a country or a zone in small letters is applied** (*failed runs in emea*): next to a status it was dropped, and the answer was of all the regions.
+* **What an answer is not limited to is said before the figure**, no more under it: *Not limited to SHOP: nothing in these figures says which one it is*.
+* With no LLM configured, a question with an unknown word stopped with an error.
+
+**Asked back, once, when a word or a name is not known here**
+
+* A word that nothing here has (*voyages*) is looked for among what is measured. One thing it can be: it is read so, and the first lines say which. Several: *which one?*, one click each. The choice is known afterwards, for everybody, and can be changed in
+  *Teach*. A report never waits for an answer.
+* **The choices look like links** (they were grey, like a comment).
+* **Every question back has buttons**: the names that can be meant, what can be asked instead of what it cannot do. The tools API and the MCP server give the same choices as whole questions.
+* A part of a name (*is the DAILY_PNL report out?*, when the data say DAILY_PNL_OFFICIAL) is read as the whole name, and the answer says so; several names have it: *which one?* It was lost, and everything was read.
+* *And the pending ones?*, when the records just read have no such state: the states that they do have, one click each. Another source with this word was read in their place.
+* Two indices have the records asked (*the failed jobs*): the answer is of one, and the same question of the other is the first suggestion under it.
+
+**Questions**
+
+* **As people write names**: *new york*, *north sea*, *srv west 9*, *France*, *German orders* are NEW_YORK, NORTH_SEA, srv-west-009, FR and DE when your data have these values.
+* **Limits in words**: *are the servers overloaded?*, *is srv-3 full?*, *did we run out of licences?*, *which pool is close to its limit?* are answered by yes or no and by names, each one at its highest moment: an average hides a peak.
+* **Which servers went above 90% CPU?**, *when will srv-3 be full?*, *all the failures of yesterday* are read by the program: one second, and the same answer each time. The *90%* of a limit made the LLM look for a share.
+* *Still running for more than 5 hours*: those that began before. When the source writes one line for each change of status, its *RUNNING* lines stay after the end: the answer says that it cannot know, no more 300,000 jobs that run.
+* *Failed twice on the same day*, *three times in a row*: when the figure does not hold it, the first line says so. *Average number of items per order* is one number, no list of forty orders.
+* *Are there late reports?*, *did any job fail?* begin with yes or no, before how many. *The last 10 trades*, of dates without hours: the order within a day is said not to be known.
+* *Since when?* after the state of a server that is as usual asks back: of which of its figures?
+* **Is it out? Did it finish?**, of one report or one job by its name (*is the DAILY_PNL report out?*, *was it delivered?*, *did VAR finish last night?*): yes or no, when, how much later than usual, and its last status. A run that ended and
+  failed is a *no*; when the last one is of another day, the answer says *nothing today yet*. It was *Normal: nothing unusual*, on a day the report was late. No LLM.
+* *Is the batch ok?*, with 3 failures where 0.5 is usual, was *yes, this is normal*: it begins with *Not quite*, and the failures.
+* **How a word was read**: *stuck* is no status of your data and was counted as RUNNING: the answer says so. *On a weekday*, *during office hours* were lost without a word: the first line says that they could not be applied.
+* **A name alone goes on with the last figure**, whatever it names: after the PnL of one desk, *WOOL?* is its PnL, *flash or official?* shows both, *compare to WOOL?* puts them side by side. Only an application or a server was seen to go
+  on; a desk or a status gave a list of dashboard figures. The names compared stay compared at the next question: they could become all the names, without a word.
+* **None is an answer**: *the books above 90%*, when the highest is at 89.6%, is *none, the nearest is 89.6*, for a count, a highest or an average, in all or for each. It was *no data in this period*. When there are such records and none has the value yet (the time to
+  resolve the tickets that are open), the answer says that: *no value yet, 63 records are what is asked*.
+* *Which part of the orders came back?* is a percentage: *part* was taken for a field. *Which reason came back the most?*, *the main reason?*, *by reason?* after a figure are of its field REASON, at once and without the LLM, in French too.
+* **How a subject goes**: *did the night batch finish?*, *anything weird with the orders?*, *what's up with the tickets?*, *ça va les commandes ?* give its number and what goes wrong in it, beside their usual. *What's up with SHOP?* is the state of SHOP.
+* **The last one, the first one**: *how long did the last run take?*, *how late was the last report?* give its number, its name and its date; *the first trade today*, *the oldest ticket* say when it was, also of a figure that is known. A date without
+  hours is *yesterday*, no more *47 hours ago*.
+* **At what hour**: *what time did the batch finish last night?*, *when did VAR start?*, *at what time is the report due?*, *when does it finish usually?*, the hour the records say, day by day over a week, beside the
+  usual hour. The answer was that nothing tracks it. *Did it finish late?*, *was it on time?*: yes or no, by the usual hour, when no record says LATE. An hour that nothing says is said so, no more another figure without a word.
+* **The records themselves**: *the last 5 failed jobs*, *the 10 oldest open tickets*, *the 3 biggest orders yesterday*: one line each, with its number, whose it is, where, the cause and the state.
+* **From one date to the other**: *how long do tickets stay open?*, *average delivery time by country*, when no number says it: the time between the two dates of a record. Another number of hours was read in its place.
+* **What is SHOP?**, *what does SHOP do?*, *tell me about SHOP*: what the map knows (its team, its servers, the notes), with no LLM. Then *is it ok?* is the state of SHOP, and *and STOCK?* the same question of STOCK.
+* *Is SHOP worse than STOCK?* begins with yes or no. *Is Grafana down?* is of Grafana itself, no more of the servers that one of its panels shows.
+* *Is it normal?*: the one that is not normal stands in the first line. *Which desks lose money?*: the first one is *the lowest*, no more *the highest*.
+* **How long did it take?**, **when did it happen?** after an answer: of the records just shown, never of another source that has a time.
+* **Up or down**: *did the returns go up last month?*, *is it getting slower?*, *is the pricing slow?* begin with yes or no, against the period before or the usual.
+* **Computed, no more only said**: an average per customer or per day, a peak hour, an age (*open for more than 3 days*), what is left before a limit, which of two is more.
+* *Was that on POOL_B?*, *is SHOP the worst?* after a list: yes or no, and its place in it. *And the failed ones?*, *how many were late?*: the same records, in that state.
+* *How many jobs are running?* is one number, no list of twenty pools. What is open now is counted now, also beside a figure of the day.
+* A word of the question that the figure does not say is said in the first lines. The unit is no more in the name of a figure (*average duration*, not *average duration s*).
+
+Measured (the lab, 2026-12-26, the installed package): 4,403 unit tests passed, none failed, 97.0 % of the lines and 92.0 % of the branches; 29 more for the MCP server, 20 in a browser. 260 answers to earlier questions, read again with the same answers of the LLM: all the
+same as before the last corrections. **Questions written by another model, each asked once to 0.19.0 and to 0.19.1, read without knowing which version answered**: a first set of 58 found a first build of 0.19.1 no better (39 right against 41 for 0.19.0; 12 wrong without a word against 14)
+and showed what it had broken. After the corrections, a second set of 58: 45 right against 38, 8 wrong without a word against 18, limit said or a needless question back 5 against 2. 14 questions of it are close to one of the first set; without them, 33 against 28 and 7 against 14, of 44.
+Half of these answers took 10.3 s at most, nine in ten 17.4 s, 14 under 3 s. Not good yet: no useful question back in either set, as it asks for a word or a name that it does not know, not for a clear sentence with several meanings. Not measured: a real company middleware or gateway, a platform with
+100,000 names.
+
+## 0.19.0 — 2026-12-26
+
+**Made for every day: one agent instead of two, answers that are more than a number, and nothing that stays silent.** Same tables (v24): from any version, install the wheel on every host, `superset supagent init` once, restart. Nothing to learn again from 0.14.4 on.
+
+**Security: row-level security on metrics**
+
+* A metric whose dataset has row-level rules for the person who asks was read whole by the chat, the reports, the tools API and the MCP server (0.13.0 to 0.18.0): PromQL is sent to Prometheus itself, which knows nothing of
+  Superset's rules. It is refused now, and the answer says which one and where to open it. So is an index of a family with rules (*jobs-2026.09* of *jobs-\**), and what a dataset made of a query reads. The check is made
+  where each connection is opened: no figure, operation or name looked for goes around it. Who has no row-level rule on a Prometheus or OpenSearch dataset sees no change.
+
+**Questions**
+
+* **More than a number**: *since when does PRICE fail?*, *when was the last run?*, *which jobs failed 3 times or more?*, *which servers sent nothing today?*, *why do the jobs of PRICE fail?*, *when will the disk of srv-12 be full?*, *what do you know about the orders?*
+* **The errors, wherever they are**: *errors*, *what failed last night?*, *what changed since yesterday?* name no source. The program takes the fields and metrics that say by themselves that something went wrong (a status FAILED, a flag LATE, an HTTP code 5xx, a server
+  that does not answer), the ones of your dashboards first, each against its usual. No LLM, nothing to configure.
+* **Figures nobody drew**: 24 more formulas of the usual exporters (restarts, processes killed for lack of memory, clock offset, open files, network errors, replication lag, messages waiting, certificates...) are built from metrics that no dashboard shows. What nobody measures is said at once, with the metrics that would say it.
+* *Which 5 servers have the highest CPU?*, *which 2 pools had the most failed jobs?*, *quels sont les 5 serveurs les plus chargés ?* give those names, and that many. Before, the number was taken for the thing to split by, or the jobs for the pools.
+* **An answer uses the words of the question**: *Failed jobs by pool, yesterday*, no more *Documents in ... where STATUS = FAILED by POOL*. What was read exactly is in the line *Source*. A word of the question that the figure does not cover: the source is beside its name.
+* An index whose records had stopped before the period is taken only when no other fits; the answer says the day of its last record.
+* An average is called one (*average revenue*, no more *revenue: 131.50 EUR*), and *how long do the jobs wait?* is answered by a time, or the first line says that no source here has one and what was read instead.
+* **A figure proves its name.** The LLM chooses a source; the program then checks that every word of the figure is in what is read (*cancelled orders* is STATUS = CANCELLED, not the ones that were not; *pricing errors* is a number, no average latency).
+  What cannot be proved is asked again once, then said. A name stands for one figure only: two sources that give another value under the same name no longer share a table.
+* **A word of the question that is not read is said**, wherever the program can tell. *Average order amount per customer* needs an amount: when the form of the LLM reads none, it is told so once. *Top 5 users*, when no field names the users, says it on the first line,
+  also to the next person who asks the same. One name is one figure: *errors for RISK* no longer has a second column *errors* of everybody.
+* **The same question has the same answer.** What was chosen for *failed jobs* is kept: by server, per hour, compared with last week or beside another figure, it is read from the same source.
+* **Questions with no subject**: *what's up?*, *it's slow*, *the app is down*, *is everything ok?*, *anything strange?* give the state of production, or what went wrong first.
+* **Questions with no figure**: *which region is the worst?*, *compare SHOP and STOCK*, *which application got worse since yesterday?* are read from what fails, as a part of all; the answer says which figure it took and how to ask for another.
+* **A link between two figures**: *does the queue follow the number of jobs?* says yes, only a little or no, and draws both over the same hours. It says too that a link is not a cause.
+* **Dates that cannot be are said**: *31/02*, *next week*, *at 25:00*. A period of another year shows its year. *09/15/2026* is read as 15 September.
+* *How many jobs failed and which application has the most?* gives the total and the ranking; *average per day* gives that average before the days.
+* *The RISK application*, when none has this name: the ones that hold it are offered, no figure of all of them is given.
+* *Which disks are running low?*, *quels serveurs vont manquer de disque ?*: what is left, down to zero, and when.
+* *How often does NIGHT_LOAD fail?* (the part of its runs, on how many days, the last time), *the oldest open ticket?*, *the latest failed job of SHOP?*, *since when is that server's CPU so high?*: a date or a rhythm, no more a number of records.
+* *What changed for SHOP?* reads what the sources say of SHOP. *How many are critical?* counts the records that have this value, wherever they are. *Who receives it?* gives the names, not how many there are.
+* **What is open is open now.** *How many tickets are still open?* counts all those that are open at this moment, whatever the day they came; it was those of the last 24 hours. A status that a record keeps only for a while (OPEN, PENDING, IN_TRANSIT) is not compared with past weeks,
+  whose records have left it. An index that writes one line for each change of status is counted by its period, as any other.
+* **Zero, silence and "not found" are three answers.** Zero is written *0* (*none of them is one*). A source that has no record at all in the period says so first, with the day of its last one: *a 0 here is silence, not calm*.
+* One word is enough: *cpu*, *disk*, *jobs*. A list pasted in the question keeps its other words. *Did all the jobs succeed?* is answered by yes or no first.
+* A source is found by its rare words. One metric that exists for each of 50 applications counts as one.
+
+* **"Now" is now.** The last point of a level (a metric or a Grafana panel) is the end of the period. Its points were counted from the start: over a week, *now* could be 40 minutes old, and differ from the dashboard beside it (0.18.0 too).
+* Beside other figures, a name that a metric does not measure shows *–*, no more *0*: an application without a web server has no *0 HTTP errors*.
+* **A total is of everything.** Beside other figures, a metric of more than 12 series (the tasks of 20 pools) showed the number of one pool as if it were the total (0.18.0 too). It is the sum of all of them now, and what still comes in several lines is never cut to its first.
+* *Free disk space and memory of srv-7*: beside another figure, the disk shown is the one nearest to its end, by its name (*/data, the worst of 2*). It was the first of them.
+* *Is production healthy?* is the state of production in any words; it could read one index. *Will it last until next week?* says when it is full.
+* **In French too**: the plurals (*tâches*, *factures*) and thirty more words of the trade (*revenu*, *solde*, *seuil*, *dépassement*, *contrepartie*...) reach the English names of your data and the rules of your team.
+* A sum has its unit: *614,831 EUR*, *6.97 h*.
+* The answer is in the language of the question: *average revenue by country* after a question in French was answered in French.
+* *Par priorité*, *par catégorie* find PRIORITY and CATEGORY; *only in EMEA* finds a longer field such as SALES_REGION.
+* *Will we run out of licences?*, *when will the pool be full?*: the limit is found by itself in the metric beside it (*tokens in use* and *tokens total*, *connections active* and *connections max*).
+* Three failures of a job that had none in the weeks before are news: they were *All normal: 3, usually 0* in the panels, and unusual in *what went wrong?*. One rule for both now.
+
+**Easy to read, easy to go on**
+
+* **A conversation is followed as people talk.** *Its errors*, *their memory*, *who receives it?*, *who uses this pool the most?*, *which one is the slowest?*, *which country has the most?*, *the same for STOCK*, *and by region?*, *the ones of yesterday*, *sum it up*: the
+  name, the figure and the period are the ones of the answer before, and most of them need no LLM. After *I found nothing about X*, the next question is told so at once. What a follow-up asks and the figures do not say is looked for in the same source first, then said.
+* **A short follow-up is first written as a whole question.** *CPU by server in EMEA*, then *what runs on the first?*, *how is it?*: when the words alone do not say enough, the LLM writes the question whole, the program checks it (no name that nobody said, no word
+  of yours lost), and the answer ends with *Read as: what runs on srv-7?*. A wrong reading is seen at once, and you say it with your own words. It takes 2 to 10 seconds more; the usual follow-ups (*and yesterday?*, *by region*, *why?*) do not need it.
+* *The first one*, *compare the top two*, *split it by channel*, *break it down per team*, *how much is that per order?* are read by the program, from the answer before: the same words give the same thing each time.
+* **What you do to an answer is done to that answer**, by the program: *remove SHOP*, *without srv-1 and srv-2*, *all except EMEA* (a first question can say it too: *failed jobs by application except SHOP*), *just the first two*, *and the least?*, *the best one?*, *are they late?* (how many of them, and of how many), *when was the peak?* (by hour or by day), *which one is
+  getting worse?* (against the period before, what moved most first), *for what reason?*. Before, *remove SHOP* could keep SHOP alone. After the state of production, *what is the most serious?* and *what should I do?* are answered from the figures of that state.
+* *Best country?*, *and the worst zone?*, *which ones were late?*, *by how much?* are of the answer before, no more a new question on everything that fails. The best of the failures is the lowest, the best of the orders the highest.
+* *And the total?*, *add them up*, *what is the average?*, *and the maximum?*, *yesterday's total?* calculate again what was just read, in a second. They gave the same answer a second time, without a word. *And the average?* after a list of numbers is how many each name has.
+* **Two words are enough**, and the LLM is not asked: *and the trend?*, *is it going up?*, *as a chart* (up, down or stable: the last 7 days against the 7 before, then each day), *in %*, *what share?*, *is it a lot?*, *is that normal?*, *for each zone*, *the opposite*, *which one is the worst?*,
+  *how come?*, *are you sure?*, *again*. *By status* after the failed jobs is of all the jobs. What cannot be done is said at once: an average has no part in %, one figure has no order, *remove PRICE* from a list where nothing has this name.
+* **All the names of a follow-up, and no other.** *And for FR and DE?*, *only FR and DE*, *compare FR and DE*, *in EMEA* are of the figure before, whatever field holds the names. Only the first name was read. After a table of days, *and for FR?* shows the days of FR, without a column of zeros for each other country; *by channel* after two countries is of these two.
+* **A name is applied, or it is said.** *And in EMEA?* after the orders, that have no region: *Orders: no region here. It has: application, status...*, at once; the name does not follow the conversation. *DE*, *IT*, *BE* in capitals are names, no words of the language. *..., for WEB only* was read without WEB when a dashboard has *web* in its title: a known figure is now used by itself only when every word of the question has its place.
+* **A delay is no failure.** *Late batches* could count the failed ones, or all of them, under that title. A count is called late or failed only when what it reads says so; else the LLM is told which source does, and the answer says what was not found.
+* **A limit is of the highest moment.** *Which servers went above 90% yesterday?* was judged by the average of the day: a server at 92% for some hours was *not above 90%* (0.18.0 too). Each one is judged at its highest moment now (at its lowest, for *below 10%*), and the answer says so;
+* *in %* after *only these two* says that the parts are **of these 2**, and after *without that one* that they are without it: "55% of all failed jobs" was written where it was 55% of the two.
+  *on average* and *now* are still what they say. *Less than 5 GB* is five gigabytes: it was compared with 5 bytes. *Older than 3 days*, *au-dessus de 90 %* are limits too.
+* **One bad night is no trend.** A disk that was full for six hours last night was *full in 34 days*. The pace is the middle one of the last 7 days now, and the answer says when the disk was already close to its end in these days.
+* *Disk of srv-12 per day* is of its fullest disk. It was of any one of them, and the full one could be missing (0.18.0 too).
+* **What was not calculated is said first.** *Requests per second at the peak* gave the number of the whole day under that title; *per second*, *at the peak*, *on average*, *median and maximum* are calculated, or the first line says that they are not.
+* *The last successful run* reads the runs that succeeded: *successful* did not reach the value SUCCESS. A condition such as *ORDER_ID = \**, that no record has, is refused: it gave 0.
+* A condition of the LLM is read however it is written: *CHANNEL=WEB|CHANNEL=APP*, *A=x or A=y*, *A in (x, y) and B=z*. A right form was refused before for its spelling, and the nearest other figure was shown.
+* An answer keeps the words of its own question: an English question had the French titles of the first person who asked for that figure.
+* **Short names no longer break a question.** In *orders in FR and DE*, taking *DE* out also took it out of *orders*: the subject was lost, another index could be read, and the answer was remembered for *orders in FR* too (0.18.0 too). A name is taken out as a word now, and a question is remembered with all its names.
+* **Every name of the question counts, whatever the LLM writes.** *Failed jobs of A and B* gives a line for each, also when the LLM left one of them out of its form; *of A or B*, *together*, *the total of*: one number for both. Before, the first name alone could be read, or *zone = NORTH and zone = SOUTH*, that no record is: 0 (0.18.0 too).
+* *Orders per day* without a date is the last 15 days, *per week* the last 8 weeks (it was the last 24 hours: two lines). No *0* for the days before the first record of an index, and the answer says when it begins.
+* **Only what was asked.** *Orders by country* shows the orders: no more their returns and shipments beside them because those indices were near. *How is the pricing going?* still shows its figures.
+* **After a table of days, the figure goes on, not its columns.** *Failed jobs by pool*, *per day*, then *by region*, *in %*, *the total?*, *why?* are all of the failed jobs, as they were asked.
+* **What you do to an answer can have its own date**: *in % last week*, *the total of last month?*, *when was the peak this week?*, *is it worse than yesterday?*, *compare*. They took the date of the answer before, or ten seconds of the LLM.
+* Names with the same value come in the same order each time.
+* *How long does it take normally?* is of the last 30 days, no more of today. When the last 24 hours had nothing and 7 days were read, what follows is of these 7 days too.
+* **An error in the agent is told as one**: whose fault it is, what to do now, and for the administrator the number of the answer and the place in the code. Before, the chat showed a line of Python.
+* **The figure first, on one line; the rest on request.** A table comes when there are several lines, a small picture when it says it quicker (one figure over time, one part of a whole). The details, the source and the exact calculation are one click away.
+* **What to ask next.** Under each answer, at most three whole questions that can be answered here: the memory of that server beside its CPU, why so many, by whom. One click asks it.
+* **A slip is read as it was meant**: *failed jobs yestarday* is about yesterday, and the answer says *Read as: yestarday = yesterday*. The words of your data and the ones the team taught are never touched.
+* **Periods as people say them**: *from 01/09 to 15/09*, *last business day*, *in September*, *second quarter*, *week 38*, *month to date*, *same day last week*, *les 3 derniers jours ouvrés*. The answer says the dates that were read. A period that is not understood
+  is said in the first line; before, the last 24 hours came in its place without a word.
+* **An unclear question gets choices, not a guess**; an order (*restart srv-3*) is refused with what can be asked instead; what nothing here says is said plainly, with the page where the team can teach it.
+* **What ranks is read first**, with its bars beside it: *9.27%*, then the numbers it comes from. Two figures of different scales have a small picture each, never two scales in one.
+* *Is it normal?*, *is it slower than usual?*: **yes** or **no** first.
+* *Tickets opened yesterday* are all the tickets of that day. Before, *opened* was taken for the status OPEN.
+* The pages were read again one by one, as someone who opens them for the first time: fewer words, fewer buttons, what is rarely used is folded.
+
+**The exporters of a production platform**
+
+* **The daily checks are ready for each of them**, in a question or in *what went wrong?*: servers that do not answer; exporters that do not answer; systemd services in failure; **Oracle** (answers, tablespaces, sessions of the maximum, ASM); **PostgreSQL** (answers, connections of
+  the maximum, replication lag, longest transaction, deadlocks, size); **MongoDB** and **MySQL** (answers, connections, replication lag); **Redis**; **blackbox** (what does not answer, response time, certificates); **Loki** and **Mimir** (requests in error, response time, what they refused).
+* **A server is down when none of its exporters answers.** Before, one stopped exporter was enough to call its server down. An address checked by a probe is no server.
+* **How is srv-1?** One question reads its state (down first), its processor, memory, disks, its databases and probes, each against its usual and its limit.
+* A figure is read where the server is: two Prometheus or several Mimir tenants count as one, and Windows and Linux servers are ranked together. A server written with another port in each exporter is one server.
+* *Which metrics are used?*, *which ones are unused?*, *which metrics do you have about disks?* are answered from what your dashboards and questions use.
+* **What nobody looks at stays behind**: what an exporter says of itself comes last, what your dashboards show and what everybody asks comes first. A metric written by its name is always found.
+
+**Every day, also when something is down**
+
+* Each source has its own threads: one that hangs keeps nothing from the others. A silent LLM or a silent source costs one wait, never several.
+* What was not read is said under the first sentence. One of several figures is never given as the whole answer.
+* **A slow LLM is waited for, and asked once.** Before, it was stopped after 25 seconds and asked again from the beginning, on a server that others had made slow: one question in thirteen on a busy day, and one in forty was
+  never answered. Now it has up to 90 seconds, the page says that the LLM is busy, and a model that got lost is known by the length of what it writes. An answer to another program keeps its own limit (`api.seconds`).
+* **An answer whose process dies is begun again by itself** (a worker killed for its memory, a server restarted), and so is a daily report that nobody looks at. Once only: a question that kills its process does not kill the next ones. Before, the page waited six minutes and said that the answer was lost.
+* **What the team taught is watched**: an index renamed, a field gone, and the figure can no longer be used. *Check everything*, the Teach list and the answer itself say it, with the reason. Before, another figure came in its place.
+* For other programs, `ask` gives a `status` (`answered`, `partly`, `unclear`, `no_data`, `not_found`, `refused`, `unavailable`), the `choices` of an unclear question and the `next` questions, in its data and at the end of its text. Its description names the
+  figures that can be read on your platform, so an assistant that knows nothing of it asks the right thing. Questions wait for their turn (20 seconds) before they are refused.
+
+**Corrected**
+
+* **A restore could delete the backup it was restoring** (since 0.11.0). The present state is saved first, and that save removes the backups that are too old (30 days) or too many: also the one asked for, when it was one of them. Nothing was put back, and the file was lost. It is kept now, and read even if a worker's cleaning removes it meanwhile.
+* The chat did not read the notes (`/note`) nor the guides of the catalog. It does.
+* `time_field` written in the catalog for an index was not used. It counts at once, and wins over what the learning found.
+
+**Smaller**
+
+* **The full agent is removed.** The package holds what was called the *light mode*, on by default since 0.13.0. If you had switched the light mode off, stay on 0.18.0.
+* 46,000 lines of Python instead of 102,000; 141 settings instead of 292; 22 tables instead of 41; the pages' scripts are half as long.
+* **Its 19 tables stay in the database, unused**, so that you can go back. `superset supagent old-tables` counts them; `--drop` removes them for good.
+* Commands, settings and pages of the full agent are gone with it: memories, categories, charts written by the agent, its evaluation, the second reranking of the search. A setting that no longer exists is left out without an error.
+* Two kinds of catalog entries that nothing reads (*relationships*, *checks*) are no longer offered. The ones you have stay in the list, marked *not used*.
+* The guides are rewritten: one page to install and start, one for every page, one with all the settings.
+
+Measured (the lab, 2026-12-25): 3,575 unit tests passed, none failed, 97.2 % of the lines and 92.3 % of the branches; 29 more for the MCP server, 20 in a browser on the installed package. 177 first questions asked through the chat, one at a time,
+with a local model of 35 billion parameters and nothing taught: half of them took 10.6 s at most, nine in ten 17 s, 47 needed no LLM (under 3 s). 171 questions that go on from an answer: 121 needed no LLM (*only these two*, *in %*, *and the trend?*:
+nine in ten of these in 1.6 s); over all of them, half took 1.3 s at most, nine in ten 15 s. Questions never seen before, four sets, each asked once and read by hand: 27 of 41, 23 of 41, 25 of 41 and 30 of 48 gave exactly what was asked; of the 18
+others of the last set, 8 were partly right, 4 were read another way that the answer shows, 6 gave a wrong figure without a word. What caused these 6 is corrected in this version, and the set was not asked again. Ten people at the same time (with a
+stand-in for the LLM): 20 answers in 34 s. With the LLM, Prometheus or OpenSearch refused or hanging: the answer says it, in 42 s at most, and invents nothing. Upgrades from 0.6.0, 0.11.9 and 0.18.0, and the way back to 0.18.0: tried. Not measured: a
+real company middleware or gateway, a platform with 100,000 names.
+
 ## 0.18.0 — 2026-12-24
 
 **Questions with several figures, sources and dates; four entries in the menu instead of eight.** One new table (v24): from 0.14.x to 0.17.0, install the wheel on every host, `superset supagent init` once, restart. Nothing to learn again.

@@ -120,13 +120,13 @@ def _norm(word: str) -> str:
 
 
 def _stem(word: str) -> str:
-    from supagent.knowledge.describe import stem
+    from supagent.knowledge.words import stem
 
     return stem(word)
 
 
 def _stop() -> set[str]:
-    from supagent.knowledge.describe import STOP
+    from supagent.knowledge.words import STOP
 
     return STOP
 
@@ -424,6 +424,3 @@ def correct(query: str) -> dict[str, Any]:
     return out
 
 
-def said(changes: list[dict[str, Any]]) -> str:
-    """The words read otherwise, for the agent and the page: 'refunnd' read as 'refund'."""
-    return "; ".join(f"'{c['typed']}' read as '{c['read']}'" for c in changes or [])

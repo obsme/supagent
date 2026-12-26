@@ -78,7 +78,7 @@ def test_a_sentence_becomes_a_figure_and_answers_the_question(lessons, data, mon
     assert got["kind"] == "figure" and got["means"] == "how many in parcel-runs where STATUS=FAILED" and got["where"] and got["instead"] == [] and routing.current()[1] == []       # nothing is kept yet
     assert teach.keep(got["keep"], "alice") == {"id": "route:lost parcels"}
     answer, _t, agent = _ask(monkeypatch, "how many lost parcels per zone yesterday?", Talk(RuntimeError("never asked")))
-    assert agent.calls == 0 and "Lost parcels, yesterday:" in answer and "STATUS = FAILED" in answer.split("Source")[1] and "by ZONE" in answer      # in the team's words; the source says what they are
+    assert agent.calls == 0 and "Lost parcels by zone, yesterday:" in answer and "STATUS = FAILED" in answer.split("Source")[1] and "by ZONE" in answer      # in the team's words; the source says what they are
     answer, trace, _a = _ask(monkeypatch, "how many lost parcels of robot-3 yesterday?", Talk(RuntimeError("never asked")))
     assert answer.startswith("Lost parcels (robot-3), yesterday: **"), answer
     answer, _t, _a = _ask(monkeypatch, "and today?", Talk(RuntimeError("never asked")), earlier=[Said(trace)])
@@ -381,3 +381,50 @@ def test_what_is_corrected_is_the_whole_sentence(routes, data):  # noqa: F811
     assert teach.to_correct("how many failed parcels yesterday?", []) == "failed parcels, colis en échec = how many in parcel-runs where STATUS=FAILED"      # its other words are not lost
     assert teach.to_correct("how many late vans yesterday?", []) == "late vans = "
     assert [teach.named(q) for q in ("How many failed ETL jobs yesterday?", "and last week?", "Combien de commandes d\u2019hier ?")] == ["failed ETL jobs", "", "commandes"]
+
+
+def test_a_figure_whose_source_is_gone_is_said_everywhere(lessons, data, monkeypatch):  # noqa: F811
+    """(0.19.0) The index is renamed after the team taught a figure on it: the check, the list and the answer say it."""
+    from superset.extensions import db
+
+    from supagent.light import ready, teach
+    from supagent.models import KObject
+
+    assert ready._taught() is None                             # nothing taught, no line
+    teach.keep(teach.read("lost parcels = how many in parcel-runs where STATUS=FAILED", "admin")["keep"], "alice")
+    assert ready._taught().state == "ok" and "1 figure" in ready._taught().said and not teach.listed()["taught"][0]["bad"]
+
+    def gone(name, at):
+        db.session.query(KObject).filter_by(name=name).update({"gone_at": at})
+        db.session.commit()
+    for name, why in (("STATUS", "parcel-runs has no field STATUS"), ("parcel-runs", "no index is named")):
+        gone(name, dt.datetime.utcnow())
+        try:
+            line = ready._taught()
+            assert line.state == "warn" and "1 of 1 figure" in line.said and "lost parcels" in line.said and why in line.said and "it has" not in line.said, line
+            assert why in teach.listed()["taught"][0]["bad"]
+            answer, _t, _a = _ask(monkeypatch, "how many lost parcels yesterday?", Talk(RuntimeError("never asked")))
+            assert "What the team taught for \u201clost parcels\u201d was not used" in answer and why in answer, answer
+        finally:
+            gone(name, None)
+    answer, _t, _a = _ask(monkeypatch, "how many lost parcels yesterday?", Talk(RuntimeError("never asked")))
+    assert answer.startswith("Lost parcels, yesterday: **") and "was not used" not in answer, answer
+
+
+# ---- (0.19.0) what the chat chose by itself is said, and a person has the last word
+def test_what_the_chat_chose_is_listed_kept_or_forgotten(app, monkeypatch):
+    from supagent.light import known, routing, teach
+
+    one = routing.Chosen(["fail job"], ask="index:jobs", calculate="count", only=["STATUS=FAILED"], when="2026-12-24", called={"en": "failed jobs"})
+    gone = []
+    with app.app_context():
+        monkeypatch.setattr(known, "figures", lambda: [one])
+        monkeypatch.setattr(known, "forget_figure", lambda w: gone.append(w) or w == "fail job")
+        got = teach.listed()["chosen"]
+        assert [(x["id"], x["words"], x["kind"]) for x in got] == [("chosen:fail job", ["failed jobs"], "chosen")] and got[0]["edit"].startswith("failed jobs = how many in jobs where")
+        assert got[0]["keep"]["route"]["words"] == ["failed jobs"] and got[0]["keep"]["route"]["ask"] == "index:jobs"
+        assert teach.take_out("chosen:fail job", "admin") == {} and gone == ["fail job"]
+        with pytest.raises(teach.Refused):
+            teach.take_out("chosen:another", "admin")
+        monkeypatch.setattr(routing, "current", lambda: (1, [routing.route({"words": ["failed jobs"], "ask": "index:jobs", "calculate": "count"})]))
+        assert teach._chosen() == []                          # (taught by a person since: said once, in the list)

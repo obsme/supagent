@@ -55,6 +55,7 @@
   var current = null;          // conversation id
   var running = null;          // id of the answer being computed
   var polling = null;
+  var openDetails = {};        // answer id -> its details opened
   var openSteps = {};          // answer id -> its tool list opened by the user (kept through the refreshes)
   var STORE = "supagent.conversation";
 
@@ -97,7 +98,11 @@
     return S.chat("GET", "conversations").then(function (data) {
       var rows = data.conversations || [];
       list.innerHTML = "";
-      rows.forEach(function (c) {
+      var now = new Date(), under = "";
+      search.hidden = rows.length < 8 && !search.value;
+      rows.forEach(function (c, i) {
+        var day = dayOf(c.updated_at, now);                      // (0.19.0) one asks the same thing every morning: the day tells them apart
+        if (day !== under) list.appendChild(el("li", { class: "conv-day", role: "presentation", text: under = day }));
         list.appendChild(el("li", { class: c.id === current ? "on" : "", "data-id": c.id }, [
           el("a", { href: "#", title: c.title || "", text: c.title || "Conversation " + c.id,
                     onclick: function (ev) { ev.preventDefault(); open(c.id); } }),
@@ -111,8 +116,15 @@
     });
   }
 
+  function dayOf(at, now) {
+    var d = new Date(String(at || "").replace(" ", "T") + "Z"), first = new Date(now.getFullYear(), now.getMonth(), now.getDate());
+    if (isNaN(d)) return "Before";
+    var days = Math.ceil((first - d) / 86400000);
+    return days <= 0 ? "Today" : days === 1 ? "Yesterday" : days < 7 ? "Last 7 days" : "Before";
+  }
+
   function markList() {
-    list.querySelectorAll("li").forEach(function (li) { li.classList.toggle("on", parseInt(li.dataset.id, 10) === current); });
+    list.querySelectorAll("li[data-id]").forEach(function (li) { li.classList.toggle("on", parseInt(li.dataset.id, 10) === current); });
   }
 
   function welcome() {
@@ -132,7 +144,7 @@
   }
 
   // (0.14.0) production at a glance on the empty chat: the state, the few unusual things, each a question ready to ask
-  var MARK = { alert: "\u25B2 ", unusual: "\u25B2 ", stale: "\u25B2 ", warning: "\u25B2 ", normal: "\u2713 " }, watching = null;
+  var MARK = { alert: "\u25B2 ", unusual: "\u25B2 ", stale: "\u25B2 ", warning: "\u25B2 ", normal: "\u2713 ", past: "\u2713 " }, watching = null;
   function glance(turn) {
     clearTimeout(watching);
     var at = document.getElementById("now");
@@ -151,7 +163,7 @@
             el("span", { class: "now-text", text: x.text })])]);
         })) : null,
         d.more ? el("p", { class: "now-more" }, [el("button", { type: "button", class: "linkish", text: "and " + d.more + " more: ask how production is", onclick: function () { askThis("How is production?"); } })]) : null,
-        (d.together || []).length ? el("p", { class: "now-more", text: "At the same time, " + d.together[0] }) : null,
+        (d.over || []).length ? el("p", { class: "now-more" }, ["Back to usual: " + d.over.join(", ") + ". ", d.more ? "" : el("button", { type: "button", class: "linkish", text: "See when", onclick: function () { askThis("How is production?"); } })]) : null,
         (d.better || []).length ? el("p", { class: "now-more", text: "Better than usual: " + d.better.join("; ") }) : null].filter(Boolean));
       // while it is being read: every two seconds; then every two minutes as long as the page stays on it
       watching = setTimeout(function () { glance(turn + 1); }, d.level === "reading" && turn < 60 ? 2000 : 120000);
@@ -237,7 +249,7 @@
     var busyHere = c.id === current && running;
     S.confirm(btn, "Delete \u201c" + (c.title || "Conversation " + c.id) + "\u201d?", {
       detail: (busyHere ? "Its answer being written stops. " : "") + "Its messages, results and files go for good; what " +
-              "the agent learned from it (Helpful answers, memory) stays." }).then(function (ok) {
+              "the team taught from it stays." }).then(function (ok) {
       if (!ok) return;
       if (busyHere) S.chat("POST", "messages/" + running + "/cancel", {});
       remove(c.id);
@@ -252,81 +264,25 @@
     var d = el("details", { class: "steps" });
     if (key !== undefined && openSteps[key]) d.open = true;
     if (key !== undefined) d.addEventListener("toggle", function () { openSteps[key] = d.open; });
-    var light = steps.every(function (s) { return DOING[s.tool]; });      // (0.13.0) the light mode: in words
+    var light = steps.every(function (s) { return DOING[s.tool]; });      // in words (an older version's answer: its tools)
     d.appendChild(el("summary", { text: light ? "How this was answered" :
       steps.length + (steps.length === 1 ? " tool call: " : " tool calls: ") + steps.map(function (s) { return s.tool; }).join(", ") }));
     steps.forEach(function (s) {
-      if (DOING[s.tool] && s.args && s.args.state) {      // (0.13.0) what a follow-up goes on from: not to read
+      if (DOING[s.tool] && s.args && (s.args.state || s.args.choices)) {      // (0.13.0) what a follow-up goes on from: not to read
         s = Object.assign({}, s, { args: Object.assign({}, s.args) });
         delete s.args.state;
+        delete s.args.choices;
+        delete s.args.picture;
       }
       var st = el("div", { class: "step " + (s.status || "") }, [
         el("div", {}, [el("span", { class: "name", text: DOING[s.tool] || s.tool }),
           document.createTextNode(s.status === "running" ? "  running…" :
             (s.seconds !== undefined && s.seconds !== null ? "  " + s.seconds + " s" : "") + (s.status === "error" ? "  failed" : ""))])
       ]);
-      if (s.tool === "search_knowledge" && s.found) {      // what the search found, readable (0.9.6)
-        var q = s.args && (s.args.query || (s.args.request && s.args.request.query));
-        if (q) st.appendChild(el("div", { class: "found-q", text: "Searched for: " + q + S.readAs(s.read) }));
-        if (!s.found.length) st.appendChild(el("div", { class: "found-none", text: "Nothing found." }));
-        else st.appendChild(el("ul", { class: "found" }, s.found.map(function (f) {
-          return el("li", {}, [el("span", { class: "badge", text: f.kind || "item" }), " " + f.title]);
-        })));
-        d.appendChild(st);
-        return;
-      }
       if (s.args && Object.keys(s.args).length) st.appendChild(el("pre", { text: cut(JSON.stringify(s.args, null, 2), 4000) }));
       if (s.result) st.appendChild(el("pre", { text: cut(String(s.result), 4000) }));
       d.appendChild(st);
     });
-    return d;
-  }
-
-  // how the question was understood (0.9.6): the router's reading in the team's names, the earlier requests like it
-  // (and how they were answered), or a general question answered without the platform's data
-  function understoodView(steps) {
-    var u = null;
-    (steps || []).forEach(function (s) { if (s.tool === "understood" && s.args) u = s.args; });
-    if (!u || !(u.as || u.general || (u.similar && u.similar.length))) return null;
-    var box = el("div", { class: "understood" });
-    if (u.general) box.appendChild(el("div", { text: "A general question: answered without this platform's data." }));
-    if (u.as) box.appendChild(el("div", {}, [el("span", { class: "lbl", text: "Understood as: " }), u.as]));
-    if (u.similar && u.similar.length) {
-      box.appendChild(el("div", { class: "lbl", text: "Similar earlier requests (their way was reused):" }));
-      box.appendChild(el("ul", {}, u.similar.map(function (r) {
-        var how = [r.status, r.uses ? "used " + r.uses + (r.uses === 1 ? " time" : " times") : null].filter(Boolean).join(", ");
-        return el("li", { text: r.question + (how ? " (" + how + ")" : "") });
-      })));
-    }
-    return box;
-  }
-
-  // the work plan of a big request (0.9.2): the tasks the agent keeps, their state and what each found
-  var PLAN_MARK = { pending: "\u25cb", in_progress: "\u25b6", done: "\u2713", dropped: "\u2013" };
-  function planView(steps, live) {
-    var last = null;
-    (steps || []).forEach(function (s) { if (s.tool === "work_plan" && (s.ledger || s.result)) last = s; });
-    if (!last) return null;
-    var d = el("details", { class: "plan" });
-    if (live) d.open = true;
-    var tasks = last.ledger && last.ledger.tasks;
-    if (!tasks) {                                   // while it works: the plan as the system gave it back
-      d.appendChild(el("summary", { text: "Work plan" }));
-      d.appendChild(el("pre", { text: String(last.result || "").replace(/^Work plan kept[^\n]*\n/, "") }));
-      return d;
-    }
-    var done = tasks.filter(function (t) { return t.status === "done" || t.status === "dropped"; }).length;
-    d.appendChild(el("summary", { text: "Work plan: " + done + " of " + tasks.length + " tasks done" }));
-    var ol = el("ol");
-    tasks.forEach(function (t) {
-      var li = el("li", { class: "task " + (t.status || "pending") }, [
-        el("span", { class: "mark", text: PLAN_MARK[t.status] || "\u25cb" }),
-        el("span", { class: "title", text: " " + t.title })]);
-      if (t.note) li.appendChild(el("span", { class: "note", text: " \u2014 " + t.note }));
-      if (t.by === "system") li.title = "Added by the system (the investigation's steps, a finding to explain)";
-      ol.appendChild(li);
-    });
-    d.appendChild(ol);
     return d;
   }
 
@@ -377,13 +333,7 @@
     }
     card.appendChild(holder);
     show(results.length - 1);
-    if (results[results.length - 1].tool === "read_dashboard" || results[results.length - 1].tool === "read_metric") {
-      var many = results.reduce(function (n, r) { return n + (r.row_count || 0); }, 0);
-      var fold = el("details", { class: "figures" }, [el("summary", { text: "All the figures read (" + many + (many === 1 ? " row" : " rows") + ", Excel and CSV)" })]);
-      fold.addEventListener("toggle", function () { if (fold.open) show(results.length - 1); });     // drawn at its real width
-      fold.appendChild(card);
-      return fold;
-    }
+    card.redraw = function () { show(results.length - 1); };
     return card;
   }
 
@@ -592,11 +542,13 @@
   function elapsed(m) {
     if (!m.created_at) return "";
     var secs = Math.round((Date.now() - new Date(String(m.created_at).replace(" ", "T") + "Z")) / 1000);
-    return secs >= 0 ? " (" + (secs < 60 ? secs + " s" : Math.floor(secs / 60) + " min " + (secs % 60) + " s") + ")" : "";
+    var last = (m.steps || [])[(m.steps || []).length - 1];
+    var slow = secs > 25 && last && last.status === "running" && /^(plan|explain)$/.test(last.tool);      // (0.19.0) what the wait is for
+    return secs >= 0 ? " (" + (secs < 60 ? secs + " s" : Math.floor(secs / 60) + " min " + (secs % 60) + " s") + ")" + (slow ? " The LLM is busy at the moment, still waiting for it." : "") : "";
   }
 
-  /* (0.13.0) the light mode's steps in words */
-  var DOING = { find: "Finding what the question is about", plan: "Choosing the data and what to calculate", read_dashboard: "Reading the panels", read_metric: "Reading the metric",
+  /* (0.13.0) the steps in words */
+  var DOING = { find: "Finding what the question is about", ask: "Offering the choices", plan: "Choosing the data and what to calculate", read_dashboard: "Reading the panels", read_metric: "Reading the metric",
                 explain: "Writing the explanation", search: "Looking for other dashboards", report: "Preparing the report" };
   function doing(step) {
     var said = step.tool === "read_dashboard" && step.args && step.args.same ? "Asking the data, as this panel does" : DOING[step.tool];
@@ -604,24 +556,103 @@
     return said + (/^\d+ \/ \d+$/.test(step.result || "") ? " (" + step.result + ")" : "") + "…";
   }
 
-  /* (0.14.0) the light mode: what one asks next, one click each (under the last answer only: the style hides the others') */
+  /* (0.14.0) what one asks next, one click each (under the last answer only: the style hides the others') */
   function nextView(m) {
-    var state = null;
-    (m.steps || []).forEach(function (s) { if (DOING[s.tool] && s.args && s.args.state) state = s.args.state; });
-    if (!state || m.status !== "done") return null;
-    var fr = !!state.french, asks = [];
-    if ((state.names || []).length) asks = state.names.slice(0, 6);
-    else if ((state.cards || []).length || (state.measures || []).length) {
-      var who = Object.keys(state.where || {}).map(function (k) { return state.where[k]; })[0];
-      if (/\battention\b|\bsurveiller\b/.test(m.content || "")) asks.push(fr ? "Pourquoi ?" : "Why did it happen?");
-      if ((state.measures || []).some(function (x) { return x[2] && typeof x[2] === "object"; })) asks.push(fr ? "Pourquoi ?" : "Why?", fr ? "Et la semaine d\u2019avant ?" : "And the week before?");
-      else asks.push(fr ? "Et hier ?" : "And yesterday?", fr ? "Depuis lundi ?" : "Since Monday?");
-      if (who) asks.push(fr ? "À quoi est lié " + who + " ?" : "What is " + who + " linked to?");
-    }
-    if (!asks.length) return null;
+    var asks = [];
+    (m.steps || []).forEach(function (s) { if (s.args && s.args.state && s.args.state.next) asks = s.args.state.next; });      // chosen by the server (light/nexts.py)
+    if (!asks.length && !m._listed) asks = choicesOf(m);      // (0.19.1) a question back whose choices are not a list in its text
+    if (!asks.length || m.status !== "done") return null;
     return el("div", { class: "next", role: "group", "aria-label": "Ask next" }, asks.map(function (q) {
       return el("button", { type: "button", class: "chip", text: q, onclick: function () { askThis(q); } });
     }));
+  }
+
+  /* (0.19.0) The picture the server chose for the figures it read (light/picture.py): a line over time, or a bar in each row
+     of a ranking. An answer of another version has none, and stays as it was. */
+  function pictureOf(m) {
+    var p = null;
+    (m.steps || []).forEach(function (s) { if (s.args && s.args.picture) p = s.args.picture; });
+    return p;
+  }
+
+  function barsIn(table, parts) {
+    Array.prototype.forEach.call(table.querySelectorAll("tr"), function (tr, i) {
+      var cell = el(i ? "td" : "th", { class: "part", "aria-hidden": "true" });
+      if (i && parts[i - 1]) cell.appendChild(el("i", { style: "width:" + Math.max(1, Math.round(100 * parts[i - 1])) + "%" }));
+      tr.insertBefore(cell, tr.children[1].nextSibling);
+    });
+  }
+
+  /* (0.19.0) What was asked first; where it comes from, every value and the steps wait behind one line. */
+  function detailsView(node, bubble, m, answer) {
+    var light = (m.steps || []).some(function (s) { return DOING[s.tool]; });
+    var parts = [], said = "", sources = [], card = null;
+    var p = light ? pictureOf(m) : null, tables = answer.querySelectorAll(".tbl");
+    if (light) {
+      var from = Array.prototype.filter.call(answer.children, function (c) { return c.tagName === "P" && /^Source ?: /.test(c.textContent); }).pop();
+      for (var n = from; n; n = n.nextElementSibling) sources.push(n);
+      Array.prototype.forEach.call(answer.children, function (c) { if (sources.length && c.tagName === "P" && /^Normal ?: /.test(c.textContent)) sources.push(c); });
+      if (sources.length) said = sources[0].textContent.replace(/^Source ?: /, "");
+      if (p && p.kind === "bars" && tables.length && tables[0].querySelectorAll("tr").length === p.parts.length + 1) barsIn(tables[0].querySelector("table"), p.parts);
+      if (p && (p.kind === "line" || p.kind === "lines")) {     // "lines": figures of two scales, a picture each over the same hours
+        var lines = p.lines || [p], before = p.instead && tables.length ? tables[0] : answer.children[0].nextSibling;
+        var drawn = lines.map(function (one) {
+          var host = el("div", { class: "picture viz-body" }), res = { columns: one.columns, rows: one.rows };
+          answer.insertBefore(host, before);
+          return { host: host, res: res, plan: V.plan(res) };
+        });
+        requestAnimationFrame(function () {
+          var good = drawn.filter(function (d) {
+            if (d.plan.kind === "line" && V.drawLine(d.host, d.res, d.plan, d.plan.nums[0])) return true;
+            d.host.remove();
+            return false;
+          });
+          if (good.length === drawn.length && p.instead && tables.length) parts[0].insertBefore(tables[0], sources[0] ? sources[0].nextSibling : parts[0].firstChild);
+        });
+      }
+    }
+    requestAnimationFrame(function () {
+      node.classList.toggle("wide", Array.prototype.some.call(answer.querySelectorAll(".tbl"), function (t) { return t.scrollWidth > t.clientWidth + 2; }));
+    });
+    var inside = el("div", { class: "answer" }, sources);
+    parts.push(inside);
+    if ((m.results || []).length) parts.push(card = resultsView(m));
+    else if (m.results_later) parts.push(laterView(node, bubble, m));
+    var steps = stepsView(m.steps, m.id);
+    if (!light) return parts.slice(1).concat(steps || []);
+    if (steps) parts.push(steps);
+    if (parts.length === 1 && !sources.length) return [];
+    var fold = el("details", { class: "more" }, [el("summary", {}, [el("b", { text: "Details" }), el("span", { text: said })])].concat(parts));
+    if (openDetails[m.id]) fold.open = true;
+    fold.addEventListener("toggle", function () {
+      openDetails[m.id] = fold.open;
+      if (fold.open && card) card.redraw();                     // drawn at its real width
+    });
+    return [fold];
+  }
+
+  /* (0.19.1) the whole questions that a question back offers */
+  function choicesOf(m) {
+    var said = [];
+    (m.steps || []).forEach(function (s) { if (s.args && s.args.choices) said = s.args.choices; });
+    return said;
+  }
+
+  /* (0.19.0) "Which one?": the names listed are the buttons */
+  function choicesIn(answer, m) {
+    var names = [], offered = choicesOf(m), items = answer.querySelectorAll("ol > li");
+    (m.steps || []).forEach(function (s) { if (s.args && s.args.state && s.args.state.names) names = s.args.state.names; });
+    if (offered.length) {
+      names = offered;
+      if (items.length !== names.length) items = answer.querySelectorAll("ul > li");
+    }
+    if (!names.length || items.length !== names.length) return;
+    m._listed = true;
+    items.forEach(function (li, i) {
+      var b = el("button", { type: "button", class: "linkish choice", onclick: function () { askThis(names[i]); } });
+      while (li.firstChild) b.appendChild(li.firstChild);
+      li.appendChild(b);
+    });
   }
 
   function fill(node, bubble, m) {
@@ -650,10 +681,6 @@
         S.fitTables(early);
         bubble.insertBefore(early, bubble.firstChild);
       }
-      var uv = understoodView(steps);
-      if (uv) bubble.appendChild(uv);
-      var pv = planView(steps, true);
-      if (pv) bubble.appendChild(pv);
       var sv = stepsView(steps, m.id);
       if (sv) bubble.appendChild(sv);
       return;
@@ -661,10 +688,9 @@
     var answer = el("div", { class: "answer", html: m.html || S.esc(m.content) });
     S.fitTables(answer);
     codeCopyButtons(answer);
+    choicesIn(answer, m);
     bubble.appendChild(answer);
-    var rv = resultsView(m);
-    if (rv) bubble.appendChild(rv);
-    else if (m.results_later) bubble.appendChild(laterView(node, bubble, m));
+    detailsView(node, bubble, m, answer).forEach(function (part) { bubble.appendChild(part); });
     var fv = filesView(m.files);
     if (fv) bubble.appendChild(fv);
     var meta = el("div", { class: "meta" });
@@ -683,12 +709,6 @@
     bubble.appendChild(meta);
     var nv = nextView(m);
     if (nv) bubble.appendChild(nv);
-    var uv2 = understoodView(m.steps);
-    if (uv2) bubble.insertBefore(uv2, bubble.firstChild);
-    var pv2 = planView(m.steps, false);
-    if (pv2) bubble.appendChild(pv2);
-    var sv2 = stepsView(m.steps, m.id);
-    if (sv2) bubble.appendChild(sv2);
   }
 
   // ---------------------------------------------------------------- asking, polling, stopping
@@ -730,7 +750,8 @@
           if (q) q.dataset.topic = String(m.topic);
           markSubjects();
         }
-        if (nearBottom) scrollDown();
+        if (nearBottom && last && node.offsetHeight > box.clientHeight - 60) toTop(node);
+        else if (nearBottom) scrollDown();
       }
       if (/^(pending|running|cancelling)$/.test(m.status)) {
         polling = setTimeout(function () { poll(id); }, waited(m) < 15 ? 500 : 1500);    // (0.13.0) most answers are quick
@@ -744,6 +765,8 @@
   }
 
   function scrollDown() { box.scrollTop = box.scrollHeight; }
+  /* (0.19.0) an answer longer than the page is read from its first line */
+  function toTop(node) { box.scrollTop += node.getBoundingClientRect().top - box.getBoundingClientRect().top - 12; }
 
   /* (0.11.0) the question box takes the focus only when this page has it: docked on Superset's pages (a frame of the
      same site), a focus() here would take the keyboard from the page being typed in (SQL Lab: Enter would send it) */
@@ -780,7 +803,7 @@
         send.disabled = false;
         sending = false;
         var said = r.error ? r.error : (scope === "team" ? "Note saved for the team" : "Note saved for you") +
-          ": \u201c" + (r.note.title || "") + "\u201d (Notes, on the left)";
+          ": \u201c" + (r.note.title || "") + "\u201d (/note alone shows them all)";
         box.appendChild(el("div", { class: "msg assistant notice" + (r.error ? " error" : "") }, [el("div", { class: "bubble", text: said })]));
         scrollDown();
         if (!r.error) input.value = "";
@@ -812,73 +835,8 @@
     }, function () { send.disabled = false; sending = false; });    // (0.11.0) an answer cut on the way: Send again
   }
 
-  // ---------------------------------------------------------------- memory
-  /* canEdit: Edit; canForget: Forget (0.11.0: a team's memory is forgotten by an AI Admin only, as the server allows) */
-  function memoryItem(m, canEdit, canForget) {
-    var text = el("span", { class: "memory-text", text: m.text });
-    var li = el("li", {}, [text,
-      el("span", { class: "muted", text: " \u00b7 " + m.kind + (m.category ? ", " + m.category : "") + (m.source === "chat" ? " \u00b7 learned from a chat" : "") })]);
-    if (canEdit) {             /* (0.10.9.1) edited in place: the text as written, its kind */
-      li.appendChild(el("button", { class: "link", type: "button", text: "Edit", onclick: function () {
-        var box = el("textarea", { class: "memory-edit", rows: Math.min(12, Math.max(2, (m.text || "").split("\n").length + 1)) });
-        box.value = m.text || "";
-        var kind = el("select", {}, ["preference", "rule", "fact"].map(function (k) {
-          return el("option", { value: k, text: k, selected: k === m.kind ? "selected" : null });
-        }));
-        var msg = el("span", { class: "result" });
-        var form = el("div", { class: "memory-form" }, [box, kind,
-          el("button", { type: "button", text: "Save", onclick: function () {
-            S.chat("PUT", "memory/" + m.id, { text: box.value, kind: kind.value }).then(function (r) {
-              if (r.error) { msg.textContent = r.error; msg.className = "result bad"; return; }
-              loadMemory();
-            });
-          } }),
-          el("button", { class: "link", type: "button", text: "Cancel", onclick: function () { loadMemory(); } }), msg]);
-        li.innerHTML = "";
-        li.appendChild(form);
-        box.focus();
-      } }));
-    }
-    if (canForget) {
-      li.appendChild(S.sureButton("Forget", function () { S.chat("DELETE", "memory/" + m.id).then(loadMemory); }, {
-        ask: "Forget this?", yes: "Forget", detail: m.scope === "team" ? "The team's agent no longer uses it." :
-          "The agent no longer uses it in your answers." }));
-    }
-    return li;
-  }
-  function loadMemory() {
-    S.chat("GET", "memory").then(function (d) {
-      var mine = document.getElementById("memory-mine"), team = document.getElementById("memory-team"),
-          prop = document.getElementById("memory-proposed");
-      mine.innerHTML = ""; team.innerHTML = ""; prop.innerHTML = "";
-      (d.mine || []).forEach(function (m) { mine.appendChild(memoryItem(m, true, true)); });
-      (d.team || []).forEach(function (m) { team.appendChild(memoryItem(m, d.is_admin, d.is_admin && S.canDelete)); });
-      (d.proposed || []).forEach(function (m) { prop.appendChild(memoryItem(m, true, true)); });
-      if (!(d.mine || []).length) mine.appendChild(el("li", { class: "muted", text: "Nothing yet." }));
-      if (!(d.team || []).length) team.appendChild(el("li", { class: "muted", text: "Nothing yet." }));
-      document.getElementById("memory-proposed-box").hidden = !(d.proposed || []).length;
-    });
-  }
-  document.getElementById("open-memory").addEventListener("click", function () {
-    // (0.11.0) an editor's team memory is approved at once: no approval to wait for
-    forWhom("memory-scope", S.canEdit ? "For the team" : "For the team (after an admin's approval)");
-    document.getElementById("memory-drawer").hidden = false;
-    loadMemory();
-  });
-  document.getElementById("memory-close").addEventListener("click", function () { document.getElementById("memory-drawer").hidden = true; });
-  document.getElementById("memory-save").addEventListener("click", function () {
-    var res = document.getElementById("memory-result"), text = document.getElementById("memory-text");
-    var who = scopeOf(document.getElementById("memory-scope").value);
-    S.chat("POST", "memory", { text: text.value, scope: who.scope, group_id: who.group_id }).then(function (r) {
-      if (r.error) { res.textContent = r.error; res.className = "result bad"; return; }
-      res.textContent = r.memory.status === "proposed" ? "saved: waiting for an admin's approval" : "remembered";
-      res.className = "result good";
-      text.value = "";
-      loadMemory();
-    });
-  });
   document.addEventListener("keydown", function (ev) {
-    if (ev.key === "Escape") { document.getElementById("memory-drawer").hidden = true; document.getElementById("notes-drawer").hidden = true; }
+    if (ev.key === "Escape") document.getElementById("notes-drawer").hidden = true;
   });
 
   // ---------------------------------------------------------------- notes (0.7)
@@ -955,7 +913,7 @@
       }
     });
   }
-  /* who a note or a memory may be for (0.9.6): yourself; everyone and your groups (teams) when your role shares */
+  /* who a note may be for (0.9.6): yourself; everyone and your groups (teams) when your role shares */
   var sharing = null;
   function forWhom(selectId, teamLabel) {
     var sel = document.getElementById(selectId);
@@ -998,7 +956,6 @@
       loadNotes(true);
     });
   }
-  document.getElementById("open-notes").addEventListener("click", openNotes);
   document.getElementById("notes-close").addEventListener("click", function () { document.getElementById("notes-drawer").hidden = true; });
   document.getElementById("note-save").addEventListener("click", saveNote);
   document.getElementById("note-text").addEventListener("keydown", function (ev) {

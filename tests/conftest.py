@@ -9,6 +9,10 @@ import tempfile
 
 import pytest
 
+# (0.19.0) the code of this tree and no other: with an editable install of another version, a file that is missing here was taken from there in silence, the
+# tests passed, and the package would have failed at its first use
+sys.meta_path[:] = [f for f in sys.meta_path if not str(getattr(f, "__module__", "")).startswith("__editable___supagent")]
+
 _TMP = tempfile.mkdtemp(prefix="supagent-tests-")
 _CONFIG = os.path.join(_TMP, "superset_config.py")
 with open(_CONFIG, "w", encoding="utf-8") as fh:
@@ -18,11 +22,8 @@ SECRET_KEY = "supagent-tests-" + "x" * 32
 WTF_CSRF_ENABLED = False
 TALISMAN_ENABLED = False
 TESTING = True
-SUPAGENT_AGENT_ROUTER = False          # the router's LLM call only in its own tests (scripted LLMs elsewhere)
 SUPAGENT_KNOWLEDGE_APPLY_BACKGROUND = False   # saves apply at once (the background has its own test)
 SUPAGENT_MAP_HINTS_BACKGROUND = False         # the map's sentences read at once (the background has its own test)
-SUPAGENT_LIGHT_ENABLED = False                # (0.13.0) the full agent here; the light mode in tests/light
-SUPAGENT_LEARN_ESSENTIAL_ONLY = False
 SUPAGENT_DOCS_SINGLE_PAGE = False
 from supagent import init_app as FLASK_APP_MUTATOR
 ''')
@@ -61,7 +62,7 @@ def app():
                             password=PASSWORD)
         db.session.commit()
         db.session.remove()
-        import supagent.governed.pipeline  # noqa: F401  (imported once as the app does: before any test patches)
+        import supagent.light.agent  # noqa: F401  (imported once as the app does: before any test patches)
     yield app                    # no context held open: every request and test has its own g
 
 
@@ -156,35 +157,3 @@ def ctx(app):
 def login(client, user: str) -> None:
     r = client.post("/login/", data={"username": user, "password": PASSWORD}, follow_redirects=False)
     assert r.status_code in (200, 302), r.status_code
-
-
-
-@pytest.fixture()
-def no_ledger(ctx):
-    """A test of another check whose scripted model answers an investigation without a work plan (agent.ledger,
-    0.9.2, sends its open steps back once): the plan off for that test."""
-    from supagent import settings
-
-    settings.set_value("agent.ledger", False)
-    yield
-    settings.set_value("agent.ledger", None)
-
-
-def part_of(child, *parents, status="approved"):
-    """(0.9.6) The value `child` is part of each of `parents`: links of kind part_of between them (values or ids)."""
-    from superset.extensions import db
-
-    from supagent.models import Link
-
-    cid = getattr(child, "id", child)
-    for p in parents:
-        db.session.add(Link(a_ref=f"facet:{cid}", b_ref=f"facet:{getattr(p, 'id', p)}", kind="part_of",
-                            status=status, source="admin"))
-    db.session.flush()
-
-
-def parts_of(child, statuses=("approved",)):
-    """(0.9.6) The ids of the values `child` is part of, by its part_of links of these statuses."""
-    from supagent.knowledge.facets import part_of_map
-
-    return part_of_map(tuple(statuses)).get(getattr(child, "id", child), [])

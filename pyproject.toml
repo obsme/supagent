@@ -4,22 +4,20 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "supagent"
-version = "0.18.0"
-description = "An AI agent inside Apache Superset: chat page, a data dictionary learned every day (metrics and index fields, their types, units and relationships) stored in Superset's database, tools that act with the user's permissions"
+version = "0.19.1"
+description = "Ask your monitoring inside Apache Superset: a chat that reads OpenSearch indices, Prometheus metrics and dashboards with the user's own permissions, a map of what is watched, daily reports, and the same answers for other programs"
 readme = "README.md"
 requires-python = ">=3.10"
 license = { text = "Apache-2.0" }
-# everything else comes with Superset (Flask-AppBuilder, SQLAlchemy, Celery, requests, PyYAML,
-# markdown, nh3, Pillow); pydantic comes with Superset 6.1 but not 6.0; fastmcp (Superset's MCP
-# service, to save charts and dashboards) is optional
-dependencies = ["pydantic>=2.8,<3"]
+# everything it needs comes with Superset 6.1 (Flask-AppBuilder, SQLAlchemy, Celery, requests, PyYAML, markdown, nh3)
+dependencies = []
 
 [project.optional-dependencies]
 test = ["pytest"]
-# the governed pipeline as a LangGraph graph, and other MCP servers as sources (agent.pipeline, mcp.servers)
-graph = ["langgraph>=1.2,<2", "langchain-core>=1.6,<2", "langchain-mcp-adapters>=0.3,<0.4"]
 # Grafana read through its MCP server (grafana.mcp_url): the MCP client
 grafana = ["mcp>=1.20,<2"]
+# `superset supagent mcp`: the tools served by Superset's own python (Superset's own extra "fastmcp" brings it too)
+mcp = ["fastmcp>=2"]
 
 [project.entry-points."flask.commands"]
 supagent = "supagent.cli:supagent"

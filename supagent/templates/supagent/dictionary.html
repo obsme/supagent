@@ -1,16 +1,13 @@
 {% extends "supagent/base.html" %}
 {% block title %}Data dictionary{% endblock %}
 {% block content %}
-<div class="dict{% if light %} light{% endif %}">
+<div class="dict">
   <section class="dict-head">
     <div class="sec-head"><h1>Data dictionary</h1>
       <button type="button" class="info" aria-controls="x-dict" aria-label="About the Data dictionary">i</button></div>
-    <div class="explain" id="x-dict">{% if light %}What the chat uses beside your dashboards: the pages of your team
-      (<b>Documents and sites</b>), the <b>Dashboards</b> it may look at, your definitions (<b>Catalog</b>), your notes, and the names of the metrics and
-      fields it learned (<b>Data</b>). The parts of the full agent are hidden while the light mode is on.{% else %}Everything the agent knows and uses in its answers: what the team wrote (the catalog,
-      the team memory, the documents and sites, the notes), the Context written from it, and what the agent learns
-      every day from the data and the chats. Texts marked <span class="badge llm">AI-written</span> are the LLM's until
-      an admin approves or corrects them.{% endif %}</div>
+    <div class="explain" id="x-dict">What the chat uses beside your dashboards: the pages of your team
+      (<b>Documents</b>), the <b>Dashboards</b> it may look at, your definitions (<b>Catalog</b>), your notes, and the names of the metrics and
+      fields it learned.</div>
     <details id="sources-box" class="sources-box">
       <summary id="sources-line">Databases</summary>
       <div id="sources" class="sources"></div>
@@ -18,44 +15,25 @@
   </section>
 
   <nav class="maintabs" role="tablist" aria-label="Data dictionary">
-    <button type="button" role="tab" data-tab="review" class="admin-only full-only">To review <span class="count" id="review-count" hidden></span></button>
-    <button type="button" role="tab" data-tab="knowledge">Knowledge</button>
-    <button type="button" role="tab" data-tab="data">Data</button>
+    <button type="button" role="tab" data-tab="docs">Documents</button>
+    <button type="button" role="tab" data-tab="catalog">Catalog</button>
+    <button type="button" role="tab" data-tab="dashboards" class="admin-only">Dashboards</button>
+    <button type="button" role="tab" data-tab="notes">Notes</button>
+    <button type="button" role="tab" data-tab="browse">Metrics and fields</button>
     <button type="button" role="tab" data-tab="search">Search</button>
     <span class="grow"></span>
     <span id="apply-state" class="apply-state" role="status" aria-live="polite" hidden></span>
   </nav>
 
-  <!-- To review (admins): what waits for a decision, each item with its actions -->
-  <section id="tab-review" class="tab" hidden>
-    <div id="review-sorted" class="review-sorted"></div>
-    <div id="review-summary" class="review-summary"></div>
-    <div id="review"></div>
-  </section>
-
-  <!-- Knowledge: what the team gives the agent, what the agent learned, the system as a picture -->
+  <!-- Knowledge: what the team gives the chat -->
   <section id="tab-knowledge" class="tab" hidden>
-    <nav class="subnav" aria-label="Knowledge">
-      <button type="button" data-sub="catalog">Catalog</button>
-      <button type="button" data-sub="memory" class="full-only">Team memory</button>
-      <button type="button" data-sub="docs">Documents and sites</button>
-      {% if light %}<button type="button" data-sub="dashboards" class="admin-only">Dashboards</button>{% endif %}
-      <button type="button" data-sub="notes">Notes</button>
-      <button type="button" data-sub="context" class="full-only">Context</button>
-      <button type="button" data-sub="learned" class="full-only">Learned by the agent</button>
-      <button type="button" data-sub="categories" class="admin-only full-only">Categories</button>
-      <button type="button" data-sub="overview" class="admin-only full-only">Overview</button>
-      <button type="button" data-sub="map" class="full-only">System map</button>
-    </nav>
-
     <div id="sub-catalog" class="sub" hidden>
       <div class="sec-head"><h2>Catalog</h2>
         <button type="button" class="info" aria-controls="x-catalog" aria-label="About the catalog">i</button></div>
       <div class="explain" id="x-catalog">What people know about the data, one entry each: the glossary, one entry per
-        index, groups of metrics, relationships, health checks, the rules the agent always follows, guides
-        (documentation, runbooks, how-tos) and formulas. Each entry keeps its history, so a mistaken change or deletion
-        can be restored. Entries marked <span class="badge agent">agent</span> were written by the agent from evidence
-        it can check.</div>
+        index, groups of metrics, rules, formulas and guides
+        (documentation, runbooks, how-tos). Each entry keeps its history, so a mistaken change or deletion
+        can be restored.</div>
       <div class="filters">
         <select id="cat-class" aria-label="Classification"><option value="">All classifications</option></select>
         <select id="cat-category" aria-label="Category"><option value="">All categories</option></select>
@@ -75,31 +53,8 @@
       </table></div>
     </div>
 
-    <div id="sub-memory" class="sub" hidden>
-      <div class="sec-head"><h2>Team memory</h2>
-        <button type="button" class="info" aria-controls="x-memory" aria-label="About the team memory">i</button></div>
-      <div class="explain" id="x-memory">Preferences, rules and facts for everyone, learned from the chats or written here.
-        A memory proposed from a chat is not used until an admin approves it.</div>
-      <div class="add-row admin-only">
-        <textarea id="mem-text" rows="2" placeholder="e.g. Yesterday means the previous business day." aria-label="New team memory"></textarea>
-        <select id="mem-kind" aria-label="Kind"><option value="rule">rule</option><option value="fact">fact</option>
-          <option value="preference">preference</option></select>
-        <input id="mem-category" type="text" placeholder="Category (optional)" aria-label="Category">
-        <button type="button" class="btn primary" id="mem-add">Add for the team</button>
-        <span id="mem-result" class="result"></span>
-      </div>
-      <div class="filters">
-        <select id="mem-status" aria-label="State"><option value="">All states</option><option value="active">Used</option>
-          <option value="proposed">Proposed</option><option value="disabled">Disabled</option>
-          <option value="catalog">Moved to the catalog</option></select>
-        <input id="mem-q" type="search" placeholder="Search the memory" aria-label="Search the team memory">
-      </div>
-      <div class="table-wrap"><table class="grid" id="team-memory">
-        <thead><tr><th>Memory</th><th>Kind</th><th>By</th><th>State</th><th></th></tr></thead><tbody></tbody></table></div>
-    </div>
-
     <div id="sub-docs" class="sub" hidden>
-      <div class="sec-head"><h2>Documents and sites</h2>
+      <div class="sec-head"><h2>Documents</h2>
         <button type="button" class="info" aria-controls="x-docs" aria-label="About the documents and sites">i</button></div>
       <div class="explain" id="x-docs">Documents the agent searches: text, Markdown or HTML files, web pages and sites, wiki
         spaces (Confluence) and repositories (Bitbucket), read again every few days. Each page is cut in pieces kept in
@@ -111,6 +66,9 @@
         <div class="fields two">
           <label class="field field-wide"><span id="doc-url-label">Address of a page, a site, a wiki space or a repository</span>
             <input type="text" id="doc-url" placeholder="https://wiki.example.com/display/OPS/Runbooks"></label>
+        </div>
+        <details class="advanced" id="doc-options"><summary>Options: sign-in, category, how often it is read again</summary>
+        <div class="fields two">
           <label class="field"><span>Read as</span><select id="doc-reader">
             <option value="">Detected from the address</option><option value="web">Web page or site</option>
             <option value="confluence">Confluence wiki</option><option value="bitbucket">Bitbucket repository</option></select></label>
@@ -138,6 +96,7 @@
         <p class="muted small-note" id="doc-auth-note" hidden>The token is kept encrypted and sent only to this site.
           What it reads becomes searchable by everyone who can open the Data dictionary: use a token that only reads
           what they may see.</p>
+        </details>
         <div class="actions">
           <button type="button" class="btn primary" id="doc-add">Add</button>
           <span id="doc-one" class="muted small-note" hidden>Only this page is read: not the pages under it, nor the ones it links to.</span>
@@ -150,30 +109,17 @@
         <thead><tr><th>Document</th><th>Category</th><th class="num">Pages</th><th class="num">Size</th>
           <th class="num">In the search</th><th>State</th><th>Read</th><th></th></tr></thead>
         <tbody></tbody></table></div>
-      {% if not light %}
-      <div class="admin-only">
-        <div class="sec-head dash-title"><h3>Dashboards and visualizations</h3>
-          <button type="button" class="info" aria-controls="x-dash" aria-label="About the dashboards">i</button></div>
-        <div class="explain" id="x-dash">The dashboards of the team's Grafana and OpenSearch Dashboards that the agent
-          reads: the learning explains them, the Context and the search have them, the agent's tools list and read
-          them, its investigations look at their panels. Switch off what the agent should not read: its page leaves
-          the Context and the search at once. To read only a few, Deactivate all then switch on those needed (new
-          dashboards then wait until someone activates them); the last modified date helps to choose. An OpenSearch
-          Dashboards dashboard switched on reads its visualizations too. Alert rules are all read. The connections are
-          set in Settings (grafana.*, osd.*); only an admin changes what is read.</div>
-        <div id="dash"></div>
-      </div>
-      {% endif %}
+      
     </div>
 
     <div id="sub-dashboards" class="sub" hidden>
-      {% if light %}<div class="sec-head"><h2>Dashboards</h2>
+      <div class="sec-head"><h2>Dashboards</h2>
         <button type="button" class="info" aria-controls="x-dash" aria-label="About the dashboards">i</button></div>
       <div class="explain" id="x-dash">The dashboards of Superset, Grafana and Kibana that the chat, the daily report and the map look at. Switch off
         those it should not use: they leave the chat at once. To keep only a few: Deactivate all, then switch on the ones needed (new dashboards
         then wait until someone switches them on). A question on a figure (the CPU of a server, the failed jobs) is asked to the data themselves,
         whatever is chosen here. A whole system is switched on or off in Settings; only an admin changes what is looked at.</div>
-      <div id="dash"></div>{% endif %}
+      <div id="dash"></div>
     </div>
 
     <div id="sub-notes" class="sub" hidden>
@@ -194,221 +140,10 @@
       <div class="pager" id="note-pager"></div>
     </div>
 
-    <div id="sub-context" class="sub" hidden>
-      <div class="sec-head"><h2>Context</h2>
-        <button type="button" class="info" aria-controls="x-context" aria-label="About the Context">i</button>
-        <span class="grow"></span>
-        <span class="ctx-tools">
-          <input id="ctx-q" type="search" placeholder="Find in the Context" aria-label="Find in the Context">
-          <span class="export-label">Export all:</span>
-          <a class="btn small" id="ctx-docx" href="#" title="The whole Context as a book: a summary, the contents, its parts and numbered chapters, the related pages of each page (Word)">Book (Word)</a>
-          <a class="btn small" id="ctx-pdf" href="#" title="The whole Context as a book: a summary, the contents with page numbers, its parts and numbered chapters, the related pages of each page (PDF)">Book (PDF)</a>
-        </span></div>
-      <div class="explain" id="x-context">What the system is, functionally and technically, written every night from what the
-        team shares (documents, catalog, team memory, the dictionary, the answers marked Helpful). A page marked
-        <span class="badge llm">AI-written</span> is the LLM's, from the sources listed under it. A page an admin corrected
-        is theirs: the agent never writes over it. You see the pages of the databases you may query.</div>
-      <div id="ctx-actions" class="agent-summary"></div>
-      <div class="ctx-reader">
-        <nav class="ctx-toc" id="ctx-toc" aria-label="Contents of the Context"></nav>
-        <article class="ctx-article" id="ctx-article" aria-live="polite"></article>
-      </div>
-    </div>
-
-    <div id="sub-learned" class="sub" hidden>
-      <div class="sec-head"><h2>Learned by the agent</h2>
-        <button type="button" class="info" aria-controls="x-learned" aria-label="About what the agent learned">i</button></div>
-      <div class="explain" id="x-learned">What the agent learned by itself, on the databases you may query: the answers
-        people marked Helpful, where the data of the questions was, the catalog entries it wrote from evidence, and how
-        long each kind of query takes.</div>
-      <div id="agent-summary" class="agent-summary"></div>
-
-      <div class="sec-head"><h3 class="section-title">Learned answers</h3>
-        <button type="button" class="info" aria-controls="x-recipes" aria-label="About the learned answers">i</button></div>
-      <div class="explain" id="x-recipes">Answers marked <strong>Helpful</strong> in the chat, under a short generic question,
-        with the way to the result; the most useful first: what people said of the answers each was given to, its query run
-        again and whether it worked. One that people keep saying is wrong is no longer proposed. Small request or big one
-        (a count, an extract, a check, an investigation), each keeps <strong>its path</strong>: the data it used (the
-        tables with their fields, the metrics with their labels) and its steps, without the values of that one case; the
-        agent is given it with the query for the next similar question. An answer that ran no query to keep (a health
-        check, a comparison with usual) is learned as its path. <strong>helpful</strong>:
-        waiting for an admin, who may correct its question, its query or its path before confirming it (Edit);
-        <strong>confirmed</strong>: approved and proposed first; <strong>rejected</strong>: never proposed.</div>
-      <div class="filters"><select id="r-status" aria-label="Status"><option value="">All</option>
-        <option value="helpful">Helpful, to review</option><option value="confirmed">Confirmed</option>
-        <option value="rejected">Rejected</option><option value="auto">Saved automatically (0.2.1 and before)</option>
-        </select></div>
-      <div class="table-wrap"><table class="grid" id="recipes">
-        <thead><tr><th>Question</th><th>Way</th><th class="num">Time</th><th class="num">Helpful / not</th><th>Status</th><th></th></tr></thead>
-        <tbody></tbody></table></div>
-
-      <div class="sec-head"><h3 class="section-title">Catalog entries the agent wrote</h3></div>
-      <div class="table-wrap"><table class="grid" id="agent-entries">
-        <thead><tr><th>Entry</th><th>Classification</th><th>From</th><th>Updated</th></tr></thead>
-        <tbody></tbody></table></div>
-
-      <div class="sec-head"><h3 class="section-title">Where the data of the questions was</h3>
-        <button type="button" class="info" aria-controls="x-where" aria-label="About where the data was">i</button></div>
-      <div class="explain" id="x-where">The tables the answers read, with the words of the questions that led there
-        (stems: "fail" for failed, failure...) and how many answers used each. A word in <strong>bold</strong> led only
-        there; the grey ones also led to other tables (point at one: which, and in which databases): alone, such a word
-        does not say where the data is. Learned from the answers; an answer marked Not helpful takes back what it taught.
-        Admins: &times; removes a word from a table, and Add puts words on a table by hand (a team's own words for its
-        data, before any answer used them): those never fade.</div>
-      <div class="filters">
-        <input id="w-q" type="search" placeholder="A word or a table" aria-label="Search the words and tables">
-        <select id="w-db" aria-label="Database"><option value="">Every database</option></select>
-      </div>
-      <div class="add-row admin-only" id="w-add" role="group" aria-label="Add words to a table">
-        <input id="w-add-words" type="text" placeholder="Words of the questions, e.g. rejects, failed runs" aria-label="Words">
-        <select id="w-add-db" aria-label="Database of the table"><option value="">Database…</option></select>
-        <input id="w-add-table" type="text" list="w-add-tables" placeholder="Index or metric" aria-label="Index or metric">
-        <datalist id="w-add-tables"></datalist>
-        <button type="button" class="btn primary" id="w-add-go">Add</button>
-        <span id="w-add-result" class="result" role="status" aria-live="polite"></span>
-      </div>
-      <div class="table-wrap"><table class="grid" id="associations">
-        <thead><tr><th>Where the data was</th><th>Database</th><th>Words of the questions that led there</th>
-          <th class="num">Answers</th><th>Last</th></tr></thead>
-        <tbody></tbody></table></div>
-      <div class="pager" id="w-pager"></div>
-
-      <div class="sec-head"><h3 class="section-title">Query timings</h3>
-        <button type="button" class="info" aria-controls="x-timings" aria-label="About the query timings">i</button></div>
-      <div class="explain" id="x-timings">How long each kind of query took (values replaced by ?), slowest first: the agent
-        sees them next to the metric or index it is about to query.</div>
-      <div class="table-wrap"><table class="grid" id="timings">
-        <thead><tr><th>On</th><th>Kind of query</th><th class="num">Calls</th><th class="num">Average</th>
-          <th class="num">Slowest</th><th class="num">Failed</th></tr></thead><tbody></tbody></table></div>
-      <div class="pager" id="t-pager" hidden></div>
-    </div>
-
-    <div id="sub-categories" class="sub" hidden>
-      <div class="sec-head"><h2>Categories</h2>
-        <button type="button" class="info" aria-controls="x-categories" aria-label="About the categories">i</button></div>
-      <div class="explain" id="x-categories">Every piece of knowledge is classified, in this platform's own words: functional
-        or technical, its subjects, the applications and the components it is about, and your own categories (server,
-        environment, team…). The LLM classifies what changes every day and may propose new values; a new value is used
-        once an admin approves it. An admin also adds a value here (used at once) and, with Edit, moves a value to
-        another category; Links… shows a value's links to other parts (what each is, what it does, its way) and adds
-        one. Tick the boxes of several values to change them together: put them in a category or a subcategory, or
-        give each the same link to one other value (a component, an application…). The router and the search use
-        them to find the knowledge a question needs; the System map draws them.</div>
-      <div class="filters">
-        <select id="fac-facet" aria-label="Category"><option value="">All categories</option>
-          <option value="subject">Subjects</option><option value="application">Applications</option>
-          <option value="component">Components</option><option value="aspect">Aspect</option></select>
-        <select id="fac-status" aria-label="State"><option value="">Approved and proposed</option>
-          <option value="approved">Approved</option><option value="proposed">Proposed</option></select>
-        <input id="fac-q" type="search" placeholder="Search the values" aria-label="Search the categories">
-        <span id="fac-bulk"></span>
-      </div>
-      <div class="filters facet-add" role="group" aria-label="Add a value">
-        <select id="fac-new-facet" aria-label="Category of the new value"><option value="subject">Subject</option>
-          <option value="application">Application</option><option value="component">Component</option></select>
-        <input id="fac-new-value" type="text" maxlength="128" placeholder="New value, e.g. Pricing" aria-label="New value">
-        <input id="fac-new-desc" type="text" placeholder="What it covers (optional)" aria-label="What it covers">
-        <input id="fac-new-syn" type="text" placeholder="Also called (comma separated)" aria-label="Also called">
-        <button type="button" class="btn primary" id="fac-add">Add</button>
-        <span id="fac-result" class="result" role="status" aria-live="polite"></span>
-      </div>
-      <details class="cat-own" id="cat-own">
-        <summary>Categories: add, rename or remove one, and where their values come from</summary>
-        <div class="sec-head"><span class="muted">Read from the data's fields</span>
-          <button type="button" class="info" aria-controls="x-cat-own" aria-label="About the categories of your own">i</button></div>
-        <div class="explain" id="x-cat-own">Subject, application and component, and your own (server, environment,
-          team…). A category can read its values from the data: the fields whose names match its pattern (e.g.
-          <code>^(host|node|server)$</code>); two such fields of one index, or two such labels of one metric's series,
-          tell which values go together: a link between them (a metric's at once, an index's proposed to you in To
-          review). Edit changes the name of one of yours (its values follow) and the field names
-          of any; Remove takes one of yours away with its values and everything that names them (it asks first).</div>
-        <ul id="cat-own-list" class="cat-own-list"></ul>
-        <div class="filters" role="group" aria-label="Add a category">
-          <input id="cat-own-name" type="text" maxlength="24" placeholder="New category, e.g. server" aria-label="New category">
-          <input id="cat-own-fields" type="text" placeholder="Field names it reads, e.g. ^(host|node|server)$" aria-label="Field names pattern">
-          <button type="button" class="btn" id="cat-own-add">Add</button>
-          <span id="cat-own-result" class="result" role="status" aria-live="polite"></span>
-        </div>
-      </details>
-      <div id="fac-sel" class="fac-sel" role="region" aria-label="The values chosen" hidden></div>
-      <div class="table-wrap" id="fac-list"><table class="grid" id="facets">
-        <thead><tr><th class="pick-col"><input type="checkbox" id="fac-all" aria-label="Choose every value shown"></th>
-          <th>Value</th><th>Category</th><th class="num">Items</th><th>For example</th><th>State</th><th></th></tr></thead>
-        <tbody></tbody></table></div>
-    </div>
-
-    <!-- (0.12.0) the overview: the system as its admin describes it (admins only) -->
-    <div id="sub-overview" class="sub" hidden>
-      <div class="sec-head"><h2>Overview</h2>
-        <button type="button" class="info" aria-controls="x-overview" aria-label="About the overview">i</button></div>
-      <div class="explain" id="x-overview">The system as you describe it, once: its projects (what each is, the parts
-        of the map it is made of, its repositories and wiki spaces), how they are linked, the ones kept apart, your
-        rules and notes. The AI drafts it from the map; you correct it and save it, and it is yours: a newer draft
-        waits beside it, never over it. Saved, it sorts To review for you (what fits it, what contradicts it, what it
-        cannot tell). Drafting or saving it changes nothing on the map. Admins only: nobody else sees it.</div>
-      <div id="overview"></div>
-    </div>
-
-    <div id="sub-map" class="sub" hidden>
-      <div class="sec-head"><h2>System map</h2>
-        <button type="button" class="info" aria-controls="x-map" aria-label="About the system map">i</button>
-        <span id="map-state" class="map-state" role="status" aria-live="polite"></span>
-        <span class="grow"></span>
-        <span class="map-tools">
-          <span id="map-focus" class="map-pick"></span>
-          <button type="button" class="btn small" id="map-fit" title="Fit the map to the window">Fit</button>
-          <button type="button" class="btn small" id="map-full" aria-pressed="false"
-            title="The map on the whole screen (Escape: back)">Full screen</button>
-          <button type="button" class="btn small admin-only" id="map-edit" aria-pressed="false"
-            title="Move the boxes, add interactions, write what each part does">Edit</button>
-          <span class="export-label">Export:</span>
-          <button type="button" class="btn small" id="map-png">PNG</button>
-          <button type="button" class="btn small" id="map-svg">SVG</button>
-          <button type="button" class="btn small" id="map-pdf">PDF</button>
-        </span></div>
-      <div class="explain" id="x-map">The architecture of the system as the categories describe it: one column per
-        category (subjects, applications, components, servers…), each part in its box with what it does (its description,
-        else a sentence of the documents that name it), and the links between parts as arrows (one kind of relation:
-        each says what it is and what it does on a click; an arrow at both ends when it goes both ways). Click the name
-        of a category to fold
-        its parts into one box, and again to open them (a big category starts folded). A category can be drawn inside
-        another (Categories → Edit → Inside: a server's disks inside the server, a disk's partitions inside the disk,
-        as many levels as you need), and a part inside another of its category it is part of (a sub-subject inside
-        its subject): the line at the bottom of a box opens the parts inside it, and closes them again (the ⓘ of a
-        category opens or closes them all; this browser remembers). Filter the map in the box above it: type to find
-        categories and parts, choose several (a part comes with what it is in, what is inside it, every level down,
-        and the parts it is linked to; nothing chosen: everything); a part's panel has “Filter the map on it”. A big
-        category shows its parts in groups opened with a click: by what they hold (servers by the components that
-        run on them, as the links say) or by what they belong to (servers by their application), as you choose in
-        its ⓘ (by default what they hold, when most of them hold something). The funnel on a category's name or on a
-        part's box filters the map on it (again: no longer). Editors change the map where it is drawn, each change
-        saved at once: a part's panel puts it inside another part (moved, or copied: inside both), takes it out, adds a
-        value inside it, removes it (who may delete); a category's ⓘ adds a value, a subcategory, and says which category
-        it is drawn inside; “+ Category” makes one. A category is also switched in the
-        legend, or hidden with the cross in its name (your categories stay in this browser; the lines shown are the
-        ones between what is shown). Full screen puts the map on the whole screen. It follows the
-        categories by itself (read again every 20 seconds while you look at it, not
-        after 15 minutes with nobody at the page: a new part or a new link is outlined for a moment) and the data:
-        a part whose items are gone says so. It
-        draws the approved values: a proposed one comes once approved in To review. Admins: Edit to move the boxes
-        and the categories (drag a category's name), to put categories in a group drawn around them (Group
-        categories…: display only), to draw an interaction (click a box, then another), and to write what a part or
-        an interaction is.</div>
-      <div id="map-legend" class="map-legend"></div>
-      <div class="map-wrap">
-        <div id="map-canvas" class="map-canvas" tabindex="0" aria-label="System map"></div>
-        <aside id="map-side" class="map-side" hidden aria-live="polite"></aside>
-      </div>
-    </div>
   </section>
 
   <!-- Data: what the daily learning found in the databases -->
   <section id="tab-data" class="tab" hidden>
-    <nav class="subnav" aria-label="Data">
-      <button type="button" data-sub="browse">Browse</button>
-      <button type="button" data-sub="relations" class="full-only">Relations</button>
-      <button type="button" data-sub="changes" class="full-only">Changes</button>
-    </nav>
     <div id="sub-browse" class="sub" hidden>
       <form id="filters" class="filters" autocomplete="off">
         <select id="f-source" aria-label="Database"><option value="">All databases</option></select>
@@ -428,25 +163,6 @@
       </table></div>
       <div class="pager"><button type="button" class="btn" id="prev">Previous</button><span id="page-info" class="muted"></span><button type="button" class="btn" id="next">Next</button></div>
     </div>
-    <div id="sub-relations" class="sub" hidden>
-      <div class="sec-head"><h2>Relations</h2>
-        <button type="button" class="info" aria-controls="x-relations" aria-label="About the relations">i</button></div>
-      <div class="explain" id="x-relations">How metrics and index fields relate: written in the catalog, or measured on
-        the data (the values two columns have in common, measured again every day). A measured relation that is wrong: an
-        admin marks it <strong>Wrong</strong> and it is never given to the agent; the right one is a catalog entry of
-        classification <em>relationships</em>.</div>
-      <div class="table-wrap"><table class="grid" id="relations">
-        <thead><tr><th>Relation</th><th>Origin</th><th class="num">Confidence</th><th></th></tr></thead><tbody></tbody>
-      </table></div>
-      <div class="pager" id="rel-pager" hidden></div>
-    </div>
-    <div id="sub-changes" class="sub" hidden>
-      <div class="filters"><label>Last <select id="c-days"><option>1</option><option selected>7</option><option>30</option></select> days</label></div>
-      <div class="table-wrap"><table class="grid" id="changes">
-        <thead><tr><th>When</th><th>Change</th><th>What</th><th>Database</th><th>Detail</th></tr></thead><tbody></tbody>
-      </table></div>
-      <div class="pager" id="c-pager" hidden></div>
-    </div>
   </section>
 
   <!-- Search: as the agent searches for each question -->
@@ -460,9 +176,7 @@
       <select id="k-kind" aria-label="Kind"><option value="">Everything</option><option value="metric">Metrics</option>
         <option value="index">Indices</option><option value="guide">Guides</option><option value="teamnote">Notes</option>
         <option value="rule">Rules</option><option value="glossary">Glossary</option><option value="formula">Formulas</option>
-        <option value="recipe">Learned answers</option>
-        <option value="memory">Memory</option><option value="doc">Documents and sites</option>
-        <option value="context">Context</option></select>
+        <option value="doc">Documents and sites</option></select>
       <button type="submit" class="btn primary">Search</button>
     </form>
     <div id="k-count" class="muted k-count" role="status" aria-live="polite"></div>
@@ -508,8 +222,7 @@
     <button type="button" class="close" id="import-close" aria-label="Close">&times;</button>
     <div class="sec-head"><h2 id="import-h">Import a catalog (YAML)</h2>
       <button type="button" class="info" aria-controls="x-import" aria-label="About the import">i</button></div>
-    <div class="explain" id="x-import">The file is split into entries (glossary, one per index, metrics by name prefix,
-      relationships, checks). Entries with the same title are updated, the others added.</div>
+    <div class="explain" id="x-import">The file is split into entries (glossary, one per index, metrics by name prefix). Entries with the same title are updated, the others added.</div>
     <textarea id="import-text" rows="18" spellcheck="false" aria-label="Catalog YAML"></textarea>
     <label class="field check"><input type="checkbox" id="import-replace"><span>Also delete the structured entries this
       file does not have</span></label>
@@ -519,5 +232,4 @@
 </div>
 {% endblock %}
 {% block scripts %}<script src="{{ supagent_static('dictionary.js') }}"{% if csp_nonce is defined %} nonce="{{ csp_nonce() }}"{% endif %}></script>
-<script src="{{ supagent_static('knowledge.js') }}"{% if csp_nonce is defined %} nonce="{{ csp_nonce() }}"{% endif %}></script>
-<script src="{{ supagent_static('sysmap.js') }}"{% if csp_nonce is defined %} nonce="{{ csp_nonce() }}"{% endif %}></script>{% endblock %}
+<script src="{{ supagent_static('knowledge.js') }}"{% if csp_nonce is defined %} nonce="{{ csp_nonce() }}"{% endif %}></script>{% endblock %}

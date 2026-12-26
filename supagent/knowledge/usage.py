@@ -12,12 +12,7 @@ from typing import Any
 from superset import db
 
 MAX_ROWS = 500_000
-TASKS = {"answer": "Answers in the chat", "learn": "Daily learning (descriptions)", "context": "Context (nightly)",
-         "memory": "Memory from the chats", "helpful": "Learned answers (Helpful)", "catalog": "Agent catalog",
-         "tidy": "Tidying learned answers", "names": "Chat names", "test": "LLM tests",
-         "classify": "Categories of the knowledge", "charts": "What the charts show",
-         "background": "Other background work",
-         "other": "Other"}
+TASKS = {"answer": "Answers in the chat", "test": "LLM tests", "other": "Other"}      # (an older version's calls keep their own name)
 
 
 def _pct(values: list[float], p: float) -> float:

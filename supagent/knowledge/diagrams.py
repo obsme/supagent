@@ -41,7 +41,10 @@ def _xml(text: str) -> Any:
         from defusedxml import ElementTree as ET     # when Superset's environment has it
     except ImportError:                              # expat (2.4+) bounds entity expansion; no DOCTYPE allowed above
         from xml.etree import ElementTree as ET      # nosec B405
-    return ET.fromstring(text)                       # nosec B314
+    try:
+        return ET.fromstring(text)                   # nosec B314
+    except SyntaxError as ex:                        # (a ParseError is one, and no ValueError)
+        raise ValueError(f"not an XML: {ex}") from ex
 
 
 def _inflate(data: str) -> str:
@@ -220,18 +223,3 @@ def _result(kind: str, name: str, nodes: list[str], edges: list[tuple[str, str, 
     return {"kind": kind, "name": name, "nodes": nodes[:200], "edges": [list(e) for e in edges], "text": text}
 
 
-BLOCK = re.compile(r"```\s*(mermaid|plantuml|puml)\s*\n(.*?)```|(@startuml.*?@enduml)", re.S | re.I)
-
-
-def in_text(text: str) -> list[dict[str, Any]]:
-    """The Mermaid and PlantUML diagrams written in a text (Markdown blocks, @startuml ... @enduml)."""
-    out = []
-    for m in BLOCK.finditer(text or ""):
-        kind, body, uml = m.group(1), m.group(2), m.group(3)
-        try:
-            d = plantuml(uml or body) if uml or (kind or "").lower() in ("plantuml", "puml") else mermaid(body)
-        except (ValueError, re.error):
-            continue
-        if d["edges"]:
-            out.append(d)
-    return out

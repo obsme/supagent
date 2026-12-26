@@ -23,50 +23,6 @@ def _blocks(doc):
     return [doc.content[p["at"]:p["at"] + p["chars"]] for p in doc.pages]
 
 
-def test_a_removed_page_goes_now_and_is_not_read_again(ctx, monkeypatch):
-    from superset.extensions import db
-
-    from supagent.knowledge import docs as D
-    from supagent.models import Doc, KFact, KUnit
-
-    _site(monkeypatch)
-    doc = Doc(kind="url", url="https://wiki.example.com/ops/a", max_pages=10)
-    db.session.add(doc)
-    db.session.commit()
-    try:
-        assert D.refresh(doc)["pages"] == 4 and "QZX_RELAY" in doc.content
-        units = {}
-        for p in doc.pages:
-            u = KUnit(doc_id=doc.id, ukey=p["url"], kind="page", title=p["title"], url=p["url"])
-            db.session.add(u)
-            db.session.flush()
-            db.session.add(KFact(unit_id=u.id, subject=p["title"], verb="mentions", obj="x", source="rules"))
-            units[p["title"]] = u.id
-        db.session.commit()
-        out = D.exclude_page(doc, "admin", url="https://wiki.example.com/ops/b")
-        db.session.commit()
-        assert out["removed"] == "url:https://wiki.example.com/ops/b" and out["units"] == 1 and out["facts"] == 1
-        assert [p["title"] for p in doc.pages] == ["Alpha", "Charlie", "Delta"] and "QZX_RELAY" not in doc.content
-        assert [b.split("\n")[0] for b in _blocks(doc)] == ["# Alpha", "# Charlie", "# Delta"]    # places moved
-        assert db.session.get(KUnit, units["Bravo"]) is None
-        assert db.session.query(KFact).filter(KFact.unit_id == units["Bravo"]).count() == 0
-        assert db.session.query(KFact).filter(KFact.unit_id == units["Alpha"]).count() == 1          # the others kept
-        r = D.refresh(doc)                                         # read again: not kept, its links still followed
-        assert r["pages"] == 3 and "QZX_RELAY" not in doc.content and "Delta page" in doc.content
-        why = [k["why"] for k in D.read_log(doc.id)["skipped"] if k["url"].endswith("/ops/b")]
-        assert why and why[0].startswith("removed by a person")
-        D.configure(doc, {"auth": {"type": "bearer"}, "secret": "tok-123"})      # a sign-in set: the removal kept
-        D.configure(doc, {"auth": {"type": "none"}})                               # and taken off: kept too
-        assert [e["key"] for e in D.excluded_pages(doc)] == ["url:https://wiki.example.com/ops/b"]
-        assert D.include_page(doc, "url:https://wiki.example.com/ops/b")
-        db.session.commit()
-        assert D.refresh(doc)["pages"] == 4 and "QZX_RELAY" in doc.content         # given back: read again
-    finally:
-        db.session.query(KUnit).filter(KUnit.doc_id == doc.id).delete(synchronize_session=False)
-        db.session.delete(doc)
-        db.session.commit()
-
-
 def test_a_page_removed_from_one_document_is_not_read_by_another(ctx, monkeypatch):
     from superset.extensions import db
 

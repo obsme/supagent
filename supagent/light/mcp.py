@@ -1,11 +1,12 @@
-"""The monitoring map for other programs, over MCP (0.14.0): six tools that only read.
+"""The monitoring map for other programs, over MCP (0.14.0): five tools that only read.
 
 Another agent with a small local model needs few tools, short answers and nothing to interpret: every answer is plain
 text of at most `MOST` characters (about 700 tokens), written by code from what the Map page shows. No tool calls the
 LLM, writes anything or takes a query: SQL and PromQL stay here. They act as the Superset user `mcp.user`, with that
 user's rights on databases and dashboards.
 
-`superset supagent mcp` serves them while the light mode is on (`--tools all`: the full agent's tools, as before)."""
+`superset supagent mcp` serves them. (An MCP server that asks any question in plain words is another program: mcp-server/, over
+/supagent/api/tools.)"""
 
 from __future__ import annotations
 
@@ -30,14 +31,14 @@ def cut(text: str, most: int = MOST) -> str:
 
 
 def system_map(username: str) -> str:
-    """What is watched: the kinds of things (servers, applications...), how many of each, how the kinds are linked, what is unusual in the last 24 hours. Start here."""
+    """What is watched here: the kinds of things (servers, applications, jobs...), how many of each, how they are linked, what is unusual in the last 24 hours. For an overview of the platform: it is not needed before a question about a figure."""
     from supagent.light import entities
 
     return entities.overview(username)["text"]
 
 
 def find(username: str, words: str) -> str:
-    """Find a server, application, metric, index or dashboard by a part of its name. Gives refs for the other tools."""
+    """Finds a server, application, metric, index or dashboard by a part of its name, when its exact name is not known. Gives the refs that describe and how_linked take."""
     from supagent.light import entities
 
     got = entities.find(words, username, 10)
@@ -63,13 +64,13 @@ def _one(username: str, ref: str) -> tuple[dict[str, Any] | None, str]:
 
 
 def describe(username: str, ref: str) -> str:
-    """One thing: its state, what it is linked to now with shares, the dashboards that show it, what the team's pages say of it."""
+    """One thing (a server, an application, a metric, an index): its state now, what it is linked to with shares, the dashboards that show it, what the team's pages say of it. Its figures over a period are asked as a question, not here."""
     got, why = _one(username, ref)
     return got["text"] if got else why
 
 
 def how_linked(username: str, a: str, b: str) -> str:
-    """How two things are linked: seen together in the data (how often), or through what both are seen with."""
+    """How two things are linked (an application and a server, a job and a team): seen together in the data, how often, or through what both are seen with."""
     from supagent.light import entities
 
     one, why = _one(username, a)

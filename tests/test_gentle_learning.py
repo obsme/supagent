@@ -128,7 +128,7 @@ def test_metrics_are_learned_with_few_requests(world, monkeypatch):
         def close(self):
             pass
 
-    monkeypatch.setattr("supagent.tools._promagg_connection", lambda database: Conn())
+    monkeypatch.setattr("supagent.sources._promagg_connection", lambda database: Conn())
     monkeypatch.setattr(lm.Throttle, "wait", lambda self: None)
     run = Run(kind="learn", reason="test")
     db.session.add(run)
@@ -281,7 +281,7 @@ def test_thousands_of_metrics_cost_about_one_request_each(world, monkeypatch):
     db.session.query(KObject).filter(KObject.source_id == world["s_prom"].id,
                                      KObject.name.like("app_metric_%")).delete(synchronize_session=False)
     db.session.commit()
-    monkeypatch.setattr("supagent.tools._promagg_connection", lambda database: Conn())
+    monkeypatch.setattr("supagent.sources._promagg_connection", lambda database: Conn())
     monkeypatch.setattr(lm.Throttle, "wait", lambda self: None)
     monkeypatch.setattr(lm.settings, "get", lambda key, _get=lm.settings.get: [] if key in (
         "learn.metrics", "learn.metrics_exclude") else _get(key))

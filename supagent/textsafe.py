@@ -76,19 +76,6 @@ def fold(text: Any, codec: str | None) -> Any:
     return "".join(out)
 
 
-def fold_all(value: Any, codec: str | None) -> Any:
-    """fold() on every text of a JSON-like value (tool arguments)."""
-    if codec is None:
-        return value
-    if isinstance(value, str):
-        return fold(value, codec)
-    if isinstance(value, list):
-        return [fold_all(v, codec) for v in value]
-    if isinstance(value, dict):
-        return {k: fold_all(v, codec) for k, v in value.items()}
-    return value
-
-
 def detect_codec(engine: Any) -> str | None:
     """The Python codec of the connection's client encoding; None for UTF-8 (or unknown)."""
     name = engine.dialect.name
@@ -132,11 +119,6 @@ def db_codec() -> str | None:
                 return None
             _STATE["known"] = True
     return _STATE["codec"]
-
-
-def set_codec(codec: str | None) -> None:
-    """For tests: pretend the metadata database has this encoding."""
-    _STATE.update(known=True, codec=codec)
 
 
 class SafeText(TypeDecorator):  # pylint: disable=abstract-method

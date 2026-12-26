@@ -82,8 +82,7 @@ def platform(app, own_tables, patch):
         return p
 
     with app.app_context():
-        _set(light__enabled=True, learn__essential_only=True, agent__now=NOW.isoformat(sep=" "), light__kibana=False, grafana__mcp_url="http://g/mcp",
-             learn__databases=["played-metrics", "played-logs"], light__status_boards=["Shop overview"], light__meaning=False)
+        _set(agent__now=NOW.isoformat(sep=' '), light__kibana=False, grafana__mcp_url='http://g/mcp', learn__databases=['played-metrics', 'played-logs'], light__status_boards=['Shop overview'], light__meaning=False)
         yield build
         from superset.models.core import Database
 
@@ -154,7 +153,7 @@ def learned(platform, patch):
     return p
 
 
-NAMES, MORE = "names, types and units", "details of what the dashboards show"
+NAMES, MORE = "names, types and units", "details: labels, fields and values"
 
 
 def test_a_first_learning(learned):
@@ -166,7 +165,7 @@ def test_a_first_learning(learned):
     assert p.row.status == "done", [s for s in p.row.stats["steps"] if s.get("error") or s.get("errors")]
     assert steps[("dashboards of Grafana", None)]["dashboards"] == 6 and steps[("dashboards of Kibana", None)]["panels"] == 1
     assert steps[(NAMES, "played-metrics")]["metrics"] == 312 and steps[(NAMES, "played-logs")]["indices"] == 1
-    assert steps[(MORE, "played-metrics")]["requests"] <= 8                                    # 58 metrics: by lots, not one by one
+    assert steps[(MORE, "played-metrics")]["requests"] <= 16                                   # 300 metrics: by lots, not one by one
     m = obj("metric", "node_load1")
     assert m.metric_type == "gauge" and m.stats["series"] == 40 and m.stats["labels"] == ["instance", "job"]
     assert obj("metric", "nginx_requests").metric_type == "counter" and obj("metric", "db_connections_count").metric_type == "gauge"
@@ -362,8 +361,34 @@ def test_other_programs_read_the_platform(learned, app, monkeypatch):
     assert call(M.read, question="x").startswith("Not read: ")
 
 
+def test_what_is_read_in_detail(learned):
+    """What a dashboard shows and what a ready figure reads, always; the others while there is room, those never read before the ones read long ago."""
+    from supagent.light import learning
+
+    sid = obj("metric", "node_load1").source_id
+    names, always = learning.to_detail(sid, "metric")
+    assert {"node_load1", "node_cpu_seconds_total", "nginx_requests"} <= set(names[:always]) and always < 60 and len(names) == learning.OTHERS["metric"]
+    never = {n for n in obj_names("metric") if not (obj("metric", n).stats or {}).get("profiled_on")}
+    assert 0 < len(never) < 50 and never <= set(names[always:always + len(never)])
+
+
+def obj_names(kind):
+    from superset.extensions import db
+
+    from supagent.models import KObject
+
+    return [n for (n,) in db.session.query(KObject.name).filter(KObject.kind == kind, KObject.gone_at.is_(None))]
+
+
 def test_the_page_of_a_metric_no_dashboard_shows(learned):
     """Only its name was learned: its labels are asked to the source, those of its family that a panel shows are named."""
+    from superset.extensions import db
+
+    from supagent.models import KObject
+
+    for o in db.session.query(KObject).filter(KObject.kind == "label", KObject.parent == "node_cpu_seconds_total"):
+        db.session.delete(o)
+    db.session.commit()
     from supagent.light import entities as E
     from supagent.security import acting_as
 
@@ -544,14 +569,14 @@ def test_a_thousand_dashboards_a_hundred_thousand_metrics(platform, monkeypatch)
     assert boards_["dashboards"] == n - 19 and boards_["failed"] == 20 and "internal error" in boards_["why"], boards_
     assert steps[(NAMES, "played-metrics")]["metrics"] == 100 * n + 13 and steps[(NAMES, "played-logs")]["indices"] == 216
     more = steps[(MORE, "played-metrics")]
-    assert more["shown"] > 9.3 * n and more["profiled"] == more["shown"] and more["requests"] < 0.45 * n, more
+    assert more["always read"] > 9.3 * n and more["profiled"] == more["always read"] + more.get("others", 0) and more["requests"] < 0.45 * n, more
     assert took < 0.2 * n, took
     state = {x["system"]: x for x in views._boards_state()["systems"]}["grafana"]
     assert state["failed"] == 20 and state["listed"] == n + 1 and state["dashboards"] == n - 19 and not state["reading"]
     t0 = time.time()
     answer, _t = ask("How is production?")
-    assert "1 of 7 panels need" in answer and "**Restarts, pod-00042**" in answer and "10" in answer and time.time() - t0 < 30, answer      # one pod among thousands
-    print(f"learned in {took:.0f} s with {more['requests']} requests for {more['shown']} shown metrics; answered in {time.time() - t0:.1f} s", steps)
+    assert "1 of 7 figures needs attention**, last 24 hours." in answer and "**Restarts, pod-00042**" in answer and "10" in answer and time.time() - t0 < 30, answer      # one pod among thousands
+    print(f"learned in {took:.0f} s with {more['requests']} requests for {more['profiled']} metrics; answered in {time.time() - t0:.1f} s", steps)
 
 
 def test_production_at_a_glance(learned, app, monkeypatch):
@@ -569,7 +594,7 @@ def test_production_at_a_glance(learned, app, monkeypatch):
     with acting_as("admin"):
         d = G.glance("admin")
         n = d["total"]
-        assert n >= 7 and (d["level"], d["read"], d["title"]) == ("reading", 0, f"Reading the production dashboards: 0 of {n} panels") and d["items"] == []
+        assert n >= 7 and (d["level"], d["read"], d["title"]) == ("reading", 0, f"Reading the production dashboards: 0 of {n} figures") and d["items"] == []
     ask("How is production?")
     with acting_as("admin"):
         d = G.glance("admin")
@@ -584,11 +609,6 @@ def test_production_at_a_glance(learned, app, monkeypatch):
     c = app.test_client()
     login(c, "admin")
     assert c.get("/supagent/api/now").get_json()["total"] == n
-    _set(light__enabled=False)
-    try:
-        assert c.get("/supagent/api/now").get_json() == {"level": "off"}
-    finally:
-        _set(light__enabled=True)
 
 
 def test_what_is_unusual_is_a_question_ready_to_ask(learned, monkeypatch):
@@ -611,13 +631,19 @@ def test_what_is_unusual_is_a_question_ready_to_ask(learned, monkeypatch):
         assert G.glance("admin")["more"] == 2
         monkeypatch.setattr(G, "SHOWN", 6)
         d = G.glance("admin")
-        assert d["level"] == "alert" and d["title"] == "6 of 8 panels need attention" and d["more"] == 0 and d["until"] == "23:30" and d["better"] == ["Failed jobs"], d
+        assert d["level"] == "alert" and d["title"] == "6 of 8 figures need attention" and d["more"] == 0 and d["until"] == "23:30" and d["better"] == ["Failed jobs"], d
         first = d["items"][0]
         assert first["title"] == "Load" and first["ask"] == "What is wrong with srv-3?" and first["others"] == 1 and "usually 3" in first["text"], first
         assert {x["title"]: x["ask"] for x in d["items"]}["Errors"] == "Analyse Errors" and any(x["text"] == "last record: yesterday" for x in d["items"])
-        assert d["together"] and d["together"][0].startswith("Thu 04:15: ")
+        gone = r("Queue", R.Line("pool-1", value=9.0, usual=3.0, change=200.0, verdict="spike", last=3.0, peak=12.0, peak_at="Thu 04:15"))
+        monkeypatch.setattr(G, "production", lambda viewer: (w, 3, [got[0], gone, got[4]]))      # (0.19.0) what is back to usual is one line, not a thing to look at
+        d = G.glance("admin")
+        assert d["title"] == "1 of 3 figures needs attention" and [x["title"] for x in d["items"]] == ["Load"] and d["over"] == ["Queue (pool-1)"], d
+        monkeypatch.setattr(G, "production", lambda viewer: (w, 2, [gone, got[4]]))
+        d = G.glance("admin")
+        assert (d["level"], d["title"], d["items"]) == ("past", "Nothing unusual now; 1 of 2 figures was", []), d
         monkeypatch.setattr(G, "production", lambda viewer: (w, 1, got[4:5]))
-        assert G.glance("admin")["title"] == "Nothing unusual on the production panel"
+        assert G.glance("admin")["title"] == "Nothing unusual on the production figure"
         monkeypatch.setattr(G, "production", lambda viewer: (w, 1, [r("E", status="empty")]))
         assert G.glance("admin")["title"] == "The production dashboards gave no value"
 
@@ -717,13 +743,13 @@ def test_no_place_says_nothing_unusual_of_panels_that_were_not_read(learned, mon
     with acting_as("admin"):
         assert say.not_read([*good, *lost, empty]) == 10
         d = of(good + lost)
-        assert (d["glance"]["level"], d["glance"]["title"]) == ("unusual", "10 production panels could not be read; nothing unusual on the 4 that could")
-        assert d["map"]["lost"] == 10 and "10 of 14 production panels could not be read" in d["map"]["text"] and d["sure"] is False
-        assert "**10 panels could not be read**" in d["report"] and "All normal" not in d["report"]
+        assert (d["glance"]["level"], d["glance"]["title"]) == ("unusual", "10 production figures could not be read; nothing unusual on the 4 that could")
+        assert d["map"]["lost"] == 10 and "10 of 14 production figures could not be read" in d["map"]["text"] and d["sure"] is False
+        assert "**10 figures could not be read**" in d["report"] and "All normal" not in d["report"]
         d = of(good + lost[:1])                                                   # most were read: calm, and the one lost is named
-        assert (d["glance"]["level"], d["glance"]["title"]) == ("normal", "1 production panel could not be read; nothing unusual on the 4 that could") and d["sure"] is False
+        assert (d["glance"]["level"], d["glance"]["title"]) == ("normal", "1 production figure could not be read; nothing unusual on the 4 that could") and d["sure"] is False
         assert "All normal" in d["report"] and "L0" in d["report"]
         d = of(lost)
-        assert (d["glance"]["level"], d["glance"]["title"]) == ("unusual", "None of the production panels could be read (10)") and "All normal" not in d["report"]
+        assert (d["glance"]["level"], d["glance"]["title"]) == ("unusual", "None of the production figures could be read (10)") and "All normal" not in d["report"]
         d = of([*good, empty])
-        assert (d["glance"]["level"], d["glance"]["title"], d["sure"]) == ("normal", "Nothing unusual on the 4 production panels", True) and "could not be read" not in d["map"]["text"]
+        assert (d["glance"]["level"], d["glance"]["title"], d["sure"]) == ("normal", "Nothing unusual on the 4 production figures", True) and "could not be read" not in d["map"]["text"]

@@ -39,7 +39,7 @@ def delete(ids: list[int]) -> int:
     """Delete these chats with their messages, files and examples; the number deleted."""
     from superset import db
 
-    from supagent.models import Conversation, Example, File, Message
+    from supagent.models import Conversation, File, Message
 
     n = 0
     for cid in ids:
@@ -49,7 +49,6 @@ def delete(ids: list[int]) -> int:
         mids = [m.id for m in db.session.query(Message.id).filter_by(conversation_id=cid)]
         if mids:
             db.session.query(File).filter(File.message_id.in_(mids)).delete(synchronize_session=False)
-            db.session.query(Example).filter(Example.message_id.in_(mids)).delete(synchronize_session=False)
             db.session.query(Message).filter(Message.id.in_(mids)).delete(synchronize_session=False)
         db.session.delete(conv)
         n += 1

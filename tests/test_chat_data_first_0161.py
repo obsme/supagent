@@ -43,7 +43,7 @@ class Nodes:
 def servers(data, monkeypatch):  # noqa: F811
     from superset.extensions import db
 
-    from supagent import tools
+    from supagent import sources as tools
     from supagent.light import entities, finder
     from supagent.models import KObject
 
@@ -72,7 +72,7 @@ def exporters(data, monkeypatch):  # noqa: F811
     """The same metrics as many platforms have them: no label `node`, the server is `instance`, with its domain and its port."""
     from superset.extensions import db
 
-    from supagent import tools
+    from supagent import sources as tools
     from supagent.light import entities, finder
     from supagent.models import KObject
 
@@ -112,7 +112,7 @@ def exporters(data, monkeypatch):  # noqa: F811
 def test_a_server_of_an_exporter_is_found_by_any_way_to_write_it(exporters, monkeypatch, asked):
     answer, trace, agent = _ask(monkeypatch, f"cpu usage of {asked}", quiet())
     assert steps(trace) == ["find", "read_metric"] and agent.calls == 0, answer
-    assert "CPU usage" in answer and "**65%**" in answer and "**ab3web002.lan.example**" in answer, (answer, exporters.prom.asked[-1])
+    assert "CPU usage" in answer and "**65%**" in answer and answer.startswith("CPU usage (ab3web002.lan.example), "), (answer, exporters.prom.asked[-1])
 
 
 def test_two_servers_of_an_exporter_then_their_memory(exporters, monkeypatch):
@@ -162,7 +162,7 @@ def test_the_disks_of_one_server_are_told_apart_and_the_free_space_is_what_is_le
 
 def test_every_server_is_a_table_with_the_highest_first(servers, monkeypatch):
     answer, trace, agent = _ask(monkeypatch, "cpu usage by server", quiet())
-    assert "**srv-003** is first" in answer and "| srv-001 |" in answer and agent.calls == 0 and "read_dashboard" not in steps(trace)
+    assert "**srv-003** has the highest CPU usage" in answer and "| srv-001 |" in answer and agent.calls == 0 and "read_dashboard" not in steps(trace)
 
 
 def test_a_dashboard_is_read_when_the_question_asks_for_one(servers, monkeypatch):
@@ -179,16 +179,17 @@ def test_a_source_that_gives_nothing_is_said_so(servers, monkeypatch):
     monkeypatch.setattr(servers.prom, "query", lambda expr, ms: [])
     monkeypatch.setattr(Nodes, "query_range", lambda self, expr, a, b, step: [])
     answer, _t, _a = _ask(monkeypatch, "cpu usage by server", quiet())
-    assert answer.startswith("**No data**: CPU usage by node, last 24 hours") and "history" not in answer
+    assert answer.startswith("**No data**: CPU usage by server, last 24 hours") and "history" not in answer
 
 
 def test_a_word_of_another_language_shows_the_value_it_means(data):  # noqa: F811
     """"Quel robot a le plus d'échecs ?": the status FAILED of the records is shown to the LLM, so the index is asked."""
     from supagent.light import asking, finder
+    from supagent.light import form as form_
 
     q = "quel robot a le plus d'\u00e9checs hier ?"
     assert "FAILED" in next(c for c in asking.cards(q, finder.words_of(q), {data.source}, lambda d: True, least=.1) if c.kind == "index").text.split("; ")[0]
-    assert "the index, each one is a record there" in asking.SYSTEM
+    assert "The same things in an index and in a counter (runs, failures, orders): the index." in form_.SYSTEM
 
 
 # ---- the conversation
@@ -236,7 +237,7 @@ def test_the_words_of_a_figure_of_a_server():
     assert about("cpu errors of the jobs") is None and about("load", thing=False) is None and about("cpu", thing=False) == (["cpu"], False)
 
 
-def test_the_formula_of_each_exporter_takes_the_conditions_and_the_split():
+def test_the_formula_of_each_exporter_takes_the_conditions_and_the_split(ctx):
     from supagent.light import resources
 
     for key, r in resources.RESOURCES.items():
@@ -256,7 +257,6 @@ def test_the_conversation_told_in_short():
     history = [{"role": "user", "content": "how many failed runs?"}, {"role": "assistant", "content": "**216**, usually 72."}, {"role": "user", "content": "per robot?"}, {"role": "assistant", "content": "robot-3 is first: 200."}]
     short = T.for_llm(history)
     assert "robot-3 is first" in short and "216" not in short and "how many failed runs?" in short      # an older answer's figure is never given again as the one of now
-    assert "216" in T.for_llm(history, whole=True)
     assert T.for_form([], {}, "x") == "" and T.compared("which one is higher", {"things": []}, {}) is None
     assert T.asked_before("how many failed runs?", history, False) is None and "première question" in T.asked_before("quelle était ma première question ?", history, True)
     assert "first question in this chat" in T.asked_before("what did I ask?", [], False) and "Vos questions" in T.asked_before("quelles sont mes questions ?", history, True)

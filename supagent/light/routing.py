@@ -27,7 +27,7 @@ from typing import Any
 import yaml
 from superset.extensions import db
 
-from supagent.knowledge.resolve import norm
+from supagent.knowledge.words import norm
 from supagent.light import asking, finder
 
 log = logging.getLogger(__name__)
@@ -68,7 +68,7 @@ class Route:
         """As it is written: without what is empty."""
         return {k: v for k, v in self.__dict__.items() if v}
 
-    def told(self) -> str:
+    def told(self, q: str = "") -> str:                        # pylint: disable=unused-argument
         """What the LLM is told of it: an order, with its conditions written as the team's definitions write them."""
         only = " and ".join(re.sub(r"\s*(!=|>=|<=|=|>|<)\s*(.+)$", lambda m: f" {m.group(1)} " + (m.group(2) if m.group(1)[0] in "<>" else f"'{m.group(2)}'"), c) for c in self.only)
         return f"- The team's routing: questions about \"{self.words[0]}\" are asked of the {self.kind} {self.name}" + (f", calculate = {self.calculate}" if self.calculate else "") + (
@@ -207,6 +207,17 @@ def real(r: Route, n: int = 0) -> Route:
     return r
 
 
+def lost(r: Route) -> str:
+    """(0.19.0) Why this route can no longer be followed: its index, its field or its dashboard is gone, or has another name. "": it can."""
+    if r.off:
+        return ""
+    try:
+        real(dataclasses.replace(r))
+    except Refused as ex:
+        return re.sub(r" \(in \w+\)", "", str(ex).partition("; it has ")[0])
+    return ""
+
+
 # --------------------------------------------------------------------------------------------- #
 # used
 # --------------------------------------------------------------------------------------------- #
@@ -215,11 +226,35 @@ def stems(text: str) -> list[str]:
     return list(dict.fromkeys(finder.stem(w) for w in re.findall(r"[a-z0-9]+", norm(text)) if len(w) > 1 and w not in finder.STOP and not w.isdigit()))
 
 
-def match(q: str) -> tuple[Route, str] | None:
-    """(the route of the question, its words that are there): the longest phrase whose words are all in the question."""
-    _v, some = current()
-    if not some:
-        return None
+@dataclasses.dataclass
+class Chosen(Route):
+    """(0.19.0) A figure nobody taught: what was chosen the first time these words were asked (light.known.figures). The same figure by server, per hour or
+    beside another one is then read from the same source, as a taught one is: two answers never contradict each other."""
+    called: dict[str, str] = dataclasses.field(default_factory=dict)      # {"en": as the question of that day called it}
+
+    def told(self, q: str = "") -> str:
+        """As the question calls it (`q`): the LLM gives this name back, and an English answer had the French name of the first person who asked."""
+        from supagent.light.several import said_as
+
+        said = said_as(q, self.words[0].split()) or self.called.get("en") or self.called.get("fr") or self.words[0]      # (else as a person called it: "failed jobs", never the stems it is kept under)
+        return super().told().replace(f"- The team's routing: questions about \"{self.words[0]}\"", f"- Asked before: the figure \"{said}\"", 1).replace(" are asked of the ", " was read from the ", 1) + (
+            ". The same source again, unless it has not what this question asks")
+
+
+def match(q: str, words: list[str] | None = None) -> tuple[Route, str] | None:
+    """(the route of the question, its words that are there): the longest phrase whose words are all in the question; what the team taught, then
+    (`words`: what the question asks, without its dates, its names and its split) what was chosen before for exactly these words."""
+    return _among(q, current()[1]) or (chosen(words) if words else None)
+
+
+def chosen(words: list[str]) -> tuple[Route, str] | None:
+    from supagent.light import known
+
+    asked = known.figure_words(words)
+    return next(((r, r.words[0]) for r in known.figures() if r.words[0] == asked), None)
+
+
+def _among(q: str, some: list[Route]) -> tuple[Route, str] | None:
     asked = set(stems(q))
     meant = asked | {finder.stem(x) for w in asked for x in finder.others(w)}
     best: tuple[int, int, Route, str] | None = None
@@ -236,9 +271,14 @@ def said_in(q: str, most: int = 3) -> list[Route]:
     team means by them is told to the LLM with a question about several figures. The longest first."""
     asked = set(stems(q))
     meant, out = asked | {finder.stem(x) for w in asked for x in finder.others(w)}, []
+    from supagent.light import known
+
     for r in current()[1]:
         if not r.off and r.kind != "dashboard" and (n := max((len(own) for x in r.words if (own := set(stems(x))) and own <= meant), default=0)):
             out.append((-n, r))
+    for r in known.figures():                                  # (0.19.0) then what was chosen before, when the team taught nothing of these words
+        if (own := set(r.words[0].split())) <= {finder.canonical(w) for w in asked} and not any(own & {t for x in taught.words for t in stems(x)} for _n, taught in out if not isinstance(taught, Chosen)):
+            out.append((1 - len(own) / 10, r))
     return [r for _n, r in sorted(out, key=lambda x: x[0])[:most]]
 
 
@@ -256,7 +296,7 @@ def form(r: Route, q: str, words: list[str], phrase: str, by: list[str], agg: st
     """The form the route fills in alone. None: the question asks something else, or more: the LLM reads it."""
     if left(words, phrase, by) or SHARE.search(norm(q)) and not SHARE.search(norm(phrase)):
         return None
-    calc = {"avg": "average", "max": "maximum", "min": "minimum"}.get(agg or "", agg or "")
+    calc = asking.SAID.get(agg or "", agg or "")
     if not r.calculate:
         return None
     if calc and calc != r.calculate and not (r.calculate == "count" and calc in ("sum", "maximum", "minimum")):      # ("the total", "the highest number of failed jobs")
@@ -271,7 +311,6 @@ def form(r: Route, q: str, words: list[str], phrase: str, by: list[str], agg: st
 # tried: where a question goes, before anything is read
 # --------------------------------------------------------------------------------------------- #
 ENGINE = {"osagg": "OpenSearch (osagg)", "promagg": "Prometheus (promagg)"}
-CALC = {"avg": "average", "max": "maximum", "min": "minimum", None: "its usual figure"}
 
 
 def explain(question: str, username: str, use_llm: bool = True) -> dict[str, Any]:
@@ -308,7 +347,7 @@ def explain(question: str, username: str, use_llm: bool = True) -> dict[str, Any
 
 
 def _now() -> dt.datetime:
-    from supagent.agent import now
+    from supagent.common import now
 
     return now()
 
@@ -316,7 +355,7 @@ def _now() -> dt.datetime:
 def sources_of(target: Any) -> list[dict[str, Any]]:
     """What a target reads: the engine, the source, what is calculated; the same for the page, the tools and the answer."""
     from supagent.light import NAMES
-    from supagent.light.measures import told_of
+    from supagent.light.measures import form_of, told_of
     from supagent.models import BoardCard, KObject, Source
 
     out: list[dict[str, Any]] = []
@@ -325,8 +364,8 @@ def sources_of(target: Any) -> list[dict[str, Any]]:
         if o is None:
             continue
         s = db.session.get(Source, o.source_id)
-        how = how if isinstance(how, dict) else {"agg": how}
-        what = CALC.get(how.get("agg"), how.get("agg")) if not how.get("resource") else str(how.get("title") or how["resource"])
+        how = form_of(how)
+        what = asking.SAID.get(how.get("agg"), how.get("agg") or "its usual figure") if not how.get("resource") else str(how.get("title") or how["resource"])
         said = what + (f" of {o.name}" if o.kind == "field" else "") + (f" of {told_of(how['part'])}" if how.get("part") else "") + (f" where {told_of(how['only'])}" if how.get("only") else "") + (
             f" by {', '.join(by)}" if by else "")
         out.append({"engine": ENGINE.get(str(s.backend if s else ""), str(s.backend if s else "")), "kind": "index" if o.kind == "field" else o.kind, "name": o.parent if o.kind == "field" else o.name,
@@ -392,7 +431,7 @@ def suggest(ask: str, username: str, llm: Any = None) -> dict[str, Any]:
         msg = llm.chat([{"role": "system", "content": SUGGEST}, {"role": "user", "content": f"SOURCE\n{card.text}"}], tools=SUGGEST_FORM, max_tokens=450, tool_choice="required")
     taken = {frozenset(stems(w)) for r in current()[1] for w in r.words}
     out, left = [], []
-    for form in asking._forms({**msg, "content": ""}):
+    for form in asking._forms(msg):
         for x in (form.get("routes") if isinstance(form.get("routes"), list) else [])[:5]:
             if not isinstance(x, dict):
                 continue

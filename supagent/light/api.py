@@ -32,10 +32,11 @@ log = logging.getLogger(__name__)
 
 PATH = "/supagent/api/tools"
 KEY = "sup_"
-ROWS, TEXT, LONG = 60, 4000, 1500                            # rows of an answer, characters of its text, of the description of `ask`
+ROWS, TEXT, LONG = 60, 4000, 2400                            # rows of an answer, characters of its text, of the description of `ask`
 FRESH = 300.0                                                # seconds the description of `ask` is kept for a user
 bp = Blueprint("supagent_api", __name__, url_prefix=PATH)
-_BUSY: dict[str, Any] = {"n": 0, "lock": threading.Lock()}
+_BUSY: dict[str, Any] = {"n": 0, "waiting": 0, "lock": threading.Condition()}
+QUEUE, QUEUE_S = 2, 20.0                                     # questions that wait for each one being answered, and how long
 _CAN: dict[str, tuple[float, str]] = {}
 
 
@@ -99,12 +100,35 @@ class Tool:
     run: Callable[..., Any]                                  # (username, **parameters) -> the text, or {"text", "data"}
     parameters: dict[str, str] = field(default_factory=dict)      # name -> what it is; all of them texts, all needed
     heavy: bool = False                                      # reads the sources: a few at a time
+    listed_too: bool = True                                  # False: for the people who set it up; it runs, and no AI is offered it
 
     def listed(self, username: str) -> dict[str, Any]:
         said = self.description if isinstance(self.description, str) else self.description(username)
         return {"name": self.name, "description": " ".join(said.split()) if isinstance(self.description, str) else said,
                 "parameters": {"type": "object", "properties": {k: {"type": "string", "description": v} for k, v in self.parameters.items()}, "required": list(self.parameters),
                                "additionalProperties": False}}
+
+
+STATUS = """The answer ends with its status: answered; partly (its notes say what is missing: say it too); unclear (several things match: call again with one of the questions of "choices", or ask the \
+person); no_data (the right source, nothing in this period); not_found (nothing here says it: ask once in other words, never guess a figure); refused (it only reads: nothing is created, changed or deleted); unavailable (a source or the LLM did not answer: try again in a \
+minute). "next" gives questions that go with this answer (related figures, why, by whom), ready to be asked as they are."""
+
+
+def status_of(agent: Any) -> str:
+    """(0.19.0) How far the answer goes, in one word: a program cannot read it in the sentences."""
+    some = agent.readings
+    if agent.state and not some:
+        return str(agent.state)
+    if agent.choices and not some:
+        return "unclear"
+    if not some:
+        return "unavailable" if agent._silent else "not_found" if agent._found_nothing or agent._unheard else "answered"      # pylint: disable=protected-access   (what is there, what I can do: no figure)
+    known = [r for r in some if r.state != "unknown" or r.zero or r.status == "quiet"]
+    if not known:
+        return "no_data" if all(r.status in ("empty", "stale") for r in some) else "unavailable"
+    if agent.target is not None and agent.target.cards:         # (a panel that has nothing for this server is no figure that is missing)
+        some = [r for r in some if r in known or r.status != "empty"]
+    return "partly" if len(known) < len(some) or agent.partly or agent._silent else "answered"
 
 
 def ask(username: str, question: str) -> dict[str, Any]:
@@ -118,7 +142,9 @@ def ask(username: str, question: str) -> dict[str, Any]:
     text, _trace = agent.ask(question[:1000])
     rows, w = [], agent.window
     plan = agent.target.plan if agent.target is not None else None
-    if plan is not None and w is not None:                    # (0.18.0) several figures, two dates, a computation: each row says which
+    if plan is not None and plan.asks:
+        pass
+    elif plan is not None and w is not None:                    # (0.18.0) several figures, two dates, a computation: each row says which
         rows = several.rows(agent.readings, plan, w, ROWS)
     for r in agent.readings if plan is None else ():
         for x in r.lines[:ROWS - len(rows)]:
@@ -126,7 +152,14 @@ def ask(username: str, question: str) -> dict[str, Any]:
                 "of": r.title, "name": x.name, "value": x.value, "unit": r.unit, "shown": say.fig(x.value, r.unit, False), "usual": x.usual, "change_percent": x.change,
                 "unusual": say._odd(x), "peak": x.peak, "peak_at": x.peak_at, "last": x.last}.items() if v not in (None, "")})
     target = agent.target
+    asks = plan.asks if plan is not None else ""
+    table = next((t["table"] for t in reversed(_trace) if t.get("table")), None) if asks else None      # (since when, who is missing, what went wrong: no figure for each line)
+    status, nexts = status_of(agent), {k: v for k, v in (("choices", agent.choices), ("next", agent.next)) if v}
+    # (many programs give their AI the text alone: how far the answer goes and what goes with it are at its end too)
+    end = "\n\nstatus: " + status + "".join(f"\n{k}: " + " | ".join(v) for k, v in nexts.items())
+    text = own.cut(text, TEXT - len(end)) + end
     return {"text": text, "data": {
+        "status": status, **nexts, **({"asks": asks, "table": {"title": table.get("title", ""), "columns": table["columns"], "rows": table["rows"][:ROWS]}} if table and table.get("rows") else {}),
         "sources": routing.sources_of(target) if target is not None else [], "limited_to": dict(target.where) if target is not None else {},
         "period": {"said": w.label, "from": w.start.isoformat(), "to": w.end.isoformat()} if w is not None else {}, "rows": rows,
         "notes": agent.notes,
@@ -153,21 +186,25 @@ def can_ask(username: str) -> str:
 def _can_ask(username: str) -> str:
     from superset.extensions import db
 
-    from supagent.light import entities, routing
+    from supagent.light import entities, resources, routing
+    from supagent.light.cards import cut
+    from supagent.light.reading import first_of
     from supagent.models import KObject, Source
 
     viewer = entities.Viewer(username)
     out = ["Answers a question about this platform with figures, each compared with its usual value: technical metrics (Prometheus), records and logs (OpenSearch), dashboards. "
            "It finds the source by itself: say what you want to know, not where it is. One whole question in plain words, English or French: the thing, the measure, the period. "
-           "Nothing is remembered between two calls. Examples: \"CPU usage of srv-1 yesterday\", \"how many failed jobs by application in the last 24 hours\"."]
+           "Two dates, several figures or several things are compared in one question: do not split it. A short or unclear one is passed as it is. "
+           "Nothing is remembered between two calls. Examples: \"CPU usage of srv-1 yesterday\", \"how is srv-1?\", \"failed jobs by application today compared with last Thursday\". "
+           "Also: what went wrong or what changed (with no source named), since when, the last time, which ones are missing or failed several times, why, when a disk is full, which metrics there are. " + STATUS]
     engines = {s.id: s.backend for s in db.session.query(Source) if s.id in viewer.sources}
     n = dict(db.session.query(KObject.kind, db.func.count()).filter(KObject.source_id.in_(engines), KObject.gone_at.is_(None), KObject.kind.in_(("metric", "index"))).group_by(KObject.kind).all()) if engines else {}
     if n.get("metric"):
-        out.append(f"METRICS: {n['metric']:,}; for a server its CPU, memory, disk, network and load.")
+        out.append(f"METRICS: {n['metric']:,}. Figures ready to be asked, of one thing, by server or in all: " + first_of(resources.readable(set(engines)), 24, False) + ".")
     if n.get("index"):
         some = db.session.query(KObject).filter(KObject.source_id.in_(engines), KObject.kind == "index", KObject.gone_at.is_(None), KObject.description.isnot(None)).all()
         some.sort(key=lambda o: -float((o.stats or {}).get("docs") or 0))
-        out.append(f"RECORDS: {n['index']:,} indices" + (", such as " + "; ".join(f"{o.name}: {own.cut(' '.join(o.description.split()), 90).splitlines()[0]}" for o in some[:8]) if some else "") + ".")
+        out.append(f"RECORDS: {n['index']:,} indices" + (", such as " + "; ".join(f"{o.name}: {cut(re.sub(r'^(?:Probably|Sans doute)[ ,:]+', '', o.description.strip()), 90)}" for o in some[:8]) if some else "") + ".")
     mine = {(k, n.lower()) for k, n in db.session.query(KObject.kind, KObject.name).filter(KObject.source_id.in_(engines), KObject.gone_at.is_(None), KObject.kind.in_(("metric", "index")),
                                                                                           KObject.name.in_([r.name for r in routing.current()[1]]))} if engines else set()
     routes = [r for r in routing.current()[1] if not r.off and (r.kind, r.name.lower()) in mine]      # only what this user may read
@@ -184,7 +221,7 @@ _THING = "its ref (pools/POOL_03, metric:up) or its plain name"
 TOOLS: dict[str, Tool] = {t.name: t for t in (
     Tool("ask", can_ask, ask, {"question": "the whole question in plain words: what, of which thing, over which period"}, heavy=True),
     Tool("route", "Says where a question would go (Prometheus, OpenSearch, a dashboard), with which calculation and why, without reading anything. To understand or to check an answer; to get figures, use ask.",
-         route, {"question": "the question, as for ask"}, heavy=True),
+         route, {"question": "the question, as for ask"}, heavy=True, listed_too=False),
     Tool("system_map", str(own.system_map.__doc__), own.system_map),
     Tool("find", str(own.find.__doc__), own.find, {"words": "a part of the name"}),
     Tool("describe", str(own.describe.__doc__), own.describe, {"ref": _THING}),
@@ -236,7 +273,7 @@ def _as_user(work: Callable[[str], Any]) -> Any:
         with acting_as(user):
             try:
                 if not security_manager.can_access("can_read", "AIAgent"):
-                    raise Asked(403, "The Superset user of this caller may not use the agent (role AI Agent)")
+                    raise Asked(403, "The Superset user of this caller may not use supagent (superset supagent grant <user>)")
                 return work(user)
             finally:
                 db.session.remove()
@@ -248,7 +285,8 @@ def _as_user(work: Callable[[str], Any]) -> Any:
 def tools() -> Response:
     from supagent import __version__
 
-    return _json({"name": "supagent", "version": __version__, "tools": _as_user(lambda user: [t.listed(user) for t in TOOLS.values()])})
+    every = bool(request.args.get("all"))
+    return _json({"name": "supagent", "version": __version__, "tools": _as_user(lambda user: [t.listed(user) for t in TOOLS.values() if t.listed_too or every])})
 
 
 @bp.post("/<name>")
@@ -274,27 +312,42 @@ def run(name: str) -> Response:
         status = ex.status
         raise
     except Exception as ex:  # pylint: disable=broad-except   (the caller gets a sentence, the log the whole error)
+        from supagent.light import say
         from supagent.light.reading import _short
         from supagent.runner import Cancelled
 
         status = 504 if isinstance(ex, Cancelled) else 500
         if status == 500:
             log.warning("supagent: the tool %s failed", name, exc_info=True)
-        raise Asked(status, f"No answer within {setting('api.seconds', 50)} s: ask for a shorter period or one thing" if status == 504 else f"Not read: {_short(ex)}") from ex
+        raise Asked(status, f"No answer within {setting('api.seconds', 50)} s: ask for a shorter period or one thing" if status == 504 else "Not read: " + (f"an error of supagent itself ({type(ex).__name__}), not of the request" if isinstance(ex, say.OWN_FAULT) else _short(ex))) from ex
     finally:
         log.info("supagent: tools API: %s ran %s: %s in %.1f s, LLM calls: %s", g.supagent_caller[0], name, status, time.monotonic() - began, calls)
 
 
 def _in_turn(tool: Tool, work: Callable[[], Any]) -> Any:
-    """At most `api.at_once` questions at a time in this web process: the others are told to come back, the pages of Superset stay served."""
+    """At most `api.at_once` questions at a time in this web process: the next ones wait for their turn (0.19.0), a few of them and a few seconds; the others are
+    told to come back. The pages of Superset stay served."""
+    from superset.extensions import db
+
     if not tool.heavy:
         return work()
+    most, until = max(1, int(setting("api.at_once", 2) or 2)), time.monotonic() + QUEUE_S
     with _BUSY["lock"]:
-        if _BUSY["n"] >= max(1, int(setting("api.at_once", 2) or 2)):
+        if _BUSY["n"] >= most and _BUSY["waiting"] >= QUEUE * most:
             raise Asked(429, "Other questions are being answered: ask again in a few seconds", Retry_After="5")
+        if _BUSY["n"] >= most:
+            db.session.commit()                               # (no connection of Superset's pool is held while it waits)
+        _BUSY["waiting"] += 1
+        try:
+            while _BUSY["n"] >= most:
+                if not _BUSY["lock"].wait(max(0.0, until - time.monotonic())) and _BUSY["n"] >= most:
+                    raise Asked(429, "Other questions are being answered: ask again in a few seconds", Retry_After="5")
+        finally:
+            _BUSY["waiting"] -= 1
         _BUSY["n"] += 1
     try:
         return work()
     finally:
         with _BUSY["lock"]:
             _BUSY["n"] -= 1
+            _BUSY["lock"].notify()

@@ -91,24 +91,6 @@ def test_the_rest_of_the_query_is_kept_as_typed(ctx):
     assert got["query"] == "Why did the payment (EU) fail at 10:00?"
 
 
-def test_correct_asks_the_store_and_says_it(ctx, monkeypatch):
-    from supagent import settings
-    from supagent.knowledge import pgstore, spelling
-
-    spelling._CACHE.clear()
-    monkeypatch.setattr(pgstore, "active", lambda: True)
-    monkeypatch.setattr(pgstore, "state", lambda fresh=False: {"version": 7})
-    monkeypatch.setattr(pgstore, "holding", lambda stems: {s for s in stems if s in WORDS})
-    monkeypatch.setattr(pgstore, "word_counts", lambda stems: {s: WORDS[s] for s in stems if s in WORDS})
-    monkeypatch.setattr(pgstore, "side_by_side", lambda pairs: set())
-    got = spelling.correct("refunnd policy")
-    assert got["query"] == "refund policy" and spelling.said(got["changes"]) == "'refunnd' read as 'refund'"
-    real = settings.get
-    monkeypatch.setattr(settings, "get", lambda k: False if k == "search.spelling" else real(k))
-    spelling._CACHE.clear()
-    assert spelling.correct("refunnd policy")["changes"] == []           # switched off: as typed
-
-
 def test_a_failing_lookup_leaves_the_query_as_typed(ctx, monkeypatch):
     from supagent.knowledge import pgstore, spelling
 
@@ -120,39 +102,6 @@ def test_a_failing_lookup_leaves_the_query_as_typed(ctx, monkeypatch):
         raise RuntimeError("store down")
     monkeypatch.setattr(pgstore, "holding", boom)
     assert spelling.correct("refunnd policy") == {"query": "refunnd policy", "changes": []}
-
-
-def test_the_search_uses_the_read_words_and_the_tool_says_so(ctx, monkeypatch):
-    from supagent import tools
-    from supagent.knowledge import pgstore, search, spelling
-
-    spelling._CACHE.clear()
-    monkeypatch.setattr(spelling, "correct", lambda q: {"query": q.replace("refunnd", "refund"),
-                                                        "changes": [{"typed": "refunnd", "read": "refund"}]}
-                        if "refunnd" in q else {"query": q, "changes": []})
-    seen = {}
-    monkeypatch.setattr(pgstore, "active", lambda: True)
-
-    def fake(query, k, kinds=None, lower=None, skip=(), n=None, words_query=None):
-        seen.update(query=query, words_query=words_query)
-        return [{"ref": "doc:1#0", "kind": "doc", "title": "Refunds", "text": "how a refund is made", "score": 1}]
-    monkeypatch.setattr(pgstore, "search", fake)
-    monkeypatch.setattr(tools, "_as_user", lambda: __import__("contextlib").nullcontext())
-    out = tools.search_knowledge("refunnd policy")
-    assert seen == {"query": "refunnd policy", "words_query": "refund policy"}   # meaning: as typed; words: as read
-    assert out["searched_for"] == "refund policy" and out["spelling"] == [{"typed": "refunnd", "read": "refund"}]
-    assert "'refunnd' read as 'refund'" in out["note"]
-
-
-def test_the_step_on_the_page_keeps_what_was_read(ctx):
-    import json
-
-    from supagent.agent import knowledge_read
-
-    content = json.dumps({"query": "refunnd", "results": [], "spelling": [{"typed": "refunnd", "read": "refund"}]})
-    assert knowledge_read(content) == [{"typed": "refunnd", "read": "refund"}]
-    assert knowledge_read(content[:40] + "\n...[truncated]") == []
-    assert knowledge_read(json.dumps({"results": []})) == []
 
 
 def test_a_slip_in_the_stem_is_read_in_the_stem(ctx):

@@ -1,38 +1,24 @@
-"""(0.10.10) The dashboards and visualizations of the team's Grafana and OpenSearch Dashboards, listed in Documents and
-sites, and which of them the agent reads (the team's request: deactivate them all, then activate those it needs,
-with each one's last modified date to choose from).
+"""The dashboards of Superset, Grafana and OpenSearch Dashboards, and which of them the chat looks at (Settings, Choose the dashboards).
 
-* The list is what the last reading found (supagent_dash_item): the learning's Grafana and OpenSearch Dashboards
-  steps record it as they read, and "List now" reads it alone (no LLM, in the background). Each dashboard with its
-  folder (Grafana) or index patterns (OpenSearch Dashboards), its last modified date and by whom, its link; each panel
-  (Grafana) or visualization (OpenSearch Dashboards) with its type and the dashboards that show it.
-* What is not read: its pages leave the Context and the search at once (deleted: a deactivation never waits in To
-  review), the AI explains it no more, the agent's tools neither list nor read it, its panels are not watched. The
-  checks that keep Grafana safe (a draft's duplicate title, its folder) still see every dashboard. Alert rules are
-  not in the list (they are all read).
-* A Grafana panel is read when it and its dashboard are. An OpenSearch Dashboards visualization is one object that any
-  number of dashboards show: it is read when it is (left out of the pages of the dashboards that show it otherwise);
-  activating a dashboard activates the visualizations it shows, deactivating one deactivates those that no other
+* The list is what the last reading found (supagent_dash_item): each reading of the dashboards for the chat (light.cards) brings it up to
+  date, and "List now" reads it alone. Each dashboard with its folder (Grafana) or index patterns (OpenSearch Dashboards), its last
+  modified date and by whom, its link; each panel or visualization with its type and the dashboards that show it.
+* A switch counts for the next question: what is off leaves the chat at once, what is on is read in the background.
+* A Grafana panel is read when it and its dashboard are. An OpenSearch Dashboards visualization is one object that any number of
+  dashboards show: activating a dashboard activates the visualizations it shows, deactivating one deactivates those that no other
   dashboard read shows.
-* A new item takes its source's default (grafana.read_new, osd.read_new): Deactivate all turns it off, Activate all
-  on. A new panel of a Grafana dashboard is read, a new visualization of an OpenSearch Dashboards dashboard read too.
-  An item never listed is read as before 0.10.10, unless that default is off.
-* (0.16.1) In the light mode the list has Superset's dashboards and charts too, each reading of the dashboards for the chat
-  (light.cards) brings it up to date, and a switch counts for the next question: what is off leaves the chat at once, what
-  is on is read in the background.
+* A new item takes its source's default (light.superset_new, grafana.read_new, osd.read_new): Deactivate all turns it off, Activate all on.
 """
 from __future__ import annotations
 
 import datetime as dt
-import fnmatch
 import json
 import logging
 import time
 from typing import Any, Iterable
 
 log = logging.getLogger(__name__)
-SOURCES = ("grafana", "osd")
-SUPERSET = "superset"             # (0.16.1) listed in the light mode only: the full agent has its own tools for its charts
+SUPERSET = "superset"             # (0.16.1)
 NAMES = {"grafana": "Grafana", "osd": "OpenSearch Dashboards", SUPERSET: "Superset"}
 KIDS = {"grafana": ("panel",), "osd": ("visualization", "search"), SUPERSET: ("panel",)}
 OWNED = ("grafana", SUPERSET)     # the sources whose panels belong to one dashboard
@@ -40,7 +26,6 @@ NEW_KEY = {SUPERSET: "light.superset_new"}
 JOB = "dash_job:"                 # supagent_meta: the source's last job (list, pages): {what, running, started, ...}
 WAIT_READING = 180                # (0.16.1) seconds a switch waits for the reading that goes on
 STALE_JOB = 1800                  # seconds after which a job said running is taken as dead (its process stopped)
-PAGE_SYNC_ONE_BY_ONE = 30         # pages deleted at most whose search pieces are removed one page at a time
 
 
 class ListError(ValueError):
@@ -57,17 +42,11 @@ def _source(source: str) -> str:
     return source
 
 
-def _light() -> bool:
-    from supagent import light
-
-    return light.enabled()
-
-
 def sources() -> tuple[str, ...]:
     """The sources the page lists."""
     from supagent.light import SYSTEMS
 
-    return SYSTEMS if _light() else SOURCES
+    return SYSTEMS
 
 
 def _new_key(source: str) -> str:
@@ -151,18 +130,6 @@ class Reading:
 
 def reading(source: str) -> Reading:
     return Reading(source)
-
-
-def without_unread(d: dict[str, Any], r: Reading | None = None) -> dict[str, Any]:
-    """A condensed Grafana dashboard (grafana.condense) without the panels not read (their number said)."""
-    r = r or Reading("grafana")
-    if r.everything or not d.get("uid"):
-        return d
-    panels = d.get("panels") or []
-    kept = [p for p in panels if r.panel(d["uid"], p)]
-    if len(kept) == len(panels):
-        return d
-    return {**d, "panels": kept, "panels not read (deactivated in Documents and sites)": len(panels) - len(kept)}
 
 
 # --------------------------------------------------------------------------------------------------------------- #
@@ -305,52 +272,16 @@ def summary(source: str) -> dict[str, Any]:
         url = "" if source == SUPERSET else str(settings.get("grafana.url" if source == "grafana" else "osd.url") or "")
     except Exception:  # pylint: disable=broad-except
         pass
-    off = False                                            # (0.16.1) the whole system switched off in Settings
-    if _light():
-        from supagent.light import switched_on
+    from supagent.light import NAMES as SHORT, switched_on
 
-        off = not switched_on(source)
-    from supagent.light import NAMES as SHORT
+    off = not switched_on(source)
 
-    return {"source": source, "name": SHORT[source] if _light() else NAMES[source], "configured": configured(source), "url": url,
+    return {"source": source, "name": SHORT[source], "configured": configured(source), "url": url,
             "read_new": read_new(source), "listed_at": max(seen).isoformat() + "Z" if seen else None,
             "dashboards": len(boards), "dashboards_read": sum(1 for r in boards if reads.get(r.id)),
             "kids": len(kids), "kids_read": sum(1 for r in kids if reads.get(r.id)),
             "kid": {"grafana": "panels", SUPERSET: "charts"}.get(source, "visualizations"), "off": off,
             "gone": len(rows) - len(live), "job": job(source)}
-
-
-UNREAD_SAID = ("switched off for the agent in Documents and sites: they exist and are never read. A dashboard asked "
-               "that is not in this list may be one of them: read it by its title (that says whether it is switched "
-               "off) before saying it does not exist; never describe one (an admin can switch it on)")
-
-
-def unread_named(source: str, query: str = "", limit: int = 10) -> dict[str, Any] | None:
-    """(0.10.10, oq1 O5: "there is no dashboard titled ..." of one switched off) For a source's list tools: how many
-    of its dashboards the agent does not read, and those whose title (or folder) has every word of `query`, by their
-    title only. None when every dashboard listed is read."""
-    import re
-
-    from superset import db
-
-    from supagent.models import DashItem
-
-    try:
-        rows = db.session.query(DashItem).filter(DashItem.source == _source(source), DashItem.kind == "dashboard",
-                                                 DashItem.gone_at.is_(None)).all()
-    except Exception:  # pylint: disable=broad-except   (no table yet: everything read)
-        db.session.rollback()
-        return None
-    off = [r for r in rows if not r.active]
-    if not off:
-        return None
-    words = [w for w in re.split(r"[\s,;:'\"]+", str(query or "").lower()) if w]
-    named = sorted(str(r.title or r.ref) for r in off
-                   if words and all(w in f"{r.title or ''} {r.folder or ''} {r.ref}".lower() for w in words))
-    out: dict[str, Any] = {"count": len(off), "what to say": UNREAD_SAID}
-    if named:
-        out["named by the question"] = named[:max(1, int(limit))]
-    return out
 
 
 SORTS = {"updated": lambda r: (r.updated_at or dt.datetime.min), "title": lambda r: str(r.title or "").lower(),
@@ -521,72 +452,10 @@ def set_default(source: str, active: bool, by: str) -> dict[str, Any]:
 # --------------------------------------------------------------------------------------------------------------- #
 # the pages follow
 # --------------------------------------------------------------------------------------------------------------- #
-def page_slugs(source: str, refs: Iterable[str]) -> list[str]:
-    if source == "grafana":
-        from supagent.knowledge.grafana_pages import BOARD, _slug
-
-        return [_slug(BOARD, r) for r in refs if r]
-    from supagent.knowledge.osd_pages import BOARD as OSD_BOARD, _slug as osd_slug
-
-    return [osd_slug(OSD_BOARD, r) for r in refs if r]
-
-
-def unread_slugs() -> set[str]:
-    """The slugs of the pages of every dashboard not read (both sources): such a page is deleted, never proposed for
-    removal (a deactivation never waits in To review)."""
-    from superset import db
-
-    from supagent.models import DashItem
-
-    out: set[str] = set()
-    try:
-        for source in SOURCES:
-            refs = [r for (r,) in db.session.query(DashItem.ref).filter(DashItem.source == source,
-                                                                        DashItem.kind == "dashboard",
-                                                                        DashItem.active.is_(False))]
-            out.update(page_slugs(source, refs))
-    except Exception:  # pylint: disable=broad-except   (no table yet)
-        db.session.rollback()
-    return out
-
-
-def drop_pages(source: str, refs: Iterable[str]) -> list[int]:
-    """The Context pages of these dashboards deleted now (a page a person edited too: the dashboard is not read);
-    their ids (their search pieces are removed by the caller)."""
-    from superset import db
-
-    from supagent.models import ContextPage
-
-    slugs = page_slugs(source, refs)
-    if not slugs:
-        return []
-    pages = db.session.query(ContextPage).filter(ContextPage.slug.in_(slugs)).all()
-    ids = [p.id for p in pages]
-    for p in pages:
-        db.session.delete(p)
-    db.session.commit()
-    return ids
 
 
 def pages_follow(source: str, done: dict[str, Any], dispatch: bool = True) -> dict[str, Any]:
-    """After a change of the flags: the pages of the dashboards not read deleted now and their search pieces removed
-    (in the background of this process); the pages of those read again or changed written again in the background
-    (no LLM: an AI explanation already written for the same facts comes back, a new one is written at the next
-    learning)."""
-    if _light():
-        return _chat_follows(source, done, dispatch)
-    ids = drop_pages(source, done.get("off") or [])
-    _forget_pieces(ids)
-    again = list(done.get("again") or [])
-    if again and dispatch and _context_on(source):
-        from supagent.tasks import dispatch_dash
-
-        dispatch_dash(source, "pages", again)
-    return {"pages_removed": len(ids), "pages_to_write": len([r for r in again if r])}
-
-
-def _chat_follows(source: str, done: dict[str, Any], dispatch: bool) -> dict[str, Any]:
-    """(0.16.1, the light mode) The dashboards switched off leave the chat now; those switched on, and those with a panel that
+    """(0.16.1) The dashboards switched off leave the chat now; those switched on, and those with a panel that
     changed, are read in the background. A reading going on may have begun before the change: one more after it."""
     from superset import db
 
@@ -602,7 +471,7 @@ def _chat_follows(source: str, done: dict[str, Any], dispatch: bool) -> dict[str
         from supagent.tasks import dispatch_dash
 
         dispatch_dash(source, "chat", again)
-    return {"pages_removed": 0, "left_the_chat": gone, "pages_to_write": len(again)}
+    return {"left_the_chat": gone, "pages_to_write": len(again)}
 
 
 def _read_for_chat(source: str) -> dict[str, Any]:
@@ -617,76 +486,6 @@ def _read_for_chat(source: str) -> dict[str, Any]:
         time.sleep(3)
     finder.index(fresh=True)
     return got
-
-
-def _context_on(source: str) -> bool:
-    try:
-        if source == "grafana":
-            from supagent.knowledge import grafana_pages as GP
-
-            return GP.enabled()
-        from supagent.knowledge import osd_pages as OP
-
-        return OP.enabled()
-    except Exception:  # pylint: disable=broad-except
-        return False
-
-
-def _forget_pieces(page_ids: list[int]) -> None:
-    """The search pieces of deleted Context pages removed (in the background of this process when it can)."""
-    if not page_ids:
-        return
-    from supagent import settings
-    from supagent.knowledge import apply
-
-    prefixes = ([f"context:{i}#" for i in page_ids] if len(page_ids) <= PAGE_SYNC_ONE_BY_ONE else ["context:"])
-    try:
-        if settings.get("knowledge.apply_background"):
-            for p in prefixes:
-                apply.later("chunks", prefix=p)
-            apply.later("llm_context")
-        else:
-            apply.run({"prefixes": set(prefixes), "llm_context": True})
-    except Exception:  # pylint: disable=broad-except   (the hourly indexing catches up)
-        from superset import db
-
-        db.session.rollback()
-        log.warning("supagent: the search pieces of %s deleted pages: not removed yet", len(page_ids), exc_info=True)
-
-
-def write_pages(source: str, refs: list[str]) -> dict[str, Any]:
-    """(in the background) The pages of these dashboards written again from their source, no LLM; ("" in `refs`:
-    OpenSearch Dashboards' pages of the visualizations on no dashboard read, too); their search pieces written at
-    once (found by words now, by meaning as soon as their vectors are made)."""
-    from superset import db
-
-    from supagent.models import ContextPage
-
-    if source == "grafana":
-        from supagent.knowledge import grafana_pages as GP
-
-        out = GP.refresh(llm=False, only=set(refs))
-        lone_prefix = None
-    else:
-        from supagent.knowledge import osd_pages as OP
-
-        out = OP.refresh(llm=False, only=set(refs))
-        lone_prefix = OP.LONE if "" in refs else None
-    slugs = page_slugs(source, [r for r in refs if r])
-    q = db.session.query(ContextPage.id).filter(ContextPage.slug.in_(slugs or ["-"]))
-    ids = {i for (i,) in q}
-    if lone_prefix:
-        ids |= {i for (i,) in db.session.query(ContextPage.id).filter(ContextPage.slug.like(lone_prefix + "%"))}
-    from supagent.knowledge.index import embed_few, sync
-
-    prefixes = tuple(f"context:{i}#" for i in sorted(ids)) if len(ids) <= PAGE_SYNC_ONE_BY_ONE else ("context:",)
-    if lone_prefix:                                     # lone pages gone: their pieces too
-        prefixes = ("context:",)
-    if prefixes:
-        written = sync(prefixes)
-        embed_few(written)
-        out["search"] = {k: v for k, v in written.items() if isinstance(v, int)}
-    return out
 
 
 # --------------------------------------------------------------------------------------------------------------- #
@@ -726,18 +525,13 @@ def _job(source: str, **values: Any) -> None:
 
 def run_job(source: str, what: str, refs: list[str] | None = None) -> dict[str, Any]:
     """(the background) `what` list: the list read now (no LLM, no page); pages: the pages of `refs` written again; chat
-    (0.16.1): the dashboards read again for the chat of the light mode."""
+    (0.16.1): the dashboards read again for the chat."""
     from superset import db
 
     t0 = time.time()
     _job(source, what=what, running=True, t0=t0, started=_now().isoformat() + "Z", error=None, stats=None)
     try:
-        if what == "list":
-            stats = listing(source)
-        elif what == "chat":
-            stats = _read_for_chat(source)
-        else:
-            stats = write_pages(source, list(refs or []))
+        stats = listing(source) if what == "list" else _read_for_chat(source)
         _job(source, running=False, done=_now().isoformat() + "Z", seconds=round(time.time() - t0, 1),
              stats=stats, error=stats.get("error") if isinstance(stats, dict) else None)
         return stats
@@ -789,35 +583,3 @@ def _superset_listing() -> dict[str, Any]:
 # --------------------------------------------------------------------------------------------------------------- #
 # the data dictionary's descriptions of the fields a visualization reads
 # --------------------------------------------------------------------------------------------------------------- #
-def field_notes(pattern: str, fields: Iterable[str]) -> dict[str, str]:
-    """The data dictionary's description of each field (a .keyword sub-field: its field's) of the indices an index
-    pattern reads (live objects only)."""
-    from superset import db
-
-    from supagent.models import KObject
-
-    names = {str(f) for f in fields if f}
-    if not names or not pattern:
-        return {}
-    wanted = names | {n[:-8] for n in names if n.endswith(".keyword")}
-    globs = [p.strip() for p in str(pattern).split(",") if p.strip() and not p.strip().startswith("-")]
-    parents = set()
-    for (name,) in db.session.query(KObject.name).filter(KObject.kind == "index", KObject.gone_at.is_(None)):
-        if any(fnmatch.fnmatchcase(str(name), g) or str(name) == g for g in globs):
-            parents.add(str(name))
-    if not parents:
-        return {}
-    out: dict[str, str] = {}
-    rows = db.session.query(KObject.name, KObject.description, KObject.backend_help).filter(
-        KObject.kind == "field", KObject.parent.in_(sorted(parents)), KObject.name.in_(sorted(wanted)),
-        KObject.gone_at.is_(None))
-    found: dict[str, str] = {}
-    for name, desc, helptext in rows:
-        text = " ".join(str(desc or helptext or "").split())[:200]
-        if text and name not in found:
-            found[str(name)] = text
-    for n in names:
-        base = n[:-8] if n.endswith(".keyword") else n
-        if n in found or base in found:
-            out[n] = found.get(n) or found[base]
-    return out

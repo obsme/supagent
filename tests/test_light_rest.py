@@ -6,14 +6,14 @@ import types
 
 import pytest
 
-from test_light_mode import _set, light  # noqa: F401
+from test_light_mode import light  # noqa: F401
 
 
 # ---- every name of a thing, when the learning kept a part
 def test_all_the_names_of_a_label_and_of_a_field(ctx, monkeypatch):
     import datetime as dt
 
-    from supagent import tools
+    from supagent import sources as tools
     from supagent.light import names as N
 
     asked = []
@@ -93,8 +93,19 @@ def test_the_search_index_is_made_again_aside(light, app, monkeypatch):  # noqa:
     monkeypatch.setattr(F, "build", lambda sig="": 1 / 0)
     kept_ = F._STATE["index"]
     F._BUILDING.set()
-    F._rebuild(app, "x")
+    F._rebuild(app, "x", kept_)
     assert F._STATE["index"] is kept_ and not F._BUILDING.is_set()
+    newer = F.Index()
+
+    def slow(_sig=""):                                                     # (a learning built its own while this one was being built)
+        F._STATE["index"] = newer
+        return kept_
+    monkeypatch.setattr(F, "build", slow)
+    F._rebuild(app, "x", kept_)
+    assert F._STATE["index"] is newer
+    monkeypatch.setattr(F, "build", lambda sig="": kept_)
+    F._rebuild(app, "x", kept_)                                            # (a thread that gets its turn when the newer one is there already)
+    assert F._STATE["index"] is newer
 
 
 def test_a_word_of_thousands_of_names_only_ranks_the_others(monkeypatch, ctx):
@@ -110,22 +121,6 @@ def test_a_word_of_thousands_of_names_only_ranks_the_others(monkeypatch, ctx):
     assert ix.search(["zzz"], ["metric"]) == [] and ix.search(["node"], ["metric"], allowed=lambda d: False) == []
 
 
-def test_by_meaning(light, monkeypatch):  # noqa: F811
-    from supagent.knowledge import embeddings, search
-    from supagent.light import finder as F
-
-    assert F.by_meaning("money given back") == []                          # switched off
-    _set(light__meaning=True)
-    monkeypatch.setattr(embeddings, "enabled", lambda: True)
-    monkeypatch.setattr(search, "_search", lambda *a, **k: [{"ref": "object:12#2"}, {"ref": "doc:3"}, {"ref": "object:15"}])
-    assert F.by_meaning("money given back") == [12, 15]
-    monkeypatch.setattr(search, "_search", lambda *a, **k: 1 / 0)
-    assert F.by_meaning("money given back") == []
-    monkeypatch.setattr(search, "_search", lambda *a, **k: time.sleep(0.5) or [])
-    t0 = time.time()
-    assert F.by_meaning("money given back", seconds=0.05) == [] and time.time() - t0 < 0.4
-
-
 # ---- the systems
 def test_the_systems_a_user_reads(ctx, monkeypatch):
     from supagent import grafana, osd
@@ -138,7 +133,7 @@ def test_the_systems_a_user_reads(ctx, monkeypatch):
     from supagent import settings
 
     monkeypatch.setattr(settings, "get", lambda k: 1 / 0)
-    assert L.setting("light.enabled", 7) == 7
+    assert L.setting("light.max_llm_calls", 7) == 7
 
 
 def test_the_process_waits_a_little_for_its_reads(ctx):
@@ -182,9 +177,9 @@ def test_better_than_usual_is_said_apart_and_never_counted(ctx, french):
     assert [(r.state, r.lines[0].verdict) for r in got] == [("normal", "better"), ("unusual", "high"), ("normal", "normal")]
     said = say.brief(got, w, french)
     if french:
-        assert "1 panneau sur 3" in said and "Mieux que d’habitude : Failed jobs % 2% (d'habitude 10" in said and "à la fin 90%" in said and "Normal : Memory." in said, said
+        assert "1 chiffre sur 3" in said and "Mieux que d’habitude : Failed jobs % 2% (d'habitude 10" in said and "à la fin 90%" in said and "Normal : Memory." in said, said
     else:
-        assert "1 of 3 panels" in said and "Better than usual: Failed jobs % 2% (usually 10" in said and "at the end 90%" in said and "Normal: Memory." in said, said
+        assert "1 of 3 figures" in said and "Better than usual: Failed jobs % 2% (usually 10" in said and "at the end 90%" in said and "Normal: Memory." in said, said
         for text in (say.for_llm(got, w, 2000), say.for_summary(got, w, 2000)):
             assert "This period is over" in text, text
         assert "BETTER THAN USUAL" in say.for_llm(got, w, 2000, {got[0].ident}) and "at its end 90%" in say.for_summary(got, w, 2000)
@@ -215,10 +210,11 @@ def test_the_language_of_a_short_question(q, before, french):
 
 
 @pytest.mark.parametrize("q", ["What happened at 04:15?", "Depuis lundi ?", "Et ce week-end ?", "Since midnight?", "what happened 2 hours ago", "avant-hier vers 14h30 ?"])
-def test_the_time_is_no_name_to_look_for(q):
+def test_the_time_is_no_name_to_look_for(q, app):
     from supagent.light.agent import LightAgent
 
-    assert [w for w in LightAgent._own_words(q) if w not in ("happen",)] == [], LightAgent._own_words(q)
+    with app.app_context():
+        assert [w for w in LightAgent._own_words(q) if w not in ("happen",)] == [], LightAgent._own_words(q)
 
 
 def test_all_normal_is_not_said_when_most_panels_could_not_be_read():
@@ -231,8 +227,8 @@ def test_all_normal_is_not_said_when_most_panels_could_not_be_read():
     w = Window(dt.datetime(2026, 9, 24), dt.datetime(2026, 9, 25), "yesterday")
     good = [Reading("grafana", "b", "B", f"P{i}", lines=[Line("x", value=1.0, usual=1.0, verdict="normal")]) for i in range(4)]
     lost = [Reading("superset", "b", "B", f"L{i}", status="error", reason="its data x is not in the database (any more)") for i in range(10)]
-    assert say.headline(good + lost, w, False) == "**10 panels could not be read**; nothing unusual on the 4 that could, yesterday."
-    assert say.headline(good + lost, w, True).startswith("**10 panneaux n'ont pas pu être lus**") and "All normal" in say.headline(good + lost[:1], w, False)
+    assert say.headline(good + lost, w, False) == "**10 figures could not be read**; nothing unusual on the 4 that could, yesterday."
+    assert say.headline(good + lost, w, True).startswith("**10 chiffres n'ont pas pu être lus**") and "All normal" in say.headline(good + lost[:1], w, False)
     for text, name in (('Catalog Error: Table with name "default.shop_jobs_total" does not exist because schema "default" does not exist.', "shop_jobs_total"),
                        ("no such index [logs-2026]", "logs-2026"), ('relation "orders" does not exist', "orders")):
         assert _short(ValueError(text)) == f"its data {name} is not in the database (any more)"

@@ -1,4 +1,4 @@
-# supagent 0.18.0: install it and use it on your platform
+# supagent 0.19.1: install it and use it on your platform
 
 For Apache Superset 6.1. One page; the details are in `INSTALL.txt` (every option) and `USER-GUIDE.md` (every page).
 
@@ -8,26 +8,25 @@ For Apache Superset 6.1. One page; the details are in `INSTALL.txt` (every optio
   practice; the installation does not need it.
 * Superset databases of the types **promagg** (Prometheus, Mimir) and **osagg** (OpenSearch), if you want metrics and indices beside the dashboards.
 * For Grafana: its MCP server (`mcp-grafana`) running where Superset's hosts reach it, and the Python package `mcp` in Superset's virtualenv
-  (`INSTALL.txt`, step 9). Its service account needs the role Viewer only. Its panels on OpenSearch or Elasticsearch are computed through an **osagg**
+  (`INSTALL.txt`, step 8). Its service account needs the role Viewer only. Its panels on OpenSearch or Elasticsearch are computed through an **osagg**
   database of Superset that holds the same indices. For Kibana: the address of OpenSearch Dashboards. Either one can wait: the check says what is missing.
 
 ## Install (each Superset host)
 
 ```bash
 PY=$(head -1 "$(command -v superset)" | sed 's/^#!//')
-$PY -m pip install supagent-0.18.0-py3-none-any.whl
+$PY -m pip install supagent-0.19.1-py3-none-any.whl
 superset supagent init          # once, on one host: tables v24 and the permissions
 superset supagent check         # what works, what is missing, what to do
 ```
 
-Already on 0.14.4 or later: install the wheel, `superset supagent init`, restart; nothing to learn again. Before 0.14.4: the same, then *Settings → Daily learning → Learn now* once (it reads the git repositories whole: a few minutes).
+**An upgrade, from any version**: the same three commands, then restart. Nothing to learn again from 0.14.4 on; before 0.14.4, *Settings → Daily learning → Learn now* once.
 
 New installation only: one line in `superset_config.py`, before `init`: `from supagent import init_app as FLASK_APP_MUTATOR`.
 Then restart the web server, the Celery workers and Celery beat.
 
-**Coming from 0.12.2 or before: the light mode is on after the installation.** The chat reads the dashboards and their metrics only, and it is
-fast. The full agent (questions on any data, charts, the review of the dictionary) is one switch away: *Settings → Chat settings → What the chat
-does → light mode* off. Nothing it knew is lost.
+**The full agent is no longer in the package** (0.19.0). The chat is what was called the light mode, on by default since 0.13.0. If you had turned the light mode *off*, stay on 0.18.0.
+Its old tables stay in the database, unused, until you type `superset supagent old-tables --drop`.
 
 ## Set it up (Superset → Settings → Chat settings), in this order
 
@@ -73,6 +72,4 @@ does → light mode* off. Nothing it knew is lost.
 
 ## Go back
 
-Install the wheel of the version you had and restart: its pages and its commands work on the tables of this one (tried with 0.12.2 on those of 0.14; 0.18.0 only adds a table). Nothing has to be
-removed.
-The full agent (questions on any data, charts, the data dictionary's review) is still there: *What the chat does → light mode* off.
+Install the wheel of the version you had and restart: the tables of 0.19.1 are those of 0.18.0. Nothing has to be removed.

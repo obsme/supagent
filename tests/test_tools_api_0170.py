@@ -222,10 +222,11 @@ def test_the_tools_say_what_they_take_and_what_is_here(caller, routes, data, mon
     monkeypatch.setattr(entities.Viewer, "__init__", lambda self, u: self.__dict__.update(username=u, sources={data.source, 0}, agent=None, _part={}))
     got = caller().get_json()
     by = {t["name"]: t for t in got["tools"]}
-    assert set(by) == {"ask", "route", "system_map", "find", "describe", "how_linked"} and got["version"]
+    assert set(by) == {"ask", "system_map", "find", "describe", "how_linked"} and got["version"]      # (0.19.0) "route" is for who sets it up: it runs, and no AI is offered it
+    assert "route" in {t["name"] for t in caller.client.get(URL + "?all=1", headers={"X-Supagent-Key": caller.key}).get_json()["tools"]}
     assert by["ask"]["parameters"]["required"] == ["question"] and by["how_linked"]["parameters"]["required"] == ["a", "b"] and by["system_map"]["parameters"]["properties"] == {}
     said = by["ask"]["description"]
-    assert "parcel-runs: " in said and "KNOWN SUBJECTS: failed parcels" in said and "Nothing is remembered" in said and len(said) <= 1500
+    assert "parcel-runs: " in said and "KNOWN SUBJECTS: failed parcels" in said and "Nothing is remembered" in said and "no_data" in said and len(said) <= 2400
 
 
 def test_a_question_is_answered_with_its_figures(caller, routes, data):  # noqa: F811
@@ -253,7 +254,7 @@ def test_what_is_wrong_is_said(caller, monkeypatch):
     assert "sql: not a parameter" in caller("ask", {"question": "x", "sql": "DROP"}).get_json()["error"]
     find = api.TOOLS["find"]
     monkeypatch.setattr(find, "run", lambda user, words: 1 / 0)
-    assert caller("find", {"words": "x"}).status_code == 500 and "Not read" in caller("find", {"words": "x"}).get_json()["error"]
+    assert caller("find", {"words": "x"}).status_code == 500 and "an error of supagent itself (ZeroDivisionError), not of the request" in caller("find", {"words": "x"}).get_json()["error"]
 
     def late(user, words):
         raise Cancelled("stopped")
@@ -261,6 +262,7 @@ def test_what_is_wrong_is_said(caller, monkeypatch):
     assert caller("find", {"words": "x"}).status_code == 504
     monkeypatch.setattr(find, "heavy", True)
     monkeypatch.setitem(api._BUSY, "n", 2)
+    monkeypatch.setattr(api, "QUEUE_S", 0.05)                  # (0.19.0) it waits for its turn, a few seconds
     r = caller("find", {"words": "x"})
     assert r.status_code == 429 and r.headers["Retry-After"] == "5"
     monkeypatch.setattr(security_manager, "can_access", lambda *a: False)
@@ -325,10 +327,14 @@ def test_a_panel_with_the_same_words_does_not_hide_the_data(light, data, monkeyp
     llm = Talk(form(source="S1", calculate="count", only=["STATUS=FAILED"], by="ROBOT"))
     answer, _t, agent = _ask(monkeypatch, "how many failed runs by robot yesterday?", llm)
     assert "S1: index parcel-runs" in llm.asked[0][0][-1]["content"] and "A panel of the team named \"Failed runs by robot\" reads the index parcel-runs" in llm.asked[0][0][-1]["content"]
-    assert "Documents in parcel-runs where STATUS = FAILED by ROBOT" in answer and not agent.read, answer
+    assert "Failed runs by robot" in answer and not agent.read, answer
     _a, _t, agent = _ask(monkeypatch, "Analyse Failed runs by robot", quiet())             # as the page of production asks it: the panel, no LLM
     assert agent.read == [("Failed runs by robot", "last 24 hours")] and agent.calls == 0
-    _a, _t, agent = _ask(monkeypatch, "how many failed runs by robot yesterday?")          # the LLM is away: the panel answers
+    from supagent.models import Known
+
+    db.session.query(Known).delete()
+    db.session.commit()
+    _a, _t, agent = _ask(monkeypatch, "how many failed runs by robot yesterday?")          # the LLM is away, and nobody asked it before: the panel answers
     assert agent.read == [("Failed runs by robot", "yesterday")]
 
 
@@ -413,7 +419,7 @@ def test_a_route_to_a_dashboard_reads_it(routes, light, monkeypatch):  # noqa: F
 
 def test_a_dashboard_named_in_whole_and_the_state_of_production_are_read_as_before(routes, light, data, monkeypatch):  # noqa: F811
     routes({"words": ["robots"], "ask": "index:parcel-runs", "calculate": "count"}, {"words": ["incidents"], "ask": "index:parcel-runs", "calculate": "count", "only": ["STATUS=FAILED"]})
-    for q, boards in (("Warehouse robots", {"Battery level"}), ("analyse the warehouse robots", {"Battery level"}), ("how is production?", None)):
+    for q, boards in (("Warehouse robots", {"Battery level"}), ("analyse the warehouse robots", {"Battery level"}), ("how is production?", None), ("is production healthy?", None)):
         _a, _t, agent = _ask(monkeypatch, q)
         assert not agent.route.get("route") and agent.read and (boards is None or {t for t, _w in agent.read} == boards), q
     answer, _t, agent = _ask(monkeypatch, "any incidents yesterday?", quiet())      # a word of the general state, but the team said what it means
@@ -613,31 +619,31 @@ def test_a_route_opens_no_source_to_who_may_not_read_it(caller, routes, data, mo
 def test_an_llm_that_is_late_is_said_never_the_datas_fault(caller, data, monkeypatch):  # noqa: F811
     """It said "the indices have nothing that fits" when they had not been asked, and counted all the runs for "failed runs"."""
     late = lambda: Talk(TimeoutError("30 s"))  # noqa: E731
-    answer, _t, agent = _ask(monkeypatch, "how many failed runs by zone yesterday?", late())
+    answer, _t, agent = _ask(monkeypatch, "how many broken runs by zone yesterday?", late())
     assert answer.startswith("**The LLM did not answer in time**") and "480" not in answer and "did not answer in time" in agent.route["said"], answer
-    answer, _t, _a = _ask(monkeypatch, "combien de runs failed par zone hier ?", late())
+    answer, _t, _a = _ask(monkeypatch, "combien de runs broken par zone hier ?", late())
     assert "**Le LLM n'a pas r\u00e9pondu \u00e0 temps**" in answer and "480" not in answer, answer
     answer, _t, _a = _ask(monkeypatch, "how many runs by zone yesterday?", late())                              # every word is used: the figure is right without it
-    assert "**SOUTH** is first: **480**" in answer and "ot limited" not in answer, answer
+    assert "**SOUTH** has the highest value: **480**" in answer and "ot limited" not in answer, answer
 
 
 def test_a_word_that_was_not_used_is_said(caller, data, monkeypatch):  # noqa: F811
     """The LLM said that no source fits: the code reads the nearest one, and says what it left out."""
     none = Talk(form(source="none", calculate="count"))
-    answer, _t, _a = _ask(monkeypatch, "how many failed runs by zone yesterday?", none)
-    assert "**Not limited to \u201cfailed\u201d**" in answer and "480" in answer, answer
-    assert _a.notes and _a.notes[0].startswith("Not limited to \u201cfailed\u201d"), _a.notes
+    answer, _t, _a = _ask(monkeypatch, "how many broken runs by zone yesterday?", none)
+    assert "**Not limited to \u201cbroken\u201d**" in answer and "480" in answer, answer
+    assert _a.notes and _a.notes[0].startswith("Not limited to \u201cbroken\u201d"), _a.notes
 
 
 def test_other_programs_get_what_the_answer_says_of_its_figures(caller, data, monkeypatch):  # noqa: F811
     from supagent import llm
 
     monkeypatch.setattr(llm, "LLM", lambda *a, **k: Talk(form(source="none", calculate="count"), form(source="none", calculate="count")))
-    got = caller("ask", {"question": "how many failed runs by zone yesterday?"}).get_json()["data"]
-    assert got["notes"] and got["notes"][0].startswith("Not limited to \u201cfailed\u201d"), got
+    got = caller("ask", {"question": "how many broken runs by zone yesterday?"}).get_json()["data"]
+    assert got["notes"] and got["notes"][0].startswith("Not limited to \u201cbroken\u201d"), got
     monkeypatch.setattr(llm, "LLM", lambda *a, **k: Talk(TimeoutError("30 s"), TimeoutError("30 s")))
     for tool in ("ask", "route"):
-        got = caller(tool, {"question": "how many failed runs by zone yesterday?"}).get_json()
+        got = caller(tool, {"question": "how many broken runs by zone yesterday?"}).get_json()
         assert "The LLM did not answer in time" in got["text"] and not got["data"].get("rows") and not got["data"].get("sources"), got
 
 
@@ -647,5 +653,21 @@ def test_the_dashboards_say_that_the_llm_was_late(caller, data, monkeypatch):  #
     real = LightAgent._of_panels
     seen = []
     monkeypatch.setattr(LightAgent, "_of_panels", lambda self, *a, **k: seen.append(1) or real(self, *a, **k))
-    answer, _t, agent = _ask(monkeypatch, "scanner temperature trend yesterday?", Talk(TimeoutError("30 s")))
-    assert not agent._silent or not seen or "these figures are read on dashboards" in answer, answer
+    talk = Talk(TimeoutError("30 s"), "The parcels were late at 10:00.")
+    answer, _t, agent = _ask(monkeypatch, "longest queue length by shop yesterday?", talk)
+    assert agent._silent and seen and answer.startswith("**The LLM did not answer in time**") and "What the dashboards show of it" in answer and "usually 6" in answer, answer
+    assert len(talk.asked) == 1 and "at 10:00" not in answer, answer      # silent once: its explanation is not waited for
+
+
+def test_a_text_is_cut_between_two_words(app):
+    from supagent.light.cards import cut
+
+    assert cut("one record for each run of a job, with its duration", 34) == "one record for each run of a job\u2026"
+    assert cut("one record for each run", 23) == "one record for each run" and cut("a" * 50, 20) == "a" * 19 + "\u2026" and cut("", 5) is None
+
+
+def test_the_figures_that_are_ready_here_are_named(data, monkeypatch):  # noqa: F811
+    from supagent.light import resources
+
+    monkeypatch.setattr(resources, "find", lambda keys, where, sources, first=(): [(1, k, 0) for k in ("cpu", "oracle connections", "down")])
+    assert resources.readable({1}) == ["CPU usage", "servers down", "Oracle connections"]

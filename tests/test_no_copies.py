@@ -7,7 +7,6 @@ from __future__ import annotations
 
 import pytest
 
-from conftest import login
 from test_knowledge import world  # noqa: F401  (the fixture)
 
 
@@ -16,74 +15,16 @@ def clean(world):
     from superset.extensions import db
 
     from supagent.knowledge.catalog import invalidate
-    from supagent.models import Entry, EntryVersion, Memory
+    from supagent.models import Entry, EntryVersion
 
-    for model in (Memory, EntryVersion, Entry):
+    for model in (EntryVersion, Entry):
         db.session.query(model).delete()
     db.session.commit()
     invalidate()
     yield world
-    for model in (Memory, EntryVersion, Entry):
+    for model in (EntryVersion, Entry):
         db.session.query(model).delete()
     db.session.commit()
-
-
-def test_a_memory_written_again_is_the_same_memory(clean):
-    from superset.extensions import db, security_manager as sm
-
-    from supagent.knowledge.memory import add
-    from supagent.models import Memory
-
-    admin = sm.find_user(username="admin").id
-    first = add(admin, "The critical applications are BILLING and PAYROLL", scope="team", kind="fact",
-                approved_by="admin")
-    assert add(admin, "The critical applications are BILLING and PAYROLL.", scope="team") is None
-    first.status = "disabled"
-    db.session.commit()
-    assert add(admin, "The critical applications are BILLING and PAYROLL", scope="team", source="chat") is None
-    back = add(admin, "The critical applications are BILLING and PAYROLL", scope="team", approved_by="admin")
-    assert back.id == first.id and back.status == "active"
-    assert db.session.query(Memory).count() == 1
-
-
-def test_admins_and_owners_delete_a_memory_for_good(clean, app):
-    from superset.extensions import db, security_manager as sm
-
-    from supagent.knowledge.memory import add
-    from supagent.models import Memory
-
-    alice = sm.find_user(username="alice").id
-    team = add(alice, "Team rule: exclude the test pool", scope="team", kind="rule")          # proposed
-    mine = add(alice, "Durations in minutes")
-    team_id, mine_id = team.id, mine.id
-    with app.app_context(), app.test_client() as c:
-        login(c, "alice")
-        assert c.delete(f"/supagent/api/memory/{mine_id}").get_json() == {"deleted": mine_id}
-    with app.app_context(), app.test_client() as c:
-        login(c, "admin")
-        assert c.delete(f"/supagent/api/memory/{team_id}").status_code == 200
-    db.session.expire_all()
-    assert db.session.query(Memory).filter(Memory.id.in_([team_id, mine_id])).count() == 0
-
-
-def test_copies_made_before_are_merged_at_init(clean):
-    from superset.extensions import db, security_manager as sm
-
-    from supagent.knowledge.memory import merge_duplicates
-    from supagent.models import Memory
-
-    admin, alice = sm.find_user(username="admin").id, sm.find_user(username="alice").id
-    text = "The critical applications are BILLING and PAYROLL."
-    db.session.add_all([Memory(scope="team", user_id=admin, kind="fact", text=text, status="disabled"),
-                        Memory(scope="team", user_id=admin, kind="fact", text=text, status="active"),
-                        Memory(scope="team", user_id=alice, kind="fact", text=text.lower(), status="disabled"),
-                        Memory(scope="user", user_id=alice, kind="preference", text="Minutes", status="active"),
-                        Memory(scope="user", user_id=admin, kind="preference", text="Minutes", status="active")])
-    db.session.commit()
-    assert merge_duplicates() == 2
-    left = db.session.query(Memory).filter(Memory.scope == "team").all()
-    assert len(left) == 1 and left[0].status == "active"
-    assert db.session.query(Memory).filter(Memory.scope == "user").count() == 2      # two users: no copy
 
 
 def test_the_catalog_refuses_a_second_entry_of_the_same_title_or_content(clean):
@@ -102,30 +43,3 @@ def test_the_catalog_refuses_a_second_entry_of_the_same_title_or_content(clean):
                by="admin", entry_id=e.id)                                      # its own title: fine
 
 
-def test_a_memory_is_edited_by_its_author_or_an_editor_and_kept_as_written(clean, app):
-    """(0.10.9.1) Edit on the memories: one's own by its author, a team's by an editor or an admin; the text kept as
-    written, its lines included."""
-    from superset.extensions import db, security_manager as sm
-
-    from supagent.knowledge.memory import add
-    from supagent.models import Memory
-
-    alice = sm.find_user(username="alice").id
-    mine = add(alice, "Durations in minutes")
-    team = add(sm.find_user(username="admin").id, "Exclude the test pool", scope="team", approved_by="admin")
-    mine_id, team_id = mine.id, team.id
-    text = "Durations in minutes,\n  rounded to one decimal"
-    with app.app_context(), app.test_client() as c:
-        login(c, "alice")
-        resp = c.put(f"/supagent/api/memory/{mine_id}", json={"text": text, "kind": "rule"})
-        r = resp.get_json()
-        assert resp.status_code == 200 and "memory" in r, (resp.status_code, r)
-        assert r["memory"]["text"] == text and r["memory"]["kind"] == "rule"
-        assert c.put(f"/supagent/api/memory/{team_id}", json={"text": "no"}).status_code == 404   # not hers
-        assert c.put(f"/supagent/api/memory/{mine_id}", json={"text": "  "}).status_code == 400
-    with app.app_context(), app.test_client() as c:
-        login(c, "admin")
-        assert c.put(f"/supagent/api/memory/{team_id}", json={"text": "Exclude the test pool and UAT"}).status_code == 200
-    db.session.expire_all()
-    assert db.session.get(Memory, mine_id).text == text
-    assert db.session.get(Memory, team_id).text == "Exclude the test pool and UAT"

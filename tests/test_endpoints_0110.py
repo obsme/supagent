@@ -36,9 +36,9 @@ def _path(rule: str) -> str:
 
 def test_the_routes_are_this_version_s(app):
     rules = {rule for _m, rule, _a in _routes(app)}
-    assert len(rules) >= 95                                    # every view's routes (an older copy had 88)
-    for rule in ("/supagent/admin/api/hosts", "/supagent/admin/api/backups/upload", "/supagent/admin/api/lint/dismiss",
-                 "/supagent/dictionary/api/recipes/<int:rid>", "/supagent/api/conversations"):
+    assert len(rules) >= 75                                    # every view's routes
+    for rule in ("/supagent/admin/api/hosts", "/supagent/admin/api/backups/upload", "/supagent/admin/api/dashlist",
+                 "/supagent/dictionary/api/objects/<int:oid>", "/supagent/api/conversations"):
         assert rule in rules, rule
 
 

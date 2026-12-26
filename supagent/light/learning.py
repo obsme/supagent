@@ -1,4 +1,4 @@
-"""The learning of the light mode: what the chat uses and nothing else, and a run that always ends.
+"""The learning: what the chat uses and nothing else, and a run that always ends.
 
     1. the dashboards of Superset, Grafana and Kibana (a step each);
     2. every name, in bulk: the metrics with their type and unit, the indices with their fields and types (a step per
@@ -21,18 +21,13 @@ from typing import Any, Callable
 from superset import db
 
 from supagent.light import NAMES, SYSTEMS, configured, setting, switched_on
+from supagent.knowledge.store import NAME
 from supagent.models import BoardCard, KObject, Run, Source
 
 log = logging.getLogger(__name__)
 BULK = 1000
 LIST_PER_MINUTE = 1200       # requests a minute to read the mappings (one at a time, none reads documents)
 GONE_SHARE = 0.5             # a listing that lost more than half of the names is a broken listing: nothing marked gone
-
-
-def essential() -> bool:
-    from supagent.light import enabled
-
-    return enabled() and bool(setting("learn.essential_only", True))
 
 
 # --------------------------------------------------------------------------------------------- #
@@ -83,7 +78,7 @@ def write_names(source_id: int, kind: str, rows: dict[tuple[str, str], dict[str,
     updated, the ones back alive, the ones no longer listed marked gone (only after a full listing, or among `parents`)."""
     now = dt.datetime.utcnow()
     # as the table holds them: a longer name (a mapping that made fields of its data) was "new" again at each run
-    rows = {(parent[:512], name[:512]): {**f, **{k: str(f[k])[:n] for k, n in (("data_type", 64), ("metric_type", 32), ("unit", 64)) if f.get(k)}}
+    rows = {(parent[:NAME], name[:NAME]): {**f, **{k: str(f[k])[:n] for k, n in (("data_type", 64), ("metric_type", 32), ("unit", 64)) if f.get(k)}}
             for (parent, name), f in rows.items()}
     known: dict[tuple[str, str], tuple] = {}
     for o in db.session.query(KObject.id, KObject.parent, KObject.name, KObject.data_type, KObject.metric_type, KObject.unit,
@@ -168,7 +163,7 @@ def metric_names(source_id: int, database: Any, progress: Any) -> dict[str, Any]
     """Every metric's name, type, unit and help: two requests whatever their number."""
     from supagent.knowledge.learn_metrics import family_part, kind_from_name
     from supagent.knowledge.store import matches, unit_from_name
-    from supagent.tools import _promagg_connection
+    from supagent.sources import _promagg_connection
 
     include, exclude, limit = setting("learn.metrics", []), setting("learn.metrics_exclude", []), int(setting("learn.max_objects", 300000))
     conn = _promagg_connection(database)
@@ -205,10 +200,10 @@ def index_names(source_id: int, database: Any, progress: Any, deadline: float) -
     """Every index (one per family: logs-2026.12.* is one) and its fields with their types, from the mappings: one light
     request per index. The ones never read first; the time over, the rest at the next run."""
     from supagent.knowledge.containers import one_table_each
-    from supagent.knowledge.learn_indices import _dataset_tables, _family_info, _field_facts, _said, computed_text, group_indices
+    from supagent.knowledge.learn_indices import _dataset_tables, _family_info, _field_facts, _said, computed_text, group_indices, time_of, times_told
     from supagent.knowledge.store import matches
     from supagent.knowledge.throttle import Proxy, SourceStopped, Throttle
-    from supagent.tools import _connection
+    from supagent.sources import _connection
 
     include, exclude, limit = setting("learn.indices", []), setting("learn.indices_exclude", []), int(setting("learn.max_objects", 300000))
     conn = _connection(database, extract=False)
@@ -229,6 +224,7 @@ def index_names(source_id: int, database: Any, progress: Any, deadline: float) -
                 raise
             except Exception as ex:  # pylint: disable=broad-except   (each name a table)
                 log.warning("supagent learn: one table each: %s", ex)
+        told = times_told(database.id)
         rows: dict[tuple[str, str], dict[str, Any]] = {}
         fields: dict[tuple[str, str], dict[str, Any]] = {}
         read: set[str] = set()
@@ -264,11 +260,7 @@ def index_names(source_id: int, database: Any, progress: Any, deadline: float) -
                 elif f.agg_field:
                     fields[(name, f.name)] = {"data_type": f.os_type, "stats": {}}
             stats["fields_on"] = today
-            if not stats.get("time_field"):
-                dates = [f.name for f in meta.fields.values() if f.is_date and not f.virtual]
-                chosen = next((d for d in dates if "timestamp" in d.lower()), dates[0] if dates else None)
-                if chosen:
-                    stats["time_field"] = chosen
+            time_of(stats, [f.name for f in meta.fields.values() if f.is_date and not f.virtual], told.get(name) or told.get(objects[name]))
         res = write_names(source_id, "index", rows, bool(rows))
         for name in read:                               # when its fields were read, its family's latest index
             if name in known:
@@ -295,7 +287,7 @@ def index_names(source_id: int, database: Any, progress: Any, deadline: float) -
 
 
 # --------------------------------------------------------------------------------------------- #
-# the details of what the dashboards show
+# the details: labels, fields and values
 # --------------------------------------------------------------------------------------------- #
 def on_dashboards(kind: str) -> dict[str, int]:
     """{name: number of panels} of the metrics or the indices the dashboards use (the indices a pattern reads, each)."""
@@ -311,20 +303,39 @@ def on_dashboards(kind: str) -> dict[str, int]:
     return out
 
 
+OTHERS = {"metric": 300, "index": 20}      # read in detail each time beside what is always read: the names never read first, a big source is known little by little
+
+
+def to_detail(source_id: int, kind: str) -> tuple[list[str], int]:
+    """(0.19.0) (the names whose labels, fields and values are read, how many of them are always read): what the dashboards show, the metrics of the ready
+    figures (the CPU of a server is asked whether a dashboard shows it or not), what the team routed or confirmed. Then some of the others."""
+    from supagent.light import resources, routing
+    from supagent.light.finder import ITSELF
+
+    shown, everybody = on_dashboards(kind), resources.all_metrics() if kind == "metric" else frozenset()
+    routed = {r.name.lower() for r in routing.current()[1] if r.kind == kind}
+    first, others = [], []
+    for name, sure, read in db.session.query(KObject.name, KObject.verified, KObject.stats["profiled_on"].as_string()).filter(
+            KObject.source_id == source_id, KObject.kind == kind, KObject.gone_at.is_(None)).yield_per(5000):
+        if name.lower() in shown or name in everybody or sure or name.lower() in routed:
+            first.append((-shown.get(name.lower(), 0), name))
+        else:
+            others.append((kind == "metric" and bool(ITSELF.match(name)), read or "", name))
+    others = sorted(others)[:max(0, OTHERS[kind] - len(first))]
+    return [n for _k, n in sorted(first)] + [x[-1] for x in others], len(first)
+
+
 def details(run: Any, source: Any, database: Any, deadline: float, progress: Any) -> dict[str, Any]:
     from supagent.knowledge.learn_indices import learn_indices
     from supagent.knowledge.learn_metrics import learn_metrics
 
     kind = "metric" if database.backend == "promagg" else "index"
-    shown = on_dashboards(kind)
-    names = [n for (n,) in db.session.query(KObject.name).filter(KObject.source_id == source.id, KObject.kind == kind,
-                                                                 KObject.gone_at.is_(None)) if n.lower() in shown]
-    names.sort(key=lambda n: -shown[n.lower()])
+    names, always = to_detail(source.id, kind)
     if not names:
-        return {"note": "no dashboard shows this database: names only"}
+        return {"note": "no name was learned in this database"}
     res = (learn_metrics if kind == "metric" else learn_indices)(run, source, database, deadline, progress=progress, only=names)
     keys = ("profiled", "not_due", "labels", "fields", "requests", "errors", "last_error", "stopped")
-    return {"shown": len(names), **{k: len(res[k]) if isinstance(res.get(k), dict) else res[k] for k in keys if res.get(k)}}
+    return {"always read": always, **({"others": len(names) - always} if len(names) > always else {}), **{k: len(res[k]) if isinstance(res.get(k), dict) else res[k] for k in keys if res.get(k)}}
 
 
 # --------------------------------------------------------------------------------------------- #
@@ -453,10 +464,10 @@ def run_steps(run_id: int, username: str, databases: list[str] | None, steps: An
         stats["now"] = name
         share = min(most, max(30.0, (deadline - time.time()) / (len(targets) - i)))
         if time.time() >= deadline:
-            steps.begin("details of what the dashboards show", name)
+            steps.begin("details: labels, fields and values", name)
             steps.end(note="no time left (learn.max_minutes): the next run begins with it")
             continue
-        res = step("details of what the dashboards show", lambda d=did, u=time.time() + share - 10: more(d, u), name, share)
+        res = step("details: labels, fields and values", lambda d=did, u=time.time() + share - 10: more(d, u), name, share)
         stats["databases"][name] = {**stats["databases"].get(name, {}), **{f"details_{k}": v for k, v in res.items()}}
         with db.session.no_autoflush:
             source = db.session.query(Source).filter(Source.database_id == did).first()

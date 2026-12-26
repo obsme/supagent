@@ -85,27 +85,32 @@ def labels_of(metrics: Iterable[str]) -> dict[str, set[str]]:
     return out
 
 
-def holding(metrics: Iterable[str], where: dict[str, str]) -> set[str]:
-    """The metrics that have the things asked among their own labels' values, as learned (a label read in part: it may)."""
+def holding(metrics: Iterable[str], where: dict[str, str]) -> dict[str, set[int]]:
+    """{metric: the sources} that have the things asked among its own labels' values, as learned (a label read in part: it may). Two Prometheus
+    have the same names of metrics, and not the same servers."""
     from supagent.light.entities import _number, bare
     from supagent.models import KObject
 
     held = {k: {n for (how, n, _p) in places(k, v) if how == "label"} for k, v in where.items()}
     labels = sorted({n for some in held.values() for n in some})
     if not labels:
-        return set()
-    found: dict[str, set[str]] = {}
+        return {}
+    found: dict[tuple[str, int], set[str]] = {}
     names = sorted(set(metrics))
     for i in range(0, len(names), 500):
-        for metric, label, stats in db.session.query(KObject.parent, KObject.name, KObject.stats).filter(
+        for metric, source, label, stats in db.session.query(KObject.parent, KObject.source_id, KObject.name, KObject.stats).filter(
                 KObject.kind == "label", KObject.gone_at.is_(None), KObject.name.in_(labels), KObject.parent.in_(names[i:i + 500])):
             stats = stats or {}
             values = stats.get("values") or []
             part = stats.get("partial") or _number(stats.get("cardinality")) > len(values)
             for k, v in where.items():
                 if label in held[k] and (part or any(bare(x) == bare(v) for x in values)):
-                    found.setdefault(metric, set()).add(k)
-    return {m for m, ks in found.items() if len(ks) == len(where)}
+                    found.setdefault((metric, source), set()).add(k)
+    out: dict[str, set[int]] = {}
+    for (metric, source), ks in found.items():
+        if len(ks) == len(where):
+            out.setdefault(metric, set()).add(source)
+    return out
 
 
 class Asked:

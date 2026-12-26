@@ -64,12 +64,12 @@ def test_every_question(answers):
     with Nets() as n:
         lost = n.trip(run, 8)
     status, text, _ = answers("How is production?")
-    assert status == "done" and "panels" in text, text                              # nothing of it remains
+    assert status == "done" and "figures" in text, text                              # nothing of it remains
     assert len(n.done) > 25 and not lost, _said(lost)
 
 
 PAGES = ["/supagent/api/now", "/supagent/api/prepare", "/supagent/api/map", "/supagent/api/map/find?q=srv", "/supagent/api/map/find?q=checkout+errors", "/supagent/api/map/doc", "/supagent/api/map/doc?id=board:grafana:shop",
-         "/supagent/api/map/doc.md", "/supagent/api/reports", "/supagent/api/conversations", "/supagent/admin/api/status", "/supagent/admin/api/settings", "/supagent/admin/api/boards", "/supagent/admin/api/runs",
+         "/supagent/api/map/doc.md", "/supagent/api/reports", "/supagent/api/conversations", "/supagent/admin/api/settings", "/supagent/admin/api/boards", "/supagent/admin/api/runs",
          "/supagent/admin/api/check", "/supagent/admin/api/usage", "/supagent/admin/api/dashlist", "/supagent/", "/supagent/map"]
 
 

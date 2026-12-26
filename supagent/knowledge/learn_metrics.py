@@ -36,7 +36,7 @@ from typing import Any
 from superset import db
 
 from supagent import settings
-from supagent.knowledge.store import mark_gone, matches, relate, unit_from_name, upsert
+from supagent.knowledge.store import mark_gone, matches, unit_from_name, upsert
 from supagent.knowledge.throttle import Proxy, SourceStopped, Throttle
 from supagent.models import KObject, Run, Source
 
@@ -270,15 +270,12 @@ def profile_metric(conn: Any, name: str, meta: Any, kind: str, hours: int, old: 
     return stats
 
 
-PAIRS: dict[str, list[dict[str, Any]]] = {}      # the category pairs of the last series sampled per metric
-
-
 def brief_profile(conn: Any, name: str, live: int, old: dict[str, Any]) -> tuple[dict[str, Any], dict[str, dict[str, Any]] | None]:
     """(0.14.0) What the light mode uses of a metric: its series and their labels, no statistics of its values (it reads
     them at each question). (its stats, its labels when they had to be asked for here). Nothing more is asked of a metric
     with samples now; one request for the others, whose labels of the last week are read: looking for the day their data
     ended took eleven, and a platform has hundreds of them."""
-    stats: dict[str, Any] = {**{k: v for k, v in old.items() if k in ("labels", "category_pairs", "data_from", "history_checked_on")},
+    stats: dict[str, Any] = {**{k: v for k, v in old.items() if k in ("labels", "data_from", "history_checked_on")},
                              "profiled_at": dt.datetime.utcnow().strftime("%Y-%m-%d %H:%M UTC"),
                              "profiled_on": dt.date.today().isoformat(), "brief": True, "series": int(live)}
     now = conn.now_ms()
@@ -293,9 +290,7 @@ def brief_profile(conn: Any, name: str, live: int, old: dict[str, Any]) -> tuple
 
 
 def label_sample(conn: Any, name: str, end_ms: int, hours: int = 1) -> tuple[dict[str, dict[str, Any]], bool]:
-    """Labels and their values from one sample of the metric's series; (labels, complete). The values of two
-    category labels seen in the same series (a server with its component, a tenant with its servers: 0.9.6) are kept
-    for the metric's stats (PAIRS)."""
+    """Labels and their values from one sample of the metric's series; (labels, complete)."""
     limit = int(settings.get("learn.series_sample"))
     sel = '{__name__="%s"}' % name
     try:
@@ -305,15 +300,6 @@ def label_sample(conn: Any, name: str, end_ms: int, hours: int = 1) -> tuple[dic
     except Exception as ex:  # pylint: disable=broad-except
         return {"__error__": {"error": str(ex)[:200]}}, False
     complete = len(series) < limit
-    try:
-        from supagent.knowledge.datalinks import label_pairs
-
-        pairs = label_pairs(series)
-        at = dt.datetime.utcfromtimestamp(end_ms / 1000).isoformat(timespec="seconds")
-        PAIRS[name] = [{**p, "at": at} for p in pairs]
-    except Exception:  # pylint: disable=broad-except   (the labels without their pairs)
-        log.warning("supagent learn: category pairs of %s not read", name, exc_info=True)
-        PAIRS.pop(name, None)
     return _label_stats(series, complete), complete
 
 
@@ -361,7 +347,7 @@ def batch_counts(conn: Any, names: list[str], t_ms: int, failed: dict[str, Any] 
     return {n: found.get(n, 0) for n in names}
 
 
-def batch_labels(conn: Any, counts: dict[str, int], end_ms: int, pairs_too: bool = True) -> dict[str, tuple[dict[str, dict[str, Any]], bool]]:
+def batch_labels(conn: Any, counts: dict[str, int], end_ms: int) -> dict[str, tuple[dict[str, dict[str, Any]], bool]]:
     """The labels of the metrics with a few series (at most SMALL_SERIES), several metrics per
     series request; the others (and a request that fails or is cut) are sampled one by one."""
     limit = int(settings.get("learn.series_sample"))
@@ -393,21 +379,8 @@ def batch_labels(conn: Any, counts: dict[str, int], end_ms: int, pairs_too: bool
         for s in series:
             labels = s if isinstance(s, dict) else getattr(s, "labels", {}) or {}
             by_name.setdefault(labels.get("__name__", ""), []).append(labels)
-        at = dt.datetime.utcfromtimestamp(end_ms / 1000).isoformat(timespec="seconds")
         for n in g:
             out[n] = (_label_stats(by_name.get(n, []), True), True)
-            if not pairs_too:
-                continue
-            try:                                       # what its labels' values say goes together (0.9.6)
-                from supagent.knowledge.datalinks import label_pairs
-
-                pairs = label_pairs(by_name.get(n, []))
-                if pairs:
-                    PAIRS[n] = [{**p, "at": at} for p in pairs]
-                else:
-                    PAIRS.pop(n, None)
-            except Exception:  # pylint: disable=broad-except
-                log.warning("supagent learn: category pairs of %s not read", n, exc_info=True)
     return out
 
 
@@ -496,7 +469,7 @@ def learn_metrics(run: Run, source: Source, database: Any, deadline: float, prog
     """Learn the metrics of a promagg database until `deadline`; `progress(**counts)` is told what
     it does as it goes (the run's steps on the settings page). (0.13.0) `only`: these metrics, already listed by the
     light learning (their types known), the others not looked at."""
-    from supagent.tools import _promagg_connection
+    from supagent.sources import _promagg_connection
 
     include, exclude = settings.get("learn.metrics"), settings.get("learn.metrics_exclude")
     hours = int(settings.get("learn.profile_hours"))
@@ -560,7 +533,7 @@ def learn_metrics(run: Run, source: Source, database: Any, deadline: float, prog
             if counts is None:
                 return                                 # counted one by one
             counted.update(counts)
-            sampled.update(batch_labels(conn, counts, conn.now_ms(), pairs_too=only is None))
+            sampled.update(batch_labels(conn, counts, conn.now_ms()))
 
         labels_of: dict[str, list[str]] = {}          # (0.13.0) read once: one query per metric held a run of
         if listed_all:                                # 100,000 names for hours, past its time
@@ -638,8 +611,6 @@ def learn_metrics(run: Run, source: Source, database: Any, deadline: float, prog
                     facts["metric_type"] = kind = "summary"
                 if labels or not brief:                   # (none to read now: those of before stay)
                     stats["labels"] = sorted(k for k in labels if not k.startswith("__error"))
-                if PAIRS.get(name):                       # what its labels' values say goes together (0.9.6)
-                    stats["category_pairs"] = PAIRS.pop(name)
                 obj = upsert(run, source, "metric", "", name, {**facts, "stats": stats})
                 out["profiled"] += 1
                 if out["profiled"] % SYNC_EVERY == 0 and only is None:      # a long first pass: searchable as it goes (the
@@ -668,10 +639,8 @@ def learn_metrics(run: Run, source: Source, database: Any, deadline: float, prog
         for base, parts in families.items():
             if len(parts) < 2 and not any(p.name.endswith("_bucket") for p in parts):
                 continue
-            fam = upsert(run, source, "family", "", base, {"metric_type": "histogram" if any(
+            upsert(run, source, "family", "", base, {"metric_type": "histogram" if any(
                 p.name.endswith("_bucket") for p in parts) else "summary", "stats": {"parts": sorted(p.name for p in parts)}})
-            for p in parts:
-                relate(fam, p, "family_part", {"family": base}, 1.0)
         report(phase="history", listed=len(names), new=out["new"], due=out["due"], profiled=out["profiled"])
         if only is None:                              # (the light mode does not use it)
             out.update(learn_history(conn, source, deadline, fallbacks, report))     # with the time left

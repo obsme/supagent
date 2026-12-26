@@ -1,31 +1,24 @@
 """Backups of the knowledge, and their restore, whole or by part (0.9).
 
-What people and the learning put into the agent's knowledge is long to make again: the categories with their
-values, what each is part of, the items they were given to and the interactions of the System map; the catalog
-with its versions; the team memory; the documents; the notes; the Context; the learned answers and investigation
-paths; the descriptions of the data's objects; the settings. A backup is one zip file holding the latest state of
-all of it, a part per folder, written to a directory of the server (backup.dir). Every day at backup.hour one is
-made (backup.enabled) and the last backup.keep are kept: the history, to go back to a day before a mistake.
+What people and the learning put into the agent's knowledge is long to make again: the catalog with its versions (the terms, the
+rules, the KPIs, the corrections of the map, where a word is found), the documents, the notes, the daily reports, the descriptions of
+the data's objects, the settings. A backup is one zip file holding the latest state of all of it, a part per folder, written to a
+directory of the server (backup.dir). Every day at backup.hour one is made (backup.enabled) and the last backup.keep are kept: the
+history, to go back to a day before a mistake.
 
 A restore takes one part or several from one file and puts them back as they were then (the present rows of the
 part are replaced), after saving the present state in a backup of its own: a restore can be undone. A part is
-restored alone (the categories without the catalog): what names an item that no longer exists is simply not shown.
+restored alone (the documents without the catalog). A backup made before 0.19.0 holds parts that no longer exist (the
+categories, the memories, the Context, the learned answers): they are left out, the others are put back.
 
-  categories   the values of the categories, what they are part of, the items they are given to, the relations
-               and the interactions of the System map, the map's arrangement, the categories themselves
-               (categories.custom, categories.fields, categories.about)
   catalog      the catalog's entries and their versions
-  memory       the team's and the users' memories
   documents    the documents and sites (their texts; a site's sign-in secret is never written to a file: on the
-               same Superset it is kept, elsewhere it is entered again), and (0.10.10) which dashboards and
-               visualizations of Grafana and OpenSearch Dashboards the agent reads
-  notes        the notes
-  context      the Context pages
-  learned      the learned answers and the investigation paths, the examples, the words that lead to a table,
-               the kinds of work people confirmed
-  dictionary   the descriptions of the data's objects (written by people or by the LLM), their units, other names
-               and categories: put back on the objects of the same name (the objects themselves are learned again
-               from the data)
+               same Superset it is kept, elsewhere it is entered again), and which dashboards the chat looks at
+  notes        the notes, each with its author's name
+  reports      the daily reports people asked for, each with its owner's name (on another Superset the numbers of the
+               users are not the same: a private note or a report whose owner is not there is left out)
+  dictionary   the descriptions of the data's objects, their units, other names and categories: put back on the
+               objects of the same name (the objects themselves are learned again from the data)
   settings     the settings (no secret)
   vectors      (backup.vectors, off) the vectors of the search pieces: a full restore then needs no embedding
 
@@ -53,9 +46,7 @@ from supagent import settings
 log = logging.getLogger(__name__)
 FORMAT = 1
 NAME = re.compile(r"^supagent-knowledge-\d{8}-\d{6}(?:-[a-z][a-z-]{0,30})?\.zip$")
-PARTS = ("categories", "catalog", "memory", "documents", "notes", "context", "learned", "dictionary", "settings",
-         "vectors")
-CATEGORY_SETTINGS = ("categories.custom", "categories.fields", "categories.about")
+PARTS = ("catalog", "documents", "notes", "reports", "dictionary", "settings", "vectors")
 BATCH = 500
 BEFORE_RESTORE = 5        # backups made before a restore that are kept
 
@@ -63,15 +54,8 @@ BEFORE_RESTORE = 5        # backups made before a restore that are kept
 def _models() -> dict[str, list[Any]]:
     from supagent import models as M
 
-    # (0.12.0) the admin's overview goes with the values it names by id (the sort of To review, supagent_triage, is
-    # derived from it: not kept)
-    return {"categories": [M.Facet, M.Tag, M.Link, M.Classified, M.Overview],
-            "catalog": [M.Entry, M.EntryVersion, M.Document],
-            "memory": [M.Memory],
-            "documents": [M.Doc, M.DashItem],
-            "notes": [M.Note],
-            "context": [M.ContextPage],
-            "learned": [M.Recipe, M.Example, M.Association]}
+    return {"catalog": [M.Entry, M.EntryVersion, M.Document], "documents": [M.Doc, M.DashItem], "notes": [M.Note],
+            "reports": [M.Report]}
 
 
 def directory() -> str:
@@ -109,13 +93,38 @@ def _in(col: Any, value: Any) -> Any:
     return value
 
 
+OWNED = {"supagent_note", "supagent_report"}      # rows of a person: written with the person's name, put back to the same person
+
+
+def _users() -> dict[int, str]:
+    from superset.extensions import security_manager
+
+    model = security_manager.user_model
+    return dict(db.session.query(model.id, model.username))
+
+
 def _rows(model: Any) -> Iterator[dict[str, Any]]:
     table = model.__table__
     cols = [c for c in table.columns if not _secret(c)]
     key = list(table.primary_key.columns)
+    users = _users() if table.name in OWNED else None
     q = db.session.execute(sa.select(*cols).order_by(*key).execution_options(yield_per=BATCH))
     for row in q:
-        yield {c.name: _out(c, v) for c, v in zip(cols, row)}
+        out = {c.name: _out(c, v) for c, v in zip(cols, row)}
+        yield out if users is None else {**out, "owner": users.get(out["user_id"])}
+
+
+def _owned(rows: Iterator[dict[str, Any]]) -> Iterator[dict[str, Any]]:
+    """(0.19.0) Each row given to the user of that name here; without them, a team's note has no author and the rest is left out.
+    A row of a backup made before the names were written is put back as it is."""
+    ids = {name: i for i, name in _users().items()}
+    for row in rows:
+        if row.get("owner"):
+            here = ids.get(row["owner"])
+            if here is None and row.get("scope") != "team":
+                continue
+            row["user_id"] = here
+        yield row
 
 
 # --------------------------------------------------------------------------------------------- #
@@ -157,16 +166,6 @@ def _vector_rows() -> Iterator[dict[str, Any]]:
         yield {"ref": ref, "content_hash": h, "embed_model": model, "vector": base64.b64encode(bytes(vector)).decode()}
 
 
-def _route_rows() -> Iterator[dict[str, Any]]:
-    from supagent.models import Route
-
-    table = Route.__table__
-    cols = list(table.columns)
-    for row in db.session.execute(sa.select(*cols).where(table.c.signal.isnot(None)).order_by(table.c.id)
-                                  .execution_options(yield_per=BATCH)):
-        yield {c.name: _out(c, v) for c, v in zip(cols, row)}
-
-
 def _write_lines(z: zipfile.ZipFile, name: str, rows: Iterator[dict[str, Any]]) -> int:
     n = 0
     with z.open(name, "w", force_zip64=True) as fh:     # (0.11.0) a part over 2 GiB (big wikis, the vectors)
@@ -177,9 +176,9 @@ def _write_lines(z: zipfile.ZipFile, name: str, rows: Iterator[dict[str, Any]]) 
 
 
 def make(reason: str = "manual", by: str = "", vectors: bool | None = None, tag: str = "",
-         progress: Any = None) -> dict[str, Any]:
+         progress: Any = None, spare: str = "") -> dict[str, Any]:
     """Write a backup now; what it holds: {"name", "path", "bytes", "parts": {part: {table: rows}}, "seconds"}.
-    `progress(part, counts)` is called after each part."""
+    `progress(part, counts)` is called after each part; `spare`: a backup that the cleaning leaves (see prune)."""
     t0 = time.time()
     folder = directory()
     os.makedirs(folder, mode=0o700, exist_ok=True)
@@ -197,7 +196,7 @@ def make(reason: str = "manual", by: str = "", vectors: bool | None = None, tag:
         raise
     os.chmod(tmp, 0o600)
     os.replace(tmp, path)
-    removed = prune()
+    removed = prune(spare=spare)
     return {"name": name, "path": path, "bytes": os.path.getsize(path), "parts": parts, "removed": removed,
             "seconds": round(time.time() - t0, 1)}
 
@@ -206,18 +205,11 @@ def _make_into(tmp: str, parts: dict[str, dict[str, int]], vectors: bool, progre
                by: str) -> None:
     """The backup's file written (see make)."""
     from supagent import __version__
-    from supagent.models import SCHEMA_VERSION, Meta, Source
+    from supagent.models import SCHEMA_VERSION, Source
 
     with zipfile.ZipFile(tmp, "w", zipfile.ZIP_DEFLATED, compresslevel=6) as z:
         for part, models in _models().items():
             counts = {m.__tablename__: _write_lines(z, f"{part}/{m.__tablename__}.jsonl", _rows(m)) for m in models}
-            if part == "categories":
-                row = db.session.get(Meta, "system_map")
-                z.writestr("categories/meta.json", json.dumps({"system_map": row.value if row is not None else None}))
-                z.writestr("categories/settings.json", json.dumps({k: v for k, v in _settings_rows().items()
-                                                                    if k in CATEGORY_SETTINGS}))
-            if part == "learned":
-                counts["supagent_route"] = _write_lines(z, "learned/supagent_route.jsonl", _route_rows())
             parts[part] = counts
             if progress:
                 progress(part, counts)
@@ -249,10 +241,11 @@ def _stamp(name: str) -> dt.datetime | None:
         return None
 
 
-def prune(now: dt.datetime | None = None) -> list[str]:
+def prune(now: dt.datetime | None = None, spare: str = "") -> list[str]:
     """(0.11.0) The backups cleaned up: beyond the backup.keep newest, and older than backup.keep_days (the newest
     one is always kept); those made before a restore beyond BEFORE_RESTORE; the files a backup stopped half-way left
-    (.part) once a day old. Made after each backup and every hour by the workers' tick."""
+    (.part) once a day old. Made after each backup and every hour by the workers' tick. `spare` (0.19.0): the one that
+    is being restored, however old."""
     folder = directory()
     if not os.path.isdir(folder):
         return []
@@ -274,6 +267,7 @@ def prune(now: dt.datetime | None = None) -> list[str]:
                 gone.append(f)
         except OSError:
             continue
+    gone = [f for f in gone if f != spare]
     for f in gone:
         try:
             os.remove(os.path.join(folder, f))
@@ -341,7 +335,7 @@ def listing() -> list[dict[str, Any]]:
         try:
             m = manifest_of(path)
             item.update(created_at=m.get("created_at"), by=m.get("by"), reason=m.get("reason"), supagent=m.get("supagent"),
-                        schema=m.get("schema"), parts={p: sum(c.values()) for p, c in (m.get("parts") or {}).items()})
+                        schema=m.get("schema"), parts={p: sum(c.values()) for p, c in (m.get("parts") or {}).items() if p in PARTS})
         except Exception as ex:  # pylint: disable=broad-except   (a file that is not a backup: said)
             item["error"] = f"not readable: {str(ex)[:120]}"
         out.append(item)
@@ -413,13 +407,11 @@ def _put_back(model: Any, rows: Iterator[dict[str, Any]], kept: dict[Any, dict[s
     return n
 
 
-BY_ROW = {"supagent_doc"}   # (0.11.0) restored row by row: emptying it took what was understood of each document
-#                             (supagent_kunit, supagent_kfact: deleted with it), every piece embedded again
+BY_ROW = {"supagent_doc"}   # restored row by row: a document that did not change keeps its row, its search pieces and their vectors
 
 
 def _by_row(model: Any, rows: Iterator[dict[str, Any]]) -> int:
-    """The rows of the file put back by id (changed, added), the ones it does not hold removed; the others' rows
-    that refer to them (their understanding) kept. Secrets are never in a file: the present ones stay."""
+    """The rows of the file put back by id (changed, added), the ones it does not hold removed. Secrets are never in a file: the present ones stay."""
     table = model.__table__
     cols = {c.name: c for c in table.columns if not _secret(c)}
     have = {i for (i,) in db.session.execute(sa.select(table.c.id))}
@@ -447,57 +439,22 @@ def _by_row(model: Any, rows: Iterator[dict[str, Any]]) -> int:
     return n
 
 
-KEPT_WHEN_ABSENT = {"supagent_overview"}   # (0.12.0) a backup made before it holds none: the present one stays
-
-
 def _restore_part(z: zipfile.ZipFile, part: str) -> dict[str, int]:
-    from supagent.models import Chunk, KObject, Meta, Route, Source
+    from supagent.models import Chunk, KObject, Source
 
     out: dict[str, int] = {}
     models = _models().get(part)
     if models:
-        held = set(z.namelist())
-        models = [m for m in models if m.__tablename__ not in KEPT_WHEN_ABSENT
-                  or f"{part}/{m.__tablename__}.jsonl" in held]
         kept = {m: _secrets(m) for m in models}
         for m in reversed(models):                    # what refers to another table goes first
             if m.__tablename__ not in BY_ROW:
                 db.session.execute(m.__table__.delete())
         for m in models:
             lines = _lines(z, f"{part}/{m.__tablename__}.jsonl")
+            if m.__tablename__ in OWNED:
+                lines = _owned(lines)
             out[m.__tablename__] = _by_row(m, lines) if m.__tablename__ in BY_ROW else _put_back(m, lines, kept[m])
-    if part == "categories":
-        from supagent.models import Triage
-
-        # (0.12.0) the sort of To review is derived from the values, links and tags put back: its rows go (in this
-        # transaction); the next sort writes them again for what waits then
-        db.session.query(Triage).delete(synchronize_session=False)
-        try:
-            meta = json.loads(z.read("categories/meta.json"))
-            row = db.session.get(Meta, "system_map")
-            if meta.get("system_map") is None:
-                if row is not None:
-                    db.session.delete(row)
-            elif row is None:
-                db.session.add(Meta(key="system_map", value=meta["system_map"]))
-            else:
-                row.value = meta["system_map"]
-            for k, v in json.loads(z.read("categories/settings.json")).items():
-                if k in CATEGORY_SETTINGS:
-                    settings.set_value(k, v, by="restore")
-            for k in CATEGORY_SETTINGS:               # one the backup did not have: as it was then (the default)
-                if k not in json.loads(z.read("categories/settings.json")):
-                    settings.set_value(k, None, by="restore")
-        except KeyError:
-            pass
-    elif part == "learned":
-        cols = {c.name: c for c in Route.__table__.columns}
-        n = 0
-        for row in _lines(z, "learned/supagent_route.jsonl"):
-            db.session.merge(Route(**{k: _in(cols[k], v) for k, v in row.items() if k in cols}))
-            n += 1
-        out["supagent_route"] = n
-    elif part == "dictionary":
+    if part == "dictionary":
         by_name = {name: sid for sid, name in db.session.query(Source.id, Source.database_name)}
         n = missing = 0
         for row in _lines(z, "dictionary/objects.jsonl"):
@@ -555,11 +512,11 @@ def restore(name: str, parts: list[str] | None = None, by: str = "", safety: boo
         raise ValueError(f"not in this backup: {', '.join(unknown)} (it has: {', '.join(have)})")
     t0 = time.time()
     out: dict[str, Any] = {"name": name, "parts": {}, "of": manifest.get("created_at")}
-    if safety:
-        out["saved_first"] = make(reason=f"before the restore of {name}", by=by, tag="before-restore")["name"]
-        if progress:
-            progress("the present state, saved first", {"file": out["saved_first"]})
-    with zipfile.ZipFile(path) as z:
+    with zipfile.ZipFile(path) as z:                  # (0.19.0) opened first: what a worker's cleaning removes meanwhile can still be read
+        if safety:
+            out["saved_first"] = make(reason=f"before the restore of {name}", by=by, tag="before-restore", spare=os.path.basename(path))["name"]
+            if progress:
+                progress("the present state, saved first", {"file": out["saved_first"]})
         for part in [p for p in PARTS if p in wanted]:
             try:
                 out["parts"][part] = _restore_part(z, part)

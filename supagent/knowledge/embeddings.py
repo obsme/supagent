@@ -13,6 +13,7 @@ from typing import Any
 import numpy as np
 import requests
 
+from supagent.common import let_go
 from supagent import settings
 
 log = logging.getLogger(__name__)
@@ -47,6 +48,7 @@ def embed(texts: list[str]) -> list[np.ndarray]:
         for attempt in range(2):
             headers = {"Content-Type": "application/json", **(cfg.extra_headers or {}),
                        **auth_headers(cfg, force=attempt > 0)}
+            let_go()
             try:
                 r = requests.post(base + "/embeddings", data=json.dumps({"model": model(), "input": part}),
                                   headers=headers, verify=cfg.verify(), timeout=min(cfg.timeout, 300))

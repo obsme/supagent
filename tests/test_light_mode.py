@@ -29,14 +29,14 @@ def light(ctx, monkeypatch):
     """The light mode on, with two dashboards of a played Grafana and one of Kibana; everything put back after."""
     from superset.extensions import db
 
-    from supagent import agent as classic
+    from supagent import common as classic
     from supagent.light import agent as A
     from supagent.light import finder, reading
     from supagent.models import BoardCard, Chunk, Doc, KObject, Setting, Source
 
-    keys = ("light.enabled", "light.status_boards", "light.max_llm_calls", "light.meaning", "learn.essential_only", "docs.single_page")
+    keys = ("light.status_boards", "light.max_llm_calls", "light.meaning", "docs.single_page")
     db.session.query(BoardCard).delete()
-    _set(light__enabled=True, light__status_boards=["Shop overview"], light__meaning=False, learn__essential_only=True)
+    _set(light__status_boards=['Shop overview'], light__meaning=False)
     monkeypatch.setattr(A, "systems", lambda user=None: ["superset", "grafana", "osd"])
     monkeypatch.setattr(A.cards, "ensure", lambda *a, **k: None)
     monkeypatch.setattr(classic, "now", lambda: NOW)
@@ -173,7 +173,7 @@ def test_only_the_dashboards_an_answer_takes_figures_from_are_its_sources(light)
     assert [r.title for r in say.quoted(rs, "FASTSHIP a le plus de retards : 2 117 colis (habituellement 2 076).")] == ["Late parcels by carrier"]
     assert [r.title for r in say.quoted(rs, "CARDPAY peaked at 31.4%.")] == ["Payment errors %"]
     assert len(say.quoted(rs, "Nothing with a figure.")) == len(rs)
-    assert "2,50%" in say.point(rs[1], rs[1].lines[0], True) and "1\u202f200" in say.point(rs[0], rs[0].lines[0], True)
+    assert "2,50%" in say.point(rs[1], rs[1].lines[0], True, whole=True) and "1\u202f200" in say.point(rs[0], rs[0].lines[0], True)
 
 
 def test_what_the_llm_leaves_of_a_tool_call_is_not_shown():
@@ -187,25 +187,25 @@ def test_what_the_llm_leaves_of_a_tool_call_is_not_shown():
 def test_production_is_answered_with_the_codes_figures_under_the_llms_sentences(light, monkeypatch):
     llm = Talk("Between 04:15 and 04:30, CARDPAY errors peaked at 31.4% while the queue reached 402. Check CARDPAY first.")
     answer, trace, agent = _ask(monkeypatch, "How is production?", llm)
-    assert answer.startswith("**2 of 3 panels need attention**, last 24 hours.\n\nBetween 04:15 and 04:30")
-    assert "- **Payment errors %, CARDPAY**: 2.50% on average, usually 1% (+150%); peak 31.4% on Thu 04:15, now 1%" in answer
+    assert answer.startswith("**Nothing unusual now**, last 24 hours: 2 of 3 figures were unusual and are back to usual.\n\nBetween 04:15 and 04:30")
+    assert "- **Payment errors %, CARDPAY**: peak 31.4% on Thu 04:15, now 1%, back to usual" in answer
     assert "Normal: Orders per hour" in answer and "[Shop overview](https://grafana.example.com/d/b1)" in answer
     assert "Battery" not in answer and agent.calls == 1 and len(llm.asked) == 1
     asked = llm.asked[0][0][1]["content"]
-    assert "ALREADY SHOWN: 2 of 3 panels need attention" in asked and "TASK: these figures are already listed" in asked
+    assert "ALREADY SHOWN: Nothing unusual now, last 24 hours: 2 of 3 figures were unusual" in asked and "TASK: these figures are already listed" in asked
     assert [t["tool"] for t in trace] == ["find", "read_dashboard", "explain"]
 
 
 def test_the_same_question_without_an_llm_still_has_every_figure(light, monkeypatch):
     answer, _t, agent = _ask(monkeypatch, "How is production?", Talk(ConnectionError("refused")))
-    assert "**2 of 3 panels need attention**" in answer and "peak 402" in answer and "Source:" in answer
+    assert "2 of 3 figures were unusual and are back to usual" in answer and "peak 402" in answer and "Source:" in answer
     assert "31.4%" in agent.partial
 
 
 def test_all_normal_needs_no_llm(light, monkeypatch):
     llm = Talk()
     answer, _t, agent = _ask(monkeypatch, "How is production?", llm, odd=False)
-    assert "**All normal**: 3 panels read, none unusual" in answer and agent.calls == 0 and not llm.asked
+    assert "**All normal**: 3 figures read, none unusual" in answer and agent.calls == 0 and not llm.asked
 
 
 def test_why_is_asked_as_a_why_on_what_was_just_read(light, monkeypatch):
@@ -271,13 +271,13 @@ def test_the_value_asked_is_given_though_normal_and_named_in_the_state(light):
     rs = _readings(db.session.query(BoardCard).filter(BoardCard.panel != "").order_by(BoardCard.id).all())
     late = next(r for r in rs if r.title == "Late parcels by carrier")
     text = say.brief(rs, W.default(NOW), False, focus={late.ident}, about="FASTSHIP")
-    assert text.startswith("**3 of 5 panels need attention** for FASTSHIP, last 24 hours.")
+    assert text.startswith("**1 of 5 figures needs attention** for FASTSHIP, last 24 hours; 2 more were unusual and are back to usual.")
     assert text.split("- ")[1].startswith("**Late parcels by carrier, FASTSHIP**: 2,117") and "Normal: Orders per hour" in text and "Normal: Orders per hour, Late" not in text
 
 
 def test_french_is_answered_in_french(light, monkeypatch):
     answer, _t, _g = _ask(monkeypatch, "Comment va la production ?", Talk("Pic d'erreurs à 04:15 : 31.4%."))
-    assert answer.startswith("**2 panneaux sur 3 demandent votre attention**, dernières 24 heures.") and "d'habitude" in answer
+    assert answer.startswith("**Rien d'inhabituel maintenant**, dernières 24 heures\u00a0: 2 chiffres sur 3 ont été inhabituels, revenus à la normale.") and "revenu à la normale" in answer
 
 
 def test_what_is_not_known_is_said_with_the_closest_names(light, monkeypatch):
@@ -318,7 +318,7 @@ def test_the_previous_five_minutes_are_used_when_they_are_ready(light):
 
 
 def test_a_reading_cut_by_the_time_limit_is_said_never_kept_and_finished_after(light, monkeypatch):
-    """(Found cold: "2 of 2 panels need attention" with 13 not read, then their half readings used for ten minutes.)"""
+    """(Found cold: "2 of 2 figures need attention" with 13 not read, then their half readings used for ten minutes.)"""
     from superset.extensions import db
 
     from supagent import grafana as G
@@ -507,7 +507,7 @@ def test_the_chat_shows_the_figures_before_the_llm_answers(light, monkeypatch, a
     assert runner.run_answer(mid)
     m = db.session.get(Message, mid)
     assert m.status == "done" and "A peak at 04:15." in m.content, m.content
-    assert seen and "2 of 3 panels need attention" in (seen[0] or "") and "peak 402" in seen[0]
+    assert seen and "2 of 3 figures were unusual" in (seen[0] or "") and "peak 402" in seen[0]
     table = m.results[0]
     assert table["row_count"] == 4 and any("CARDPAY" in map(str, row) for row in table["rows"])
     assert db.session.get(Usage, mid).llm_calls >= 0
@@ -542,7 +542,7 @@ def test_times_and_days_of_a_report(text, at, days):
     ("failed report jobs", None), ("report on Shop servers yesterday", "now"), ("production report of yesterday", "now"),
     ("production status", None), ("give me the status of production", None)])
 def test_what_a_sentence_wants_of_the_reports(text, wish):
-    from supagent.knowledge.resolve import norm
+    from supagent.knowledge.words import norm
     from supagent.light import reports as R
 
     assert R.intent(norm(text)) == wish
@@ -617,7 +617,7 @@ def test_a_report_comes_out_when_the_llm_is_down(no_reports, monkeypatch):
     monkeypatch.setattr(A, "read_cards", lambda u, cards, shared, seconds, usual=True, done=None, **_kw: _readings(cards))
     monkeypatch.setattr("supagent.llm.LLM", lambda *a, **k: Talk(ConnectionError("refused")))
     m = db.session.get(Message, R.run(db.session.query(Report).one().id))
-    assert m.status == "done" and "2 of 3 panels need attention" in m.content and "peak 402" in m.content
+    assert m.status == "done" and "2 of 3 figures were unusual" in m.content and "peak 402" in m.content
 
 
 def test_the_worker_looks_for_the_reports_at_the_marks_of_the_clock_when_no_beat_does():
@@ -757,20 +757,17 @@ def test_the_settings_page_shows_few_basics_and_marks_what_is_not_used(light, ap
     from supagent import settings
 
     keys = {s.key for s in settings.SPECS}
-    assert settings.BASIC <= keys and settings.LIGHT_KEYS <= keys and len(settings.BASIC) <= 30
+    assert settings.BASIC <= keys and len(settings.BASIC) <= 30
     c = app.test_client()
     login(c, "admin")
     d = c.get("/supagent/admin/api/settings").get_json()
     basics = [s for s in d["settings"] if s["basic"]]
-    assert {s["key"] for s in basics} == settings.BASIC and all(s["light"] for s in basics)
+    assert {s["key"] for s in basics} == settings.BASIC
     assert "Shop overview" in d["boards"]["titles"] and {x["name"] for x in d["boards"]["systems"]} == {"Superset", "Grafana", "Kibana"}
     page = c.get("/supagent/admin/").get_data(as_text=True)
     assert 'id="more-settings"' in page and "What the chat does" in page
     words = c.get("/supagent/dictionary/").get_data(as_text=True)
-    assert '<div class="dict light">' in words and 'data-sub="map" class="full-only"' in words
-    _set(light__enabled=False)
-    assert '<div class="dict">' in c.get("/supagent/dictionary/").get_data(as_text=True)
-    _set(light__enabled=True)
+    assert 'data-tab="map"' not in words and "full-only" not in words and all(f'data-tab="{t}"' in words for t in ("docs", "catalog", "dashboards", "notes", "browse", "search")) and "subnav" not in words
     chat = c.get("/supagent/").get_data(as_text=True)
     assert "Daily reports" in chat and "Analyse Shop overview" in chat
 
@@ -779,20 +776,9 @@ def test_the_page_keeps_the_dashboards_ready_for_any_user_of_the_chat(app, monke
     from supagent.light import agent as A
 
     asked = []
-    with app.app_context():
-        _set(light__enabled=True)
-    try:
-        monkeypatch.setattr(A, "prepare", lambda username: asked.append(username))
-        c, out = app.test_client(), app.test_client()
-        login(c, "alice")
-        login(out, "nobody")
-        assert c.post("/supagent/api/prepare", json={}).status_code == 200 and asked == ["alice"]
-        assert out.post("/supagent/api/prepare", json={}).status_code in (401, 403, 404) and asked == ["alice"]
-    finally:
-        with app.app_context():
-            from superset.extensions import db
-
-            from supagent.models import Setting
-
-            db.session.query(Setting).filter(Setting.key == "light.enabled").delete()
-            db.session.commit()
+    monkeypatch.setattr(A, "prepare", lambda username: asked.append(username))
+    c, out = app.test_client(), app.test_client()
+    login(c, "alice")
+    login(out, "nobody")
+    assert c.post("/supagent/api/prepare", json={}).status_code == 200 and asked == ["alice"]
+    assert out.post("/supagent/api/prepare", json={}).status_code in (401, 403, 404) and asked == ["alice"]

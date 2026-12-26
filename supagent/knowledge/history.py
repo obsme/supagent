@@ -2,12 +2,12 @@
 "automatic suppression of learning history after 30 days"): the runs (the daily learning, the classification, the
 Context, the backups and restores, the documents' reads) finished before that are removed every hour by the workers'
 tick, with what each found changed (supagent_change). The last run of each kind is kept whatever its age (the pages
-say when it was), and a run still going is never removed. The knowledge itself (the catalog's versions, the Context's
-pages, the learned answers) is not history: kept."""
+say when it was), and a run still going is never removed. The knowledge itself (the catalog's versions, its entries) is not history: kept."""
 from __future__ import annotations
 
 import datetime as dt
 import logging
+from typing import Any
 
 import sqlalchemy as sa
 from superset import db
@@ -43,3 +43,26 @@ def purge(days: int | None = None, now: dt.datetime | None = None) -> dict[str, 
     if runs or changes:
         log.info("supagent: learning history older than %s days removed: %s runs, %s changes", days, runs, changes)
     return {"runs": runs, "changes": changes}
+
+
+def changes(days: int = 7, limit: int = 200, offset: int = 0, total: dict[str, int] | None = None
+            ) -> list[dict[str, Any]]:
+    """What the learning runs found different in the last days, for the user's databases, newest
+    first (`offset` for the next pages; `total` receives how many there are in all)."""
+    from supagent.knowledge.curated import sources_of_user
+    from supagent.models import Change, KObject, Run
+
+    ids = {s.id: s for s in sources_of_user()}
+    if not ids:
+        return []
+    since = dt.datetime.utcnow() - dt.timedelta(days=max(1, int(days)))
+    q = (db.session.query(Change, KObject, Run)
+         .join(KObject, KObject.id == Change.object_id)
+         .join(Run, Run.id == Change.run_id)
+         .filter(Change.at >= since, KObject.source_id.in_(list(ids))))
+    if total is not None:
+        total["total"] = q.count()
+    rows = q.order_by(Change.id.desc()).offset(max(0, offset)).limit(limit).all()
+    return [{"at": c.at.strftime("%Y-%m-%d %H:%M"), "change": c.change, "kind": o.kind,
+             "name": o.name, "parent": o.parent or None, "database": ids[o.source_id].database_name,
+             "detail": c.detail or {}, "run": r.id} for c, o, r in rows]

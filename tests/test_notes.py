@@ -93,15 +93,6 @@ def test_the_same_note_twice_is_one_and_limits_are_said(app, clean):
     assert alice.post(API, json={"text": "x", "meeting_on": "30/09"}).status_code == 400
 
 
-def test_the_commands_of_the_question_box():
-    from supagent.knowledge.notes import command
-
-    assert command("/note The FX desk moves to floor 3") == {"scope": "team", "text": "The FX desk moves to floor 3"}
-    assert command("  /MyNote: call Anna") == {"scope": "user", "text": "call Anna"}
-    assert command("/note") == {"scope": "team", "text": ""}
-    assert command("/notes of yesterday") is None and command("What is a /note?") is None
-
-
 def test_an_admin_makes_a_catalog_entry_of_a_team_note(app, clean):
     alice, bob, admin = _client(app, "alice"), _client(app, "bob"), _client(app, "admin")
     team = alice.post(API, json={"text": "Unexplained PnL above 5% is investigated the same day.",
@@ -124,282 +115,34 @@ def test_an_admin_makes_a_catalog_entry_of_a_team_note(app, clean):
     assert [c["id"] for c in d["catalog"]] == [r["entry_id"]]            # read with the team's notes, verified
 
 
-def test_the_agent_finds_a_note_with_its_author_and_day_and_never_as_a_condition(app, clean):
-    alice = _client(app, "alice")
-    team = alice.post(API, json={"text": "Desk ZQXDESK is closed: count its trades apart.",
-                                 "meeting_on": "2026-09-30"}).get_json()["note"]
-    alice.post(API, json={"text": "My draft about desk ZQXDESK", "scope": "user"})
+def test_the_chat_reads_the_notes_and_the_guides(app, clean):
+    """(0.19.0) A note was found by the search of the dictionary only: the chat looked for a kind of pieces that no longer exists."""
+    from superset.extensions import db
+
+    from supagent.knowledge.index import sync
+    from supagent.light import pages
+    from supagent.models import Entry
+    from supagent.security import acting_as
+
+    alice, bob = _client(app, "alice"), _client(app, "bob")
+    alice.post(API, json={"text": "ROBOT_77 is stopped until Friday, the belt is changed.", "scope": "team"})
+    alice.post(API, json={"text": "ROBOT_77: ask Paul for the key of the cabinet.", "scope": "user"})
+    bob.post(API, json={"text": "ROBOT_77: my badge does not open its room.", "scope": "user"})
     with app.app_context():
-        from superset.extensions import db
-
-        from supagent.knowledge import conditions as C
-        from supagent.knowledge.index import sync
-        from supagent.knowledge.search import knowledge_block, search
-        from supagent.models import Chunk
-        from supagent.security import acting_as
-
-        sync(("note:",))
-        chunks = {c.ref: c for c in db.session.query(Chunk).filter(Chunk.ref.like("note:%"))}
-        piece = chunks[f"note:{team['id']}#0"]
-        assert piece.kind == "teamnote" and piece.scope == "team"
-        assert piece.title.startswith("Team note by alice Test of 2026-09-30 (not verified): Desk ZQXDESK")
-        with acting_as("bob"):
-            found = [f["ref"] for f in search("ZQXDESK closed desk", 10)]
-            assert f"note:{team['id']}#0" in found and not any(r != f"note:{team['id']}#0" for r in found
-                                                               if r.startswith("note:"))   # not alice's own
-            block = knowledge_block("How many trades did desk ZQXDESK book?")
-            from supagent.tools import search_knowledge                # kind "note": the users' notes too (the
-            refs = [r["ref"] for r in search_knowledge("ZQXDESK closed desk", kind="note")["results"]]   # retail lab)
-            assert f"note:{team['id']}#0" in refs and not any(r.startswith("note:") and r != f"note:{team['id']}#0"
-                                                              for r in refs)
-        assert "- [teamnote] Team note by alice Test" in block
-        with acting_as("alice"):
-            assert len([f for f in search("ZQXDESK", 10) if f["ref"].startswith("note:")]) == 2
-        support = C.build([{"role": "user", "content": "How many trades did the desks book?" + block}], [])
-        assert "zqxdesk" not in support.text                             # a note never says a condition
-        assert C.unsaid(C.sql_conditions("SELECT COUNT(*) FROM t WHERE DESK = 'ZQXDESK'"), support)
-        db.session.remove()
-
-
-def test_team_notes_are_classified_personal_ones_not(app, clean):
-    alice = _client(app, "alice")
-    team = alice.post(API, json={"text": "Risk weekly: VaR limits reviewed"}).get_json()["note"]
-    mine = alice.post(API, json={"text": "Risk: my questions", "scope": "user"}).get_json()["note"]
-    with app.app_context():
-        from supagent.knowledge.facets import items
-
-        refs = {i["ref"]: i for i in items()}
-        assert f"note:{team['id']}" in refs and refs[f"note:{team['id']}"]["kind"] == "team note"
-        assert f"note:{mine['id']}" not in refs
-
-
-def test_the_notes_tool_finds_words_and_days_for_its_user(app, clean):
-    alice = _client(app, "alice")
-    alice.post(API, json={"text": "Pricing weekly: the HESTON timeouts are checked by Anna", "meeting_on": "2026-09-28"})
-    alice.post(API, json={"text": "Pricing weekly: the vol surface is rebuilt at 07:00", "meeting_on": "2026-09-21"})
-    alice.post(API, json={"text": "My pricing draft", "scope": "user"})
-    with app.app_context():
-        from supagent import tools
-        from supagent.agent import TOOLS_OF, intents
-        from supagent.security import acting_as
-
-        with acting_as("bob"):
-            r = tools.search_notes(words="pricing weekly", since="2026-09-25")
-            assert r["total"] == 1 and r["notes"][0]["day"] == "2026-09-28" and r["notes"][0]["author"] == "alice Test"
-            assert "not verified" in r["about"]
-            assert tools.search_notes(words="pricing", until="2026-09-22")["notes"][0]["day"] == "2026-09-21"
-            assert tools.search_notes(words="draft")["total"] == 0                     # alice's own: not bob's
-            assert "error" in tools.search_notes(since="last week")
-        with acting_as("alice"):
-            assert tools.search_notes(words="draft")["total"] == 1
-        assert "notes" in intents("What did we decide in the pricing meeting on Monday?")
-        assert "search_notes" in TOOLS_OF["notes"] and "notes" not in intents("How many jobs failed yesterday?")
-
-
-def test_the_agent_reads_writes_and_changes_notes_as_its_user(app, clean):
-    """The notes assistant: the agent's tools read a note in full, write one (the team's or the user's own),
-    add to one or replace its text (its earlier version kept: undo puts it back), as the user who asks: a
-    personal note is its author's only, a team note its author's or an admin's to change."""
-    alice = _client(app, "alice")
-    team = alice.post(API, json={"text": "Batch freeze on Friday 17:00"}).get_json()["note"]
-    with app.app_context():
-        from supagent import tools as T
-        from supagent.security import acting_as
-
-        with acting_as("alice"):
-            saved = T.add_note("Ops meeting: QUICKSHIP strike, express orders to FASTPOST", personal=True,
-                               day="2026-09-18", tags="ops, carriers")["saved"]
-            assert saved["for"] == "its author only" and saved["day"] == "2026-09-18" and saved["can_change"]
-            assert [n["id"] for n in T.search_notes(words="quickship", mine=True)["notes"]] == [saved["id"]]
-            changed = T.change_note(saved["id"], add_text="QUICKSHIP back on 21 September.")["after"]
-            assert changed["text"] == ("Ops meeting: QUICKSHIP strike, express orders to FASTPOST\n\n"
-                                       "QUICKSHIP back on 21 September.") and changed["earlier_versions"] == 1
-            back = T.change_note(saved["id"], undo=True)["after"]
-            assert back["text"] == "Ops meeting: QUICKSHIP strike, express orders to FASTPOST"
-            assert back["earlier_versions"] == 0
-            assert "error" in T.change_note(saved["id"], undo=True)               # nothing earlier
-            assert "error" in T.change_note(saved["id"])                          # nothing to change
-            assert T.read_note(team["id"])["note"]["can_change"] is True          # her team note
-        with acting_as("bob"):
-            assert "error" in T.read_note(saved["id"])                            # alice's own
-            assert "error" in T.change_note(team["id"], add_text="bob was here")  # not his, not an admin
-            assert T.read_note(team["id"])["note"]["can_change"] is False
-        with acting_as("admin"):
-            assert T.change_note(team["id"], title="Freeze")["after"]["title"] == "Freeze"   # a team note: an admin's
-            assert "error" in T.change_note(team["id"], personal=True)            # only its author
-            assert "error" in T.read_note(saved["id"])                            # a personal one: not an admin's
-        from superset.extensions import db
-
-        db.session.remove()
-
-
-def test_a_note_is_deleted_only_after_the_users_yes(app, clean, monkeypatch):
-    """The agent shows the note and asks; it deletes only in its answer to the user's yes, and a call with
-    confirmed=true in the turn the deletion was asked is never run (not even sent again)."""
-    from test_agent_loop import agent_with, call, say
-
-    with app.app_context():
-        from supagent import tools as T
-        from supagent.knowledge.notes import delete_refusal
-        from supagent.security import acting_as
-
-        with acting_as("alice"):
-            n = T.add_note("Carriers review: keep EUROPARCEL for the islands", personal=True)["saved"]
-            shown = T.delete_note(n["id"])
-            assert shown["to_confirm"]["id"] == n["id"] and T.read_note(n["id"])["note"]   # not deleted
-        asked = [{"role": "user", "content": "Delete my note about the carriers review"},
-                 {"role": "assistant", "content": f"Delete your note \"{n['title']}\" of {n['day']}?"}]
-        args = {"note_id": n["id"], "confirmed": True}
-        assert delete_refusal("Delete my note about the carriers review", [], args)       # no yes yet
-        assert delete_refusal("yes", asked, args) is None
-        assert delete_refusal("Oui, vas-y", asked, args) is None
-        assert delete_refusal("no, keep it", asked, args)
-        assert delete_refusal("yes", asked, {"note_id": n["id"] + 1000, "confirmed": True})   # not that note
-        assert delete_refusal("whatever", [], {"note_id": n["id"]}) is None                  # only shown
-
-        a, ran = agent_with(monkeypatch, [call("delete_note", args), call("delete_note", args), say("Asked.")])
-        a.names = a.names | {"delete_note"}
-        _answer, trace = a.ask("Delete my note about the carriers review")
-        assert ran == [] and all("not run: confirmation" in t["result"] for t in trace)
-        b, ran = agent_with(monkeypatch, [call("delete_note", args), say("Deleted.")])
-        b.names = b.names | {"delete_note"}
-        b.ask("yes", asked)
-        assert ran == [("delete_note", args)]
-        c, ran = agent_with(monkeypatch, [call("delete_note", {"note_id": n["id"]}), say("Deleted.")])
-        c.names = c.names | {"delete_note"}
-        c.ask("yes", asked)                                     # the yes given: the call is the confirmed one
-        assert ran == [("delete_note", {"note_id": n["id"], "confirmed": True})]
-        d, ran = agent_with(monkeypatch, [call("delete_note", {"note_id": n["id"]}), say("Shown.")])
-        d.names = d.names | {"delete_note"}
-        d.ask("Delete my note about the carriers review")       # no yes yet: only shown
-        assert ran == [("delete_note", {"note_id": n["id"]})]
-        with acting_as("bob"):
-            assert "error" in T.delete_note(n["id"], confirmed=True)                       # not his
-        with acting_as("alice"):
-            assert T.delete_note(n["id"], confirmed=True)["deleted"]["id"] == n["id"]
-            assert "error" in T.read_note(n["id"])
-        from superset.extensions import db
-
-        db.session.remove()
-
-
-def test_a_request_about_notes_gets_the_notes_tools_only():
-    """"Note for the team: ..." was answered with an average order value (the retail lab: the data tools were
-    offered and used): a request about the notes themselves is offered the notes tools only."""
-    from supagent.agent import TOOLS_OF, Agent, notes_request
-
-    for asked in ("Note for the team: the ops meeting kept FASTPOST.", "Make a personal note for me: call LYON.",
-                  "Add to that note: Lea follows up on Friday.", "Undo that last change to the note.",
-                  "Delete my personal note about the LYON warehouse.", "Delete the team note about FASTPOST.",
-                  "Show me my notes", "Can you add a note: the freeze moves to 18:00", "Supprime ma note sur LYON"):
-        assert notes_request(asked), asked
-    for asked in ("What did we decide about FASTPOST?", "How many notes of credit were issued?",
-                  "Why were so many deliveries late?", "Which notes mention the strike?"):
-        assert not notes_request(asked), asked
-    a = object.__new__(Agent)
-    a.rich, a.wants_saved_chart, a.intent_text = True, False, None
-    a.specs = [{"function": {"name": n}} for n in ("execute_sql", "describe_data", "search_notes", "read_note",
-                                                     "add_note", "change_note", "delete_note")]
-    a._route_intents = lambda: set()
-    assert {s["function"]["name"] for s in a._specs_for("Delete my note about the carriers review")} == \
-        TOOLS_OF["notes"]
-    assert {s["function"]["name"] for s in a._specs_for("How many orders failed?")} == {"execute_sql", "describe_data"}
-
-
-def test_an_answer_that_says_a_note_was_changed_without_the_call_is_sent_back(ctx, monkeypatch):
-    """The lab's model wrote "The note ... has been deleted." with no tool call: sent back once, then marked; a
-    note the tool did change is not."""
-    import json
-
-    from test_agent_loop import agent_with, call, say
-
-    from supagent.agent import claims_check, note_claim
-
-    a, ran = agent_with(monkeypatch, [say("The personal note \"Call LYON\" (note_id 11) has been deleted."),
-                                      say("The personal note \"Call LYON\" has been deleted.")])
-    answer, _trace = a.ask("Delete my personal note about the LYON warehouse.")
-    assert ran == [] and a.usage["nudges"] == 1
-    assert answer.startswith("I have not deleted any note: the deletion did not run.")     # not shown as done
-    done = [{"tool": "change_note", "status": "done", "result": json.dumps({"before": {}, "after": {}})}]
-    assert note_claim("The note has been updated with the new line.", done) is None
-    assert note_claim("I deleted the note about LYON.", done) == ("deleted", "delete_note")
-    assert note_claim("The note was written by Admin Lab on 18 September.", []) is None      # a description
-    assert note_claim("I have added to the note: \"Lea follows up on Friday.\"", done) is None   # an append
-    assert note_claim("The note has been saved.", done) is None                              # a change saves it
-    assert "(Check: no note was deleted" in claims_check("The note has been deleted.", [])
-    b, ran = agent_with(monkeypatch, [call("add_note", {"text": "Call LYON on Monday"}),
-                                      say("The note has been saved for you.")],
-                        results=lambda name, args: json.dumps({"saved": {"id": 3, "title": "Call LYON on Monday"}}))
-    b.names = b.names | {"add_note"}
-    answer, _trace = b.ask("Please keep a personal note that I call LYON on Monday")      # no colon: the LLM
-    assert answer.startswith("The note has been saved for you.") and "(Check:" not in answer
-
-
-def test_a_note_asked_in_words_is_saved_without_the_llm(app, clean, monkeypatch):
-    """"Note for the team: ..." was taken for a question by the lab's LLM (16 searches, no note): a message that
-    asks in words to write a note, its text after a colon, is saved at once like "/note"; "Note: ..." alone is
-    not one (context for a question)."""
-    from test_agent_loop import agent_with
-
-    from supagent.knowledge.notes import asked_to_write
-
-    assert asked_to_write("Note for the team: the freeze moves to 18:00.") == {
-        "scope": "team", "text": "the freeze moves to 18:00."}
-    assert asked_to_write("Make a personal note for me: call LYON on Monday.")["scope"] == "user"
-    assert asked_to_write("Add a note: QUICKSHIP is back.")["scope"] == "team"
-    assert asked_to_write("Note pour moi : appeler LYON lundi.")["scope"] == "user"
-    for not_one in ("Note: the data ends on 24 September. How many orders failed?", "What did the note say?",
-                    "Make a note of the failed jobs on 23 September: which ones?"):
-        assert asked_to_write(not_one) is None, not_one
-    with app.app_context():
-        from supagent.security import acting_as
-
-        a, _ran = agent_with(monkeypatch, [])                     # no LLM reply: it is never asked
-        with acting_as("alice"):
-            answer, trace = a.ask("Note for the team: the batch freeze moves to Friday 18:00.")
-            assert answer.startswith("Saved for the team: “") and trace[0]["tool"] == "add_note"
-            from supagent import tools as T
-
-            found = T.search_notes(words="freeze")["notes"]
-            assert [n["text"] for n in found] == ["the batch freeze moves to Friday 18:00."]
-        from superset.extensions import db
-
-        db.session.remove()
-
-
-def test_the_map_tool_is_offered_for_a_question_of_dependencies():
-    """(0.10.7) "If rack X loses power, which data stores go down with it, and which applications depend on them?"
-    was answered from an inventory index alone: the System map's tool was offered to investigations only."""
-    from supagent.agent import Agent
-
-    a = object.__new__(Agent)
-    a.rich, a.wants_saved_chart, a.intent_text = True, False, None
-    a.specs = [{"function": {"name": n}} for n in ("execute_sql", "describe_data", "system_links", "records_about")]
-    a._route_intents = lambda: set()
-    offered = lambda q: {s["function"]["name"] for s in a._specs_for(q)}   # noqa: E731
-    for q in ("If rack r1 loses power, which data stores go down with it, and which applications depend on them?",
-              "If cache-2 goes down, what is affected?", "What does a request to the site go through?",
-              "To which core switch is the rack uplinked?", "Which applications consume the order events?"):
-        assert "system_links" in offered(q), q
-    for q in ("How many orders failed between 10:00 and 12:00?", "What was the CPU of web-1 yesterday?"):
-        assert "system_links" not in offered(q), q
-
-
-def test_the_knowledge_found_never_gives_way_to_the_memories(app, clean):
-    """(0.10.9.1) Memories are given whole and first, on top of the knowledge found: the team's formulas and what a
-    field means are never cut to make room for them."""
-    alice = _client(app, "alice")
-    alice.post(API, json={"text": "Desk ZQXDESK is closed: count its trades apart.", "meeting_on": "2026-09-30"})
-    with app.app_context():
-        from superset.extensions import db
-
-        from supagent.knowledge.index import sync
-        from supagent.knowledge.search import knowledge_block
-        from supagent.security import acting_as
-
-        sync(("note:",))
-        with acting_as("bob"):
-            alone = knowledge_block("How many trades did desk ZQXDESK book?")
-            with_memories = knowledge_block("How many trades did desk ZQXDESK book?", memory_over=100000)
-        assert alone and with_memories == alone
-        db.session.remove()
+        e = Entry(title="Restart a robot", classification="guide", category="Ops", content="ROBOT_78 is restarted from the console of the hall.", fmt="text", enabled=True)
+        db.session.add(e)
+        db.session.commit()
+        sync(("note:", "entry:"))
+        try:
+            with acting_as("alice"):
+                mine = pages.find(["ROBOT_77"], [], own=True)
+                assert {p.text.split(",")[0].split(":")[-1].strip()[:20] for p in mine} == {"ROBOT_77 is stopped ", "ask Paul for the key"}
+                assert any(p.title.startswith("Team note by ") and "(not verified)" in p.title for p in mine), [p.title for p in mine]
+                assert [p.text[:19] for p in pages.find(["ROBOT_77"], [])] == ["ROBOT_77 is stopped"]        # what several people are shown: the team's only
+                assert pages.find(["ROBOT_78"], [])[0].title.startswith("Restart a robot")
+            with acting_as("admin"):
+                assert [p.text[:19] for p in pages.find(["ROBOT_77"], [], own=True)] == ["ROBOT_77 is stopped"]        # nobody else's own note
+        finally:
+            db.session.delete(e)
+            db.session.commit()
+            sync(("entry:",))

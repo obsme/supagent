@@ -31,7 +31,8 @@ from typing import Any, Callable, Iterable, Iterator
 
 from superset import db
 
-from supagent.light import NAMES, setting
+from supagent.common import let_go
+from supagent.light import setting
 from supagent.light.cards import RANGE, RANGE_S
 from supagent.light.window import Window
 
@@ -45,6 +46,8 @@ LESS = re.compile(r"\b(?:errors?|erreurs?|fail(?:s|ed|ures?|ing)?|echecs?|echou\
                   r"pending|en attente|waiting|backlog|lag|retards?|delays?|down|alerts?|incidents?|rejected|rejets?|dropped|lost|perdus?|throttl\w*|blocked|deadlocks?)\b")
 MORE = re.compile(r"\b(?:free|available|availability|disponib\w*|libres?|success\w*|succes|reussi\w*|uptime|healthy)\b")
 DONE = re.compile(r"\b(?:processed|consumed|completed|done|traite\w*|termine\w*|throughput|debit|without|sans|free)\b")      # "messages of the queue processed"
+LEAST_LEFT = 0.03          # (0.19.0) a part near its end: under 3 points nobody acts on it
+RARE = 3                   # so many failures of what never fails are news; one or two are not
 SMALL = 0.10               # a difference under 10% of the usual is never called unusual
 ROWS = 500                 # rows read per query
 SERIES = 2000              # series of a Grafana panel compared with their usual (its biggest, and those past a threshold)
@@ -69,6 +72,9 @@ class Line:
     step: str = ""                     # the threshold crossed: "red from 90"
 
 
+NAMELESS = ("", "None", "null")         # what the records without a value of the split come back as
+
+
 @dataclass
 class Reading:
     system: str
@@ -86,6 +92,7 @@ class Reading:
     lowest: bool = False               # a panel of the lowest ones (the 5 disks with the least room): the smallest first
     until: str = ""                    # its data ends then (before the end of the period)
     level: bool = False                # value: an average of a level (a CPU), not a count of the period
+    most: str = ""                     # (0.19.0) "max", "min": of a level, its highest or its lowest moment of the period ("above 90% yesterday"), not its average
     compared: bool = False
     against: str = ""                  # "days": its usual is the same hours of the days before (less than 3 weeks kept)
     query: str = ""
@@ -94,6 +101,9 @@ class Reading:
     days: str = ""                     # (0.15.0) its records have a date and no hour: read over these whole days
     open: bool = False                 # the period holds today, whose day is not over: not compared with whole days
     note: str = ""                     # what the reader of its values must know (a filter it cannot have)
+    unheld: list[str] = field(default_factory=list)            # (0.19.0) the names of the question that it cannot be limited to
+    undated: bool = False              # (0.19.1) its records have no date (a list of applications): read as they are now, no usual
+    in_names: list[str] = field(default_factory=list)          # (0.19.1) those it was limited to by the names of its servers
     seconds: float = 0.0
     partial: bool = False              # cut by the time limit (or a server too busy): shown, never kept for the next question
     every: dict[str, float] = field(default_factory=dict)      # (0.18.0) all the values read, by name: two figures are put side by side with them
@@ -103,6 +113,15 @@ class Reading:
     window: Any = None                 # (0.18.0) the period really read (whole days, up to the last record)
     at: str = ""                       # (0.18.0) the second date of a comparison: its name
     called: str = ""                   # (0.18.0) what the question calls this figure
+    ended: str = ""                    # (0.19.0) its records had stopped before the period, on this day
+    by: str = ""                       # (0.19.0) what names its lines, as a person says it: "pool"
+    nameless: Line | None = None       # (0.19.0) its records that have no name (their field is empty): said under the table, never ranked among the names
+    leaves: bool = False               # (0.19.0) of a status that a record keeps only for a while: never compared, and the answer says why
+    zero: bool = False                 # (0.19.0) the source has records in the period, none of them is what is asked: 0, not "no data"
+    blank: int = 0                     # (0.19.1) so many records are what is asked, and none has this value yet (the end of what still runs)
+    near: tuple[str, float] | None = None      # (0.19.0) none is over the limit asked: (the field, its highest value)
+    trend: dict[str, list[list[Any]]] = field(default_factory=dict)      # (0.19.0) a level of three names at most: its values over the period, [[2026-09-23T04:00, 41.2]]
+    unsplit: bool = False              # (0.19.0) split by something it does not have: one figure, no line for each
     of: str = ""                       # (0.18.0) the thing it was read for, when its title does not say it (application = RISK): in the line of the sources
 
     @property
@@ -203,18 +222,69 @@ def _duration(s: float) -> str:
     return f"{_n(s / 3600)} h" if a < 172800 else f"{_n(s / 86400)} days"
 
 
-def judge(line: Line, before: list[float], count: bool) -> None:
-    """The line's verdict from the same window of the weeks before."""
-    from supagent.tools import _usual
+HOSTS = ("node", "instance", "host", "hostname", "server", "nodename")       # the labels and fields that name a server
+
+
+_CALLED = {"address": ("address", "adresse"), "datname": ("database", "base"), "tablespace": ("tablespace", "tablespace"), "mountpoint": ("disk", "disque")}
+
+
+_TYPED = re.compile(r"(?<=[A-Z0-9])_(?:[a-z]|dt|ss|is|ls|fs|ds|bs|kw|txt)$")      # DURATION_d, NAME_s: the type of the field, no word of it
+
+
+_IN_UNIT = re.compile(r"(?<=[A-Za-z]{3})_(?:ms|s|sec|secs)$", re.I)      # (0.19.1) LATENCY_MS, DURATION_S: the unit is beside the number, no word of the name
+
+
+def said_by(name: str, french: bool = False) -> str:
+    """What names the lines, as a person says it. ERROR_CATEGORY: "error category"; node, instance: "server"."""
+    if ", " in name:
+        return (" et " if french else " and ").join(said_by(x, french) for x in name.split(", "))
+    if name.lower() in HOSTS:
+        return "serveur" if french else "server"
+    if name in _CALLED:
+        return _CALLED[name][int(french)]
+    name = _IN_UNIT.sub("", _TYPED.sub("", name))
+    return " ".join(name.replace("_", " ").split()).lower() if name.isupper() or "_" in name else name
+
+
+def first_of(names: list[str], most: int, french: bool, sep: str = ", ", of: int | None = None) -> str:
+    """(0.19.0) "A, B, C and 5 more": the first names, and how many are left (`of`: how many there are in all, when they are not all given)."""
+    left = (len(names) if of is None else of) - most
+    return sep.join(names[:most]) + ((f" et {left} autre{'s' if left > 1 else ''}" if french else f" and {left} more") if left > 0 else "")
+
+
+FULL = {"percent": 100.0, "%": 100.0, "percentunit": 1.0, "ratio": 1.0}       # what a part can be at most
+
+
+def how_far(now: float | None, then: float | None, unit: str | None) -> str:
+    """"+36%"; for a figure that is a part already, in points: "+7.8 pts". "": the same, or it cannot be said."""
+    if now is None or then is None:
+        return ""
+    if full := FULL.get(str(unit or "").lower()):
+        d = (now - then) * 100 / full
+        return "" if abs(d) < 0.005 else (f"{d:+.{2 if abs(d) < 1 else 1}f}".rstrip("0").rstrip(".") if abs(d) < 10 else f"{d:+.0f}") + " pts"
+    d = 100 * (now - then) / abs(then) if then else 0.0
+    return "" if abs(d) < 0.05 else (f"{d:+.1f}" if abs(d) < 10 else f"{d:+.0f}") + "%"
+
+
+def judge(line: Line, before: list[float], count: bool, unit: str | None = None) -> None:
+    """The line's verdict from the same window of the weeks before. (0.19.0) A part of 100 near its end is judged by what is left: a disk at 75%
+    instead of 68% has lost a quarter of its room, whether its panel shows the used or the free one."""
+    from supagent.sources import _usual
 
     v = _usual(line.value, before)
+    full = FULL.get(str(unit or "").lower()) if not count else None
+    left = full is not None and line.value is not None and v.get("median", 0) > full / 2 and all(0 <= x <= full for x in (line.value, *before))
+    if left:
+        v["verdict"] = {"high": "low", "low": "high"}.get(str(seen := _usual(full - line.value, [full - x for x in before]).get("verdict")), seen)
     line.usual = v.get("median")
     line.change = v.get("change_pct")
     verdict = v.get("verdict")
     if verdict in ("high", "low") and line.value is not None:
         usual = line.usual or 0.0
         gap = abs(line.value - usual)
-        if count and gap < max(5.0, 3.0 * math.sqrt(max(abs(usual), 1.0))):
+        if left:
+            verdict = verdict if gap >= LEAST_LEFT * full and gap >= SMALL * (full - usual) else "normal"
+        elif count and gap < max(5.0, 3.0 * math.sqrt(max(abs(usual), 1.0))):
             verdict = "normal"                             # a few events more or less
         elif usual and gap < SMALL * abs(usual):
             verdict = "normal"                             # regular to the point that 3% is "unusual": nobody acts on it
@@ -223,10 +293,21 @@ def judge(line: Line, before: list[float], count: bool) -> None:
     line.verdict = "" if verdict in (None, "unknown") else str(verdict)
 
 
+def back(r: Reading, x: Line) -> bool | None:
+    """(0.19.0) An unusual level: is it back to its usual now? None: it cannot be said (a count of the period, a period that is over)."""
+    if not r.level or r.over or x.last is None or x.usual is None or x.verdict not in ODD:
+        return None
+    from supagent.sources import USUAL_MIN_CHANGE
+
+    full = FULL.get(str(r.unit or "").lower())
+    near = USUAL_MIN_CHANGE * (min(abs(x.usual), abs(full - x.usual)) if full else abs(x.usual))
+    return x.last >= x.usual - near if x.verdict == "low" else x.last <= max(x.usual + near, x.usual_peak or 0.0)
+
+
 def better(what: str, verdict: str) -> bool:
     """Fewer errors, a shorter duration, more free space than usual: worth a word, never "needs attention". Only when the
     title or the series says what is good; else (jobs, requests, CPU) both ways are unusual."""
-    from supagent.knowledge.resolve import norm
+    from supagent.knowledge.words import norm
 
     said = norm(what)
     if verdict == "low":
@@ -247,9 +328,12 @@ def _settle(r: Reading, table: dict[Any, Line], befores: list[dict[Any, float]],
                 usual = statistics.median([b.get(key, 0.0) for b in befores])
                 if usual >= 3:
                     table[key] = Line(name=_series_name(key), value=0.0)
+        compared_with = sum(whole[:len(befores)])
         for key, line in table.items():
             c = count(key)
-            judge(line, [b.get(key, 0.0) for b, w in zip(befores, whole) if key in b or (c and w)], c)
+            judge(line, [b.get(key, 0.0) for b, w in zip(befores, whole) if key in b or (c and w)], c, r.unit)
+            if c and line.verdict == "normal" and (line.value or 0) >= RARE and compared_with >= 2 and not any(b.get(key) for b in befores) and better(f"{r.title} {line.name}", "low"):
+                line.verdict = "new"                           # (0.19.0) three failures of a job that had none in the weeks before: never "all normal"
             if line.verdict in ("high", "low") and better(f"{r.title} {line.name}", line.verdict):
                 line.verdict = "better"
         new = [x for x in table.values() if x.verdict == "new"]
@@ -260,9 +344,9 @@ def _settle(r: Reading, table: dict[Any, Line], befores: list[dict[Any, float]],
 
 
 def _sort(r: Reading, every: list[Line]) -> None:
-    """What needs a look first, then the biggest (the smallest for a panel that shows the lowest ones)."""
+    """What needs a look first, then the biggest (the smallest for a panel that shows the lowest ones); as much as each other: by name, the same order each time."""
     up = 1 if r.lowest else -1
-    lines = sorted(every, key=lambda x: (x.color != "bad", x.verdict not in ODD, x.color != "warn", up * abs(x.value or 0.0)))
+    lines = sorted(every, key=lambda x: (x.color != "bad", x.verdict not in ODD, x.color != "warn", up * abs(x.value or 0.0), x.name))
     r.lines, r.more = lines[:LINES], r.cut + max(0, len(lines) - LINES)
 
 
@@ -304,10 +388,15 @@ class Shared:
         """One computation per key for all the threads (the extent of a dataset shared by ten charts)."""
         with self.lock:
             own = self.locks.setdefault(key, threading.Lock())
-        with own:
+        if not own.acquire(blocking=False):                   # another thread computes it
+            let_go()
+            own.acquire()
+        try:
             if key not in self.extents:
                 self.extents[key] = make()
             return self.extents[key]
+        finally:
+            own.release()
 
     def asked(self) -> Any:
         """The things the question names, under their names in each source."""
@@ -376,7 +465,7 @@ def _sampled(ds: Any, tc: str) -> Iterator[Callable[[dt.datetime, dt.datetime], 
     series there). By SQL when the dataset is a query, or has row-level rules for this user, or Prometheus does not answer."""
     from superset import security_manager
 
-    from supagent.tools import _promagg_connection
+    from supagent.sources import _promagg_connection
 
     def by_sql(a: dt.datetime, b: dt.datetime) -> bool:
         return _extent(ds, tc, a, b)[0] is not None
@@ -784,6 +873,7 @@ def _no_data(r: Reading, last: dt.datetime | None, had: Callable[[int], bool]) -
             before += bool(had(k))
         except Exception:  # pylint: disable=broad-except   (not known: said as stopped)
             before += 1
+    r.ended = f"{last:%d/%m/%Y}" + (f" {last:%H:%M}" if last.time() != dt.time() else "") if last else ""
     if before:
         r.status = "stale"
         r.reason = f"no data in this period (last record: {last:%Y-%m-%d %H:%M})" if last else \
@@ -805,6 +895,11 @@ def _iso(d: dt.datetime) -> str:
 
 def _step(w: Window) -> int:
     return max(30, int(math.ceil(w.seconds / POINTS / 15.0) * 15))
+
+
+def first_point(w: Window, step: int) -> dt.datetime:
+    """(0.19.0) Where the points of a period begin, so that the last one is its end: counted from the start, "now" was up to one step old (40 minutes over a week)."""
+    return w.end - dt.timedelta(seconds=w.seconds // step * step)
 
 
 def _series_of(raw: Any) -> list[tuple[dict[str, str], list[tuple[float, float]]]]:
@@ -968,7 +1063,7 @@ def read_grafana(cards: list[Any], shared: Shared, deadline: float, usual: bool 
                 expr, whole = f"{mean}_over_time(({expr})[{win.seconds}s:{step}s])", True
             items.append(("query_prometheus", {"datasourceUid": ds, "expr": expr, "endTime": _iso(win.end), **(
                 {"queryType": "instant"} if whole else
-                {"queryType": "range", "startTime": _iso(win.start), "stepSeconds": step})}))
+                {"queryType": "range", "startTime": _iso(first_point(win, step)), "stepSeconds": step})}))
         if not mean:
             return send(items)
         out_ = [past(("grafana", x)) for x in items]
@@ -1168,7 +1263,7 @@ def _index_database(pattern: str) -> Any:
 
     from supagent.light.indices import fits
     from supagent.security import can_use_database
-    from supagent.tools import _connection, agent_databases
+    from supagent.sources import _connection, agent_databases
 
     rows = [d for d in agent_databases(db.session.query(Database).order_by(Database.id).all())
             if d.backend == "osagg" and can_use_database(d)]
@@ -1190,23 +1285,13 @@ def _index_database(pattern: str) -> Any:
     return None
 
 
-def _refuse_ruled(database: Any, pattern: str) -> None:
-    """An index a dataset gives row-level rules to for this user is not read around them."""
-    from supagent.light.indices import fits
-    from supagent.tools import ToolError, _rls_datasets
-
-    for key in _rls_datasets(database):
-        if fits(pattern, str(key[-1])):
-            raise ToolError("row-level security rules apply to you on this index: open it in Superset")
-
-
 def read_osd(card: Any, shared: Shared, usual: bool = True) -> Reading:
     """One visualization of OpenSearch Dashboards over the window: one request for the period and the usual ones."""
     from superset.models.core import Database
 
     from supagent.light import osdquery as Q
     from supagent.light.same import index_fields
-    from supagent.tools import _connection
+    from supagent.sources import _connection, refuse_ruled
 
     r, spec, w = _of(card), card.spec or {}, shared.window
     r.unit = spec.get("unit")
@@ -1217,7 +1302,7 @@ def read_osd(card: Any, shared: Shared, usual: bool = True) -> Reading:
     def where_is() -> int | None:
         d = _index_database(spec["index"])
         if d is not None:
-            _refuse_ruled(d, spec["index"])
+            refuse_ruled(d, [("", spec["index"])])
         return d.id if d is not None else None
 
     did = shared.once(("osd", spec["index"]), where_is)
@@ -1455,6 +1540,7 @@ def read_cards(username: str, cards: Iterable[Any], shared: Shared, seconds: flo
         t.start()
     got: dict[int, Reading] = {}
     begun, most, slow = time.time(), 0.0, False
+    let_go()
     while len(got) < len(ids) - len(aside):
         left = deadline + 1.0 - time.time()
         if hurry and not most and len(got) >= max(3, 0.75 * (len(ids) - len(aside))):
@@ -1509,7 +1595,7 @@ def slowness(card_id: int) -> float:
 
 
 KEEP_SECONDS, KEEP_MAX = 600, 2000
-READER = 10                # changed with what a reading holds or how it is judged: an older one is not used
+READER = 11                # changed with what a reading holds or how it is judged: an older one is not used
 _READ: dict[tuple, tuple[float, Reading]] = {}
 _READ_LOCK = threading.Lock()
 
@@ -1662,7 +1748,3 @@ def _short(ex: BaseException) -> str:
         return f"its data have no {m.group(1)} now"
     m = re.search(r"(?:message|reason)['\"]?\s*[:=]\s*['\"]([^'\"]{10,200})", text)
     return (m.group(1) if m else text)[:240] or type(ex).__name__
-
-
-def where_of(r: Reading) -> str:
-    return f"{NAMES.get(r.system, r.system)}, {r.board_title}" if r.board_title else NAMES.get(r.system, r.system)

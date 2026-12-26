@@ -4,7 +4,6 @@ the same legend, a server without subqueries, a panel cut by the time limit."""
 from __future__ import annotations
 
 import datetime as dt
-import json
 import threading
 import time
 import types
@@ -194,7 +193,7 @@ COUNT = {"index": "jobs-*", "time": "ts", "parts": [{"metrics": [{"type": "count
 def kibana(R, monkeypatch):
     from superset.extensions import db
 
-    from supagent import tools
+    from supagent import sources as tools
 
     class Base:
         id = 7
@@ -202,7 +201,7 @@ def kibana(R, monkeypatch):
     def read(docs, spec=None, where=None, usual=True, named=False, hours=24):
         es = OpenSearch({"jobs-2026.09": docs})
         monkeypatch.setattr(R, "_index_database", lambda pattern: Base())
-        monkeypatch.setattr(R, "_refuse_ruled", lambda d, p: None)
+        monkeypatch.setattr(tools, "refuse_ruled", lambda d, named: None)
         monkeypatch.setattr(tools, "_connection", lambda d, extract=False: es)
         monkeypatch.setattr(db.session, "get", lambda model, ident: Base())
         r = R.read_osd(card(2, "osd", "Jobs", spec or COUNT), shared(R, where, hours, named), usual)
@@ -282,7 +281,7 @@ def test_kibana_panels_without_a_way_to_read_them(R, monkeypatch, kibana):
 
 
 def test_the_database_that_has_the_indices(R, monkeypatch):
-    from supagent import security, tools
+    from supagent import security, sources as tools
 
     class Base:
         backend = "osagg"
@@ -310,10 +309,10 @@ def test_the_database_that_has_the_indices(R, monkeypatch):
     monkeypatch.setattr(tools, "agent_databases", lambda rows: [down])
     with pytest.raises(RuntimeError, match="does not answer"):
         R._index_database("logs-*")
-    monkeypatch.setattr(tools, "_rls_datasets", lambda d: {("s", "logs-app-*"): 1})
-    R._refuse_ruled(b, "users")
+    monkeypatch.setattr(tools, "_rls_datasets", lambda d: [("s", "logs-app-*")])
+    tools.refuse_ruled(b, [("", "users"), ("t", "logs-*")])
     with pytest.raises(tools.ToolError):
-        R._refuse_ruled(b, "logs-*")
+        tools.refuse_ruled(b, [("", "logs-*")])
 
 
 # ---- numbers, verdicts
@@ -435,7 +434,7 @@ def test_what_was_read_is_kept_ten_minutes_in_the_shared_cache_too(R, monkeypatc
     R._PAST.clear()
     assert R._kept(("a",)) is None
     R._keep(("a",), r)
-    assert R._kept(("a",)) == r and json.dumps(R.where_of(r)) == '"Grafana, B"'
+    assert R._kept(("a",)) == r
 
 
 # ---- what is past is read once an hour

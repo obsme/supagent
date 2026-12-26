@@ -20,7 +20,26 @@ Any AI assistant that speaks MCP can ask the monitoring a question in plain word
 | This server | who may call, where supagent is | the sources, their passwords, how a question is answered |
 | supagent | every metric and field that was learned and explained, what the team taught, how to calculate and compare | who the assistant is, beyond the key of this server |
 
-**How a question finds its source.** "How many failed jobs?" and "CPU of srv-1" are the same call, `ask`. supagent chooses: first what the team wrote in *Teach*, which says which words go to which index, metric or dashboard, and with which conditions; then the usual formulas of a server (CPU, memory, disk, network, load: always Prometheus); then the names, fields, values and descriptions it learned, where the LLM completes a small form. The form is checked by the program, which writes the query. The dashboards come last, or when they are asked for. The tool `route` says where a question would go and why, without reading anything.
+**How a question finds its source.** "How many failed jobs?" and "CPU of srv-1" are the same call, `ask`. supagent chooses: first what the team wrote in *Teach*, which says which words go to which index, metric or dashboard, and with which conditions; then the formulas of the usual exporters (CPU, memory, disk of a server; tablespaces and sessions of Oracle; connections and replication lag of PostgreSQL, MongoDB, MySQL; probes; errors and latency of Loki and Mimir: always Prometheus); then the names, fields, values and descriptions it learned, where the LLM completes a small form. The form is checked by the program, which writes the query. The dashboards come last, or when they are asked for. The tool `route` says where a question would go and why, without reading anything.
+
+**What comes back.** The answer in plain words, the figure first, its usual value beside it, the source at the end. Its last lines are for the assistant:
+
+```
+status: answered
+next: Memory usage of srv-1 yesterday | Load of srv-1 yesterday
+```
+
+| status | What the assistant does |
+|---|---|
+| `answered` | gives the figures as they are |
+| `partly` | gives them, and says what is missing |
+| `unclear` | several things match: calls again with one of the questions of `choices`, or asks the person which one |
+| `no_data` | the right source has nothing in this period: says so |
+| `not_found` | nothing here gives it: says so, and never makes up a figure |
+| `refused` | a change was asked: this server only reads |
+| `unavailable` | a source or the LLM did not answer: calls again in a minute |
+
+`next` gives whole questions that go with this answer, only ones that can be answered here: the figures looked at beside this one, why, by whom. The same is in the data of the answer (`status`, `rows`, `sources`, `period`, `limited_to`, `choices`, `next`) for a program that reads no text.
 
 **What can be said to a security review**
 - Everything is read-only. No tool takes a query, none gives one back.
@@ -34,7 +53,7 @@ Any AI assistant that speaks MCP can ask the monitoring a question in plain word
 
 ## Install
 
-1. In Superset, once (supagent 0.18.0 or later):
+1. In Superset, once (supagent 0.19.0 or later):
    ```
    superset supagent api add mcp --user <the Superset user it reads as>
    ```
@@ -88,7 +107,7 @@ The live test uses your middleware and your supagent: it gets a token, checks th
 - **A tool in supagent** appears here by itself within a minute: the list comes from supagent.
 - **Another service**: one more `[[api]]` block. It has to answer `GET <url>` with `{"tools": [{"name", "description", "parameters"}]}` (`parameters`: a JSON Schema) and `POST <url>/<name>` with `{"text": ..., "data": {...}}`, or `{"error": "a sentence"}` with another status than 200.
 - **A tool of your own**: one file in `plugins/`, see `plugins/_example.py`.
-- **ClickHouse, or another database**: it belongs behind supagent's `ask`, so that one question still finds its source by itself and the rights stay in one place. It is not in supagent 0.17.0. Until then a plugin can answer a few fixed questions on it.
+- **ClickHouse, or another database**: it belongs behind supagent's `ask`, so that one question still finds its source by itself and the rights stay in one place. It is not in supagent yet. Until then a plugin can answer a few fixed questions on it.
 
 ## When something is wrong
 
@@ -101,4 +120,4 @@ The live test uses your middleware and your supagent: it gets a token, checks th
 | `Other questions are being answered` | more than `api.at_once` questions at a time for one web process: this server waits and asks again, three times |
 | `No answer within 50 s` | a long period or a slow source; `api.seconds` stays under the time limit of the web server |
 | *The LLM did not answer in time* | supagent gives its LLM 30 s to understand a question. Ask again; for a question asked every day, a route that says the whole calculation needs no LLM |
-| A question goes to the wrong source | the page *Teach* of supagent: write the question with its *?* to see where it goes, then the sentence that settles it (*failed jobs = runs with STATUS=FAILED*) |
+| A question goes to the wrong source | the page *Teach* of supagent: write the question with its *?* to see where it goes, then the sentence that settles it (*failed jobs = runs with STATUS=FAILED*). For a program: the tool `route` says the same; it is not in the list given to assistants (`GET <url>?all=1` shows it) |

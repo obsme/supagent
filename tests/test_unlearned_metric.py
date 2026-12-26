@@ -47,7 +47,7 @@ def read(where=None, by=None, conn=None, labels=None, name="node_load5"):
 
 def test_a_server_known_as_node_is_found_under_the_label_that_names_it_here(app):
     r, asked = read({"node": "srv-1"})
-    assert asked[0] == 'node_load5{instance="srv-1:9100"}' and "for all" not in r.title and not r.note
+    assert asked[0] == 'node_load5{instance=~"srv\\\\-1(:[0-9]+)?"}' and "for all" not in r.title and not r.note
 
 
 def test_the_label_of_the_same_name_is_used_as_it_is(app):
@@ -91,7 +91,7 @@ def index(ctx, monkeypatch):
     from superset.extensions import db
     from superset.models.core import Database
 
-    from supagent import tools
+    from supagent import sources as tools
     from supagent.models import KObject, Source
 
     made, asked, held = [], [], {}

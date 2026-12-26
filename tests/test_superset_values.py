@@ -78,8 +78,8 @@ def read(ctx, lab):
     from supagent.light.window import Window
     from supagent.security import acting_as
 
-    def do(name, where=None, user="admin", end=NOW, hours=24, usual=True, deadline=None, named=False, back=False):
-        s = R.Shared(Window(end - dt.timedelta(hours=hours), end, "last 24 hours", named), NOW, deadline=deadline, where=where or {}, back=back)
+    def do(name, where=None, user="admin", end=NOW, hours=24, usual=True, deadline=None, named=False, back=False, now=NOW):
+        s = R.Shared(Window(end - dt.timedelta(hours=hours), end, "last 24 hours", named), now, deadline=deadline, where=where or {}, back=back)
         with acting_as(user):
             return R.read_chart(card(5, "superset", name, panel_id=str(lab[0].get(name, name))), s, usual)
 
@@ -169,7 +169,7 @@ def test_moments_and_counts_as_the_databases_write_them(ctx):
 
 def metrics_by_sql(monkeypatch):
     """The table is taken for a Prometheus metric, and no Prometheus answers."""
-    from supagent import tools
+    from supagent import sources as tools
     from supagent.light import reading as R
 
     def none(_database):
@@ -252,7 +252,7 @@ def test_prometheus_is_asked_itself_unless_rules_apply(ctx, lab, monkeypatch):
     from superset.connectors.sqla.models import SqlaTable
     from superset.extensions import db
 
-    from supagent import tools
+    from supagent import sources as tools
     from supagent.light import reading as R
     from supagent.light.window import Window
     from supagent.security import acting_as
@@ -303,3 +303,65 @@ def test_a_chart_on_dates_without_hours_is_read_by_whole_days(read, by_day):
     assert [(x.name, x.value, x.usual, x.verdict) for x in r.lines] == [("PAY", 96.0, 96.0, "normal")] and (r.days, r.open, r.until) == ("23/09", False, "")
     r = read("runs", {"app": "PAY"}, end=dt.datetime(2026, 9, 24, 14), hours=14, named=True)      # "today"
     assert [(x.value, x.usual) for x in r.lines] == [(56.0, None)] and r.open and not r.compared
+
+
+# ---- (0.19.0) a dashboard opened by its name shows something, whatever the period of the question
+@pytest.fixture()
+def chart(lab, ctx):
+    """name(params) -> its id: a chart added to the lab for one test."""
+    import json
+
+    from superset.extensions import db
+    from superset.models.slice import Slice
+
+    made = []
+
+    def make(**params):
+        s = Slice(slice_name="Zq runs", viz_type="echarts_timeseries_line", datasource_id=lab[0]["jobs"], datasource_type="table", params=json.dumps({"metrics": ["runs"], "groupby": ["app"], **params}))
+        db.session.add(s)
+        db.session.commit()
+        made.append(s.id)
+        return s.id
+    yield make
+    for i in made:
+        db.session.delete(db.session.get(Slice, i))
+    db.session.commit()
+
+
+def test_a_chart_without_a_record_in_the_period_shows_its_last_ones(read):
+    rare = NOW + 20 * DAY                                                                  # (nothing the weeks before either: not a source that stopped)
+    r = read("runs", end=rare, back=True)
+    assert r.own == "its last records, up to 2026-09-24 23:15", (r.status, r.reason)
+    assert r.status == "ok" and {x.name: x.value for x in r.lines}["RISK"] == 384.0 and {x.verdict for x in r.lines} == {""}
+    r = read("runs", end=rare, back=True, named=True)                                      # a period the person wrote is never changed
+    assert not r.own and r.status == "quiet"
+    assert read("runs", end=NOW + 3 * DAY, back=True).status == "stale"                    # one that stopped is said, not hidden behind older values
+
+
+def test_a_chart_of_older_records_shows_its_own_period(read, chart):
+    far = NOW + 400 * DAY
+    r = read(chart(time_range="Last 500 days"), end=far, now=far, back=True)
+    assert r.own == "the dashboard's own period, Last 500 days", (r.status, r.reason)
+    assert {x.name.split(", ")[-1] for x in r.lines} == {"RISK", "PAY"}
+    assert read(chart(time_range="No filter"), end=far, now=far, back=True).own == "all its records"
+    r = read(chart(time_range="Last 10 days"), end=far, now=far, back=True)
+    assert not r.own and r.status == "empty" and r.reason.endswith("nor over the dashboard's own period, Last 10 days")
+    assert "it shows a fixed period that ended on" in read(chart(time_range="2026-09-01 : 2026-09-08"), end=far, now=far, back=True).reason
+
+
+def test_its_own_period_is_not_read_when_it_fails_or_the_time_is_over(read, chart, monkeypatch):
+    import time
+
+    from supagent.light import reading as R
+
+    far, one = NOW + 400 * DAY, chart(time_range="Last 500 days")
+    assert not read(one, end=far, now=far, back=True, deadline=time.time() + 1).own
+    real = R._chart_body
+
+    def body(slc, ds, w, *a):
+        if (w.end - w.start).days > 100:
+            raise RuntimeError("the database is away")
+        return real(slc, ds, w, *a)
+    monkeypatch.setattr(R, "_chart_body", body)
+    r = read(one, end=far, now=far, back=True)
+    assert not r.own and r.status == "empty" and "no record in the last" in r.reason

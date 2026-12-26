@@ -23,10 +23,10 @@
   <nav class="tabs" aria-label="Chat">
     {% if nav.can_chat %}<a href="{{ url_for('ChatView.index') }}" class="{{ 'on' if nav.active == 'chat' }}">Chat</a>
     <a href="{{ url_for('ChatView.map_page') }}" class="{{ 'on' if nav.active == 'map' }}">Map</a>{% endif %}
-    {% if nav.can_chat and nav.can_edit and nav.light %}<a href="{{ url_for('ChatView.teach_page') }}" class="{{ 'on' if nav.active == 'teach' }}">Teach</a>{% endif %}
-    {% if nav.can_dictionary and not nav.light %}<a href="{{ url_for('KnowledgeView.index') }}" class="{{ 'on' if nav.active == 'dictionary' }}">Data dictionary</a>{% endif %}
-    {% if nav.is_admin %}<a href="{{ url_for('AdminView.index') }}" class="{{ 'on' if nav.active == 'admin' or nav.light and nav.active in ('usage', 'dictionary') }}">Settings</a>
-    {% if not nav.light %}<a href="{{ url_for('AdminView.usage') }}" class="{{ 'on' if nav.active == 'usage' }}">LLM usage</a>{% endif %}{% endif %}
+    {% if nav.can_chat and nav.can_edit %}<a href="{{ url_for('ChatView.teach_page') }}" class="{{ 'on' if nav.active == 'teach' }}">Teach</a>{% endif %}
+    
+    {% if nav.is_admin %}<a href="{{ url_for('AdminView.index') }}" class="{{ 'on' if nav.active in ('admin', 'usage', 'dictionary') }}">Settings</a>
+    {% endif %}
   </nav>
   <span class="grow"></span>
   <span class="ver" title="supagent version">supagent {{ nav.version }}</span>

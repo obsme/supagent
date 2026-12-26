@@ -64,7 +64,7 @@ def test_one_call(G, mcp_server):
     _set(grafana__datasource="gone")
     assert not G.check()["ok"] and "none of them (UIDs: prom, loki)" in G.check()["said"]
     _set(grafana__datasource=None)
-    assert "set grafana.datasource" in G.check()["said"]
+    assert G.check() == {"ok": True, "said": "Grafana answers through its MCP server: 2 datasources"}
     assert G.call("search_dashboards", {"query": "shop"}) == [{"uid": "u-shop", "title": "shop"}] and G.call("search_dashboards", {"query": "text"}) == "no dashboard" and G.call("search_dashboards", {"query": "broken"}) == "{not json"
     with pytest.raises(G.GrafanaError, match="403 no permission"):
         G.call("search_dashboards", {"query": "refused"})
@@ -92,17 +92,6 @@ def test_no_server_and_a_server_that_does_not_answer(G):
     for f in (lambda: G.call("search_dashboards", {}), lambda: G.call_many([("search_dashboards", {})])):
         with pytest.raises(G.GrafanaError, match="no Grafana MCP server is set"):
             f()
-
-
-def test_the_notification_policies(G, monkeypatch):
-    tree = {"receiver": "default", "routes": [{"object_matchers": [["team", "=", "shop"]], "receiver": "shop", "continue": True, "routes": [{"matchers": ['severity=~"crit.*"'], "receiver": "pager"}]}, "odd"]}
-    points = {"contact_points": [{"name": "shop", "type": "email", "settings": {"addresses": "x"}}, {"name": "pager", "type": "webhook"}]}
-    monkeypatch.setattr(G, "call", lambda tool, args=None, **k: tree if args["operation"] == "get_notification_policies" else points)
-    said = json.dumps(G.contact_points() if hasattr(G, "contact_points") else G.notifications() if hasattr(G, "notifications") else G._routes(tree))
-    assert "pager" in said and "team" in said
-    r = G._routes(tree)
-    assert r[0] == {"when": ["(everything else)"], "to": "default"} and [x["to"] for x in r] == ["default", "shop", "pager"]
-    assert "pager" in json.dumps(G.notified({"team": "shop", "severity": "critical"})) and "default" in json.dumps(G.notified({"team": "x"}))
 
 
 def test_the_cause_not_its_wrapping():

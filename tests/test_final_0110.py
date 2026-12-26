@@ -146,90 +146,6 @@ def test_usage_buckets_follow_summer_time():
     assert isinstance(paris, ZoneInfo)
 
 
-def test_to_review_warns_of_duplicates(ctx):
-    from superset import security_manager
-    from superset.extensions import db
-
-    from supagent.knowledge.lint import duplicates
-    from supagent.knowledge.memory import add
-    from supagent.models import Entry, Memory, Recipe
-
-    user = security_manager.find_user("admin") or db.session.query(security_manager.user_model).first()
-    mems = [Memory(user_id=user.id, scope="user", kind="preference", status="active", source="manual",
-                   text="Give the durations of the batch jobs in minutes"),       # copies made by edits, imports,
-            Memory(user_id=user.id, scope="user", kind="preference", status="active", source="manual",   # restores
-                   text="Always give the durations of the batch jobs in minutes, please."),
-            Memory(user_id=user.id, scope="user", kind="preference", status="active", source="manual",
-                   text="Give the durations of the batch jobs in seconds"),
-            Memory(user_id=None, scope="team", kind="rule", status="active", source="manual",
-                   text="Count the refunds of the web shop apart"),
-            Memory(user_id=user.id, scope="user", kind="rule", status="active", source="manual",
-                   text="count the refunds of the web shop apart.")]
-    db.session.add_all(mems)
-    db.session.commit()
-    ents = [Entry(title="Refund rule", classification="rule", content="Count the refunds of the shop apart from the sales",
-                  enabled=True, version=1),
-            Entry(title="Refund rule", classification="rule", content="Count the refunds of the shop apart from the sales",
-                  enabled=True, version=1)]
-    recs = [Recipe(question="How many orders yesterday?", query="SELECT count(*) FROM orders", status="helpful",
-                   tool="execute_sql", database_id=1, uses=3),
-            Recipe(question="Orders of yesterday, how many?", query="select  COUNT(*) from orders", status="confirmed",
-                   tool="execute_sql", database_id=1, uses=1)]
-    db.session.add_all(ents + recs)
-    db.session.commit()
-    try:
-        ws = duplicates()
-        copies = [w for w in ws if w["subject"].startswith("memory said") and f"memory:{mems[0].id}" in w["refs"]]
-        assert len(copies) == 1 and copies[0]["remove"][0]["memory"] == mems[1].id     # the newer is the copy
-        alike = [w for w in ws if w["subject"] == "alike memories" and f"memory:{mems[2].id}" in w["refs"]]
-        assert alike and "remove" not in alike[0]                                         # another unit: a person decides
-        team = [w for w in ws if w["subject"].startswith("memory said") and f"memory:{mems[3].id}" in w["refs"]]
-        assert team and team[0]["remove"][0]["memory"] == mems[4].id                      # a person's copy of the team's
-        ent = [w for w in ws if w["subject"].startswith("entry said")]
-        assert ent and ent[0]["remove"][0]["entry"] == ents[1].id
-        assert ent[0]["remove"][0]["values"]["enabled"] is False and ent[0]["remove"][0]["values"]["title"] == "Refund rule"
-        rec = [w for w in ws if w["subject"] == "learned answer said twice"]
-        assert rec and rec[0]["remove"][0]["recipe"] == recs[0].id                       # the confirmed one is kept
-    finally:
-        db.session.query(Memory).filter(Memory.id.in_([m.id for m in mems])).delete(synchronize_session=False)
-        db.session.query(Entry).filter(Entry.id.in_([e.id for e in ents])).delete(synchronize_session=False)
-        db.session.query(Recipe).filter(Recipe.id.in_([r.id for r in recs])).delete(synchronize_session=False)
-        db.session.commit()
-
-
-def test_a_summary_page_ends_with_the_relations_the_documents_state(ctx):
-    import types
-
-    from supagent.knowledge.context import DIAGRAM_HEAD, diagram_block, write_summary
-
-    rels = [{"a": "web-shop", "verb": "calls", "b": "checkout-api", "pages": 9},
-            {"a": "checkout-api", "verb": "reads_from", "b": "orders-db", "pages": 4},
-            {"a": "checkout-api", "verb": "reads_from", "b": "orders-db", "pages": 1},      # said again: once
-            {"a": "a -> b", "verb": "calls", "b": "x", "pages": 1},                          # never a broken line
-            {"a": "checkout-api", "verb": "reads_from", "b": "orders-db (prod)", "pages": 1}]   # the same part
-    block = diagram_block(rels)
-    assert block.startswith("```text\n" + DIAGRAM_HEAD + "\n") and block.endswith("\n```")
-    assert "web-shop -> checkout-api : calls" in block and "checkout-api -> orders-db : reads from" in block
-    assert block.count("orders-db") == 1 and "a -> b ->" not in block
-    assert diagram_block(rels[:1]) == ""                                                  # one relation: no diagram
-
-    class LLM:
-        last_usage, last_finish = {"prompt_tokens": 10, "completion_tokens": 5}, "stop"
-
-        def chat(self, messages, max_tokens=0):
-            assert "draw none yourself" in messages[0]["content"]                         # the prompt says so
-            assert "counts of" in messages[0]["content"]                                  # and what to leave out
-            return {"content": "In short: the shop.\n\n## What it does\n\nIt sells. [E1]"}
-
-    spec = {"title": "How the system works", "brief": "Explain.", "evidence": [{"ref": "doc:1", "title": "d", "text": "x"}],
-            "diagram": rels}
-    page = write_summary(spec, LLM())
-    assert page["content"].startswith("In short") and "## Relations diagram" in page["content"]
-    assert page["content"].rstrip().endswith("```")
-    spec["diagram"] = []
-    assert "## Relations diagram" not in write_summary(spec, LLM())["content"]
-
-
 def test_a_nul_in_a_file_and_a_refused_file_never_stop_the_reading():
     import requests
 
@@ -272,7 +188,7 @@ def test_a_long_run_that_says_it_is_alive_is_not_taken_for_dead_and_gone_hosts_g
     from supagent.models import Meta, Run
 
     now = dt.datetime.utcnow()
-    r = Run(kind="context", reason="test", status="running", started_at=now - dt.timedelta(hours=5),
+    r = Run(kind="learn", reason="test", status="running", started_at=now - dt.timedelta(hours=5),
             stats={"beat": (now - dt.timedelta(minutes=2)).isoformat(timespec="seconds")})
     db.session.add(r)
     db.session.add(Meta(key="host:old-box:web", value=json.dumps({"last": {"at": (now - dt.timedelta(days=9)).isoformat()}})))

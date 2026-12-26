@@ -5,6 +5,8 @@ from __future__ import annotations
 import pytest
 import yaml
 
+from test_knowledge import world  # noqa: F401  (the fixture)
+
 CATALOG = """
 glossary:
   failed job: STATUS = 'FAILED'
@@ -54,16 +56,15 @@ def test_a_catalog_is_split_and_merged_back(clean):
 
     counts = import_catalog(CATALOG, by="t")
     titles = sorted(e.title for e in db.session.query(Entry))
-    assert titles == ["Glossary", "Health checks", "Index apps", "Index jobs", "Metric labels and index fields",
-                      "Metrics batch_*", "Metrics node_*"]
-    assert counts["added"] == 7
+    assert titles == ["Glossary", "Index apps", "Index jobs", "Metrics batch_*", "Metrics node_*"]
+    assert counts["added"] == 5
     data = load_catalog()
     assert data["indices"]["jobs"]["fields"]["NODE"]["description"] == "Server of the run"
     assert set(data["metrics"]["tables"]) == {"node_cpu_seconds_total", "node_load1", "batch_jobs_total"}
-    assert data["metrics"]["database"] == "metrics" and data["metrics"]["label_relationships"][0]["label"] == "node"
+    assert data["metrics"]["database"] == "metrics" and "label_relationships" not in data["metrics"] and "checks" not in data      # (0.19.0) nothing reads them
     back = yaml.safe_load(export_catalog())
-    assert back["checks"]["cpu"]["threshold"] == 90 and back["glossary"]["failed job"]
-    assert import_catalog(CATALOG, by="t")["unchanged"] == 7          # importing again changes nothing
+    assert back["glossary"]["failed job"] and "checks" not in back
+    assert import_catalog(CATALOG, by="t")["unchanged"] == 5          # importing again changes nothing
 
 
 def test_entries_are_checked_versioned_and_restorable(clean):
@@ -106,7 +107,7 @@ def test_the_old_single_document_is_migrated_once(clean):
 
     db.session.add(Document(key="catalog", content=CATALOG, updated_by="0.1"))
     db.session.commit()
-    assert migrate_document()["added"] == 7
+    assert migrate_document()["added"] == 5
     assert migrate_document() is None                                           # once
     assert db.session.get(Document, "catalog") is None
     assert any(d.key.startswith("catalog-backup-") for d in db.session.query(Document))
@@ -133,3 +134,38 @@ def test_the_entries_api_is_for_admins(app):
         hist = c.get(f"/supagent/admin/api/entries/{entry['id']}/history").get_json()["versions"]
         assert [v["deleted"] for v in hist] == [True, False]
         assert c.get("/supagent/admin/api/catalog/export").status_code == 200
+
+
+def test_the_date_of_the_records_is_the_one_people_said(clean, world):  # noqa: F811
+    """(0.19.0) time_field was written in the catalog and read by nothing: an index with two dates was counted by the first one."""
+    from superset.extensions import db
+
+    from supagent.knowledge.catalog import save_entry
+    from supagent.knowledge.curated import apply_catalog
+    from supagent.knowledge.learn_indices import time_of, times_told
+    from supagent.models import KObject
+
+    src = world["s_jobs"]
+    o = KObject(source_id=src.id, kind="index", name="parcels", parent="", stats={"time_field": "DELIVERED"})
+    db.session.add_all([o] + [KObject(source_id=src.id, kind="field", name=n, parent="parcels", data_type=t) for n, t in (("DELIVERED", "date"), ("ORDERED", "date"), ("CITY", "keyword"))])
+    db.session.commit()
+    try:
+        save_entry({"title": "Parcels", "classification": "index", "content": "parcels: {time_field: CITY}"}, by="alice")
+        apply_catalog()
+        assert o.stats["time_field"] == "DELIVERED"                                             # no date: refused, the one found stays
+        e = save_entry({"title": "Parcels 2", "classification": "index", "content": "parcels: {time_field: ORDERED}"}, by="alice")
+        apply_catalog()
+        assert (o.stats["time_field"], o.stats["time_field_from"]) == ("ORDERED", "catalog") and e.id
+        assert times_told(src.database_id)["parcels"] == ("ORDERED", "catalog")
+    finally:
+        db.session.query(KObject).filter(KObject.source_id == src.id, KObject.name.in_(("parcels", "DELIVERED", "ORDERED", "CITY"))).delete(synchronize_session=False)
+        db.session.commit()
+    dates = ["CREATED", "event_timestamp", "@timestamp"]
+    for before, told, after in (({}, None, "event_timestamp"), ({"time_field": "CREATED"}, None, "CREATED"), ({"time_field": "GONE"}, None, "event_timestamp"),
+                                ({"time_field": "CREATED"}, ("@timestamp_date", "dataset"), "@timestamp"),
+                                ({"time_field": "CREATED", "time_field_from": "catalog"}, None, "event_timestamp"), ({}, ("NOT_THERE", "dataset"), "event_timestamp")):
+        time_of(before, dates, told)
+        assert before["time_field"] == after, (before, told)
+    none = {"time_field": "GONE"}
+    time_of(none, [], None)
+    assert none == {}

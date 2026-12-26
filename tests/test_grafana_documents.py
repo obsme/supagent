@@ -59,12 +59,12 @@ def lab(R, monkeypatch, ctx):  # noqa: F811
     """A dashboard read as the learning reads it, then its panels as the chat does: read(panel, ...) -> their readings."""
     from superset.extensions import db
 
-    from supagent import tools
+    from supagent import sources as tools
     from supagent.light import cards
 
     es = OpenSearch({"runs-2026.09": DOCS, "audit": DOCS[:30]})
     monkeypatch.setattr(R, "_index_database", lambda pattern: types.SimpleNamespace(id=7))
-    monkeypatch.setattr(R, "_refuse_ruled", lambda d, p: None)
+    monkeypatch.setattr(tools, "refuse_ruled", lambda d, named: None)
     monkeypatch.setattr(tools, "_connection", lambda d, extract=False: es)
     real = db.session.get
     monkeypatch.setattr(db.session, "get", lambda model, ident, **k: types.SimpleNamespace(id=7) if model.__name__ == "Database" else real(model, ident, **k))
@@ -317,20 +317,3 @@ def test_the_documentation_says_what_it_shows(lab):
     assert docs.panel(c) == ("Average of ms in `runs-*` (ms)", "`app`", "red from 9") and ready._source_of(c) == "runs-*"
 
 
-def test_the_full_agent_reads_them_at_a_moment(lab, monkeypatch):
-    from supagent import dashlist, grafana as G
-
-    calm, shown = panel(1, "Runs of the bank", ask("app:bank", [m("max", "ms")]), steps=[("red", 40)]), panel(2, "Runs in PPL of the bank", ask("source=runs", queryType="PPL"))
-    empty = panel(3, "Nobody at the bank", ask("app:nobody"))
-    lab.learn(calm, shown, empty)
-    monkeypatch.setattr(G, "alert_rules", lambda **k: [])
-    out = {x["panel"]: x for x in G.watch(subject="bank", at="2026-09-24T21:00:00Z")["panels"]}
-    x = out["Runs of the bank"]
-    assert x["series"] == [{"name": "maximum of ms", "value": 50.0, "color": "orange", "threshold": "red from 40 (its peak)"}] and x["period"] == "the hour before"
-    assert x["query"] == "max of ms where app:bank" and out["Runs in PPL of the bank"]["value"] == "its query is written in PPL"
-    assert out["Nobody at the bank"]["series"] == [{"name": "number of documents", "value": 0.0}]      # none is an answer
-    from supagent.light import cards
-
-    monkeypatch.setattr(cards, "_grafana_panels", lambda *a: (_ for _ in ()).throw(OSError("connection refused")))
-    assert {x["error"] for x in G.watch(subject="bank", at="now-2h")["panels"]} == {"its server cannot be reached"}
-    assert dashlist.reading("grafana") is not None and G._documents_then([], "now") == []

@@ -104,15 +104,15 @@ def world(ctx, monkeypatch):
     from superset.extensions import db
     from superset.models.core import Database
 
-    from supagent import agent as classic
+    from supagent import common as classic
     from supagent import settings
     from supagent.light import agent as A
     from supagent.light import entities as E
     from supagent.light import finder, reading
     from supagent.models import BoardCard, KObject, Setting, Source
 
-    keys = ("light.enabled", "light.status_boards", "map.show", "map.hide", "map.kinds")
-    settings.set_value("light.enabled", True)
+    keys = ("light.status_boards", "map.show", "map.hide", "map.kinds")
+    pass
     settings.set_value("light.status_boards", ["Grid"])
     db.session.query(BoardCard).delete()
     base = db.session.query(Database).filter(Database.database_name == "map lab").first() or Database(database_name="map lab", sqlalchemy_uri="sqlite://")
@@ -465,15 +465,15 @@ def test_the_metrics_are_read_at_the_tools_own_now(world, monkeypatch):
     import promagg
     from superset.extensions import db
 
-    from supagent import settings, tools
+    from supagent import settings, sources
 
     monkeypatch.setattr(promagg, "connect", lambda **k: types.SimpleNamespace(fixed_now=None))
-    base = types.SimpleNamespace(sqlalchemy_uri_decrypted="promagg://127.0.0.1:9/prometheus", get_extra=lambda: {})
-    assert tools._promagg_connection(base).fixed_now is None      # (a real platform: the clock)
+    base = types.SimpleNamespace(id=0, sqlalchemy_uri_decrypted="promagg://127.0.0.1:9/prometheus", get_extra=lambda: {})
+    assert sources._promagg_connection(base).fixed_now is None      # (a real platform: the clock)
     settings.set_value("agent.now", "2026-09-25T06:00:00")
     db.session.commit()
     try:
-        assert dt.datetime.fromisoformat(tools._promagg_connection(base).fixed_now) == dt.datetime(2026, 9, 25, 6)
+        assert dt.datetime.fromisoformat(sources._promagg_connection(base).fixed_now) == dt.datetime(2026, 9, 25, 6)
     finally:
         settings.set_value("agent.now", "")
         db.session.commit()
@@ -519,7 +519,8 @@ def test_two_kinds_never_share_a_key(ctx):
     ("What runs on srv-001?", "ALPHA"), ("Which applications use POOL_03?", "Used by **applications**: ALPHA 75%, BETA 25%"),
     ("Quelles applications utilisent POOL_03 ?", "Utilisé par **applications** : ALPHA 75 %, BETA 25 %"),
     ("À quelle équipe appartient le job PRICE ?", "risk-ops"), ("What does PRICE wait for?", "Waits for **jobs**: LOAD"),
-    ("How is POOL_03 linked to ALPHA?", "seen together: 75 documents")])
+    ("How is POOL_03 linked to ALPHA?", "seen together: 75 documents"), ("Who uses POOL_03 the most?", "Used by **applications**: ALPHA 75%, BETA 25%"),
+    ("Qui utilise le plus souvent POOL_03 ?", "Utilis\u00e9 par **applications** : ALPHA 75 %")])
 def test_a_question_about_links_is_answered_from_the_map(world, q, has):
     from supagent.light import agent as A
 

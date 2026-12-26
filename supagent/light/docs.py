@@ -1,8 +1,6 @@
 """The documentation of the monitoring, written by code when it is opened (0.14.0).
 
-The full agent writes its Context every night: 18 minutes on a small instance, LLM calls, pages to review, and a page
-that is wrong until the next night. Everything it takes from the map and the dashboards' cards is written here in about a
-second, from what is known at that moment and with the rights of who reads: nothing to build, to store, to review or to
+Everything it takes from the map and the dashboards' cards is written here in about a second, from what is known at that moment and with the rights of who reads: nothing to build, to store, to review or to
 keep up to date. Five parts: the system at a glance, the kinds of things, the dashboards panel by panel, the indices, the
 metrics the dashboards show. Read on the Map page, or as Markdown, Word or PDF."""
 

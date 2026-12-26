@@ -14,7 +14,7 @@ class Refused(Exception):
 
 def install(monkeypatch, tables, refuse=()):
     """Every database of Superset answers from these tables; a statement that names one of `refuse` fails. Returns what was asked."""
-    from supagent import tools
+    from supagent import sources as tools
 
     conn = sqlite3.connect(":memory:", check_same_thread=False, detect_types=sqlite3.PARSE_DECLTYPES)
     for name, (columns, rows) in tables.items():

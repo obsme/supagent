@@ -8,14 +8,13 @@ from __future__ import annotations
 
 import datetime as dt
 import json
-import threading
 import time
 import types
 
 import pytest
 
 from conftest import login
-from test_stop import FakeAgent, _running
+from test_stop import _running  # noqa: F401
 
 
 def _wait(cond, seconds: float = 10.0) -> bool:
@@ -122,36 +121,6 @@ def test_only_live_workers_of_this_broker_reading_the_answers_queue_count(app, n
         assert len(workers._key(long_name)) <= 64 and workers._key(long_name) != workers._key(long_name + "y")
 
 
-def test_the_web_server_answers_a_question_no_worker_started_in_time(app, no_workers, monkeypatch):
-    """auto, a worker alive but busy (or stopped since its heartbeat): the web server that received
-    the question answers it after TAKEOVER_S; when a worker gets it afterwards, it leaves it."""
-    from supagent import runner, tasks
-    from supagent.knowledge import experience, generic
-
-    real_task = tasks.answer_task
-    sent: list = []
-    monkeypatch.setattr(tasks, "answer_task", types.SimpleNamespace(
-        apply_async=lambda args, **kw: sent.append(args) or types.SimpleNamespace(id="task-1")))
-    monkeypatch.setattr(tasks, "workers_alive", lambda: True)
-    monkeypatch.setattr(tasks, "TAKEOVER_S", 0.2)
-    monkeypatch.setattr(generic, "generalize", lambda *a, **k: {})
-    monkeypatch.setattr(experience, "learn_from_answer", lambda *a, **k: None)
-    with app.app_context():
-        _cid, mid = _running()
-        monkeypatch.setattr("supagent.agent.Agent", type("Agent", (FakeAgent,), {"message_id": mid, "stop": False}))
-        assert tasks.dispatch_answer(mid) == "celery" and sent == [[mid]]
-        assert _wait(lambda: _status(mid) == "done")
-        from superset.extensions import db
-
-        from supagent.models import Message
-
-        m = db.session.get(Message, mid)
-        assert (m.content, m.task_id) == ("7 jobs failed.", "task-1")
-        assert real_task.run(mid) is None and runner.run_answer(mid) is False    # the worker, later: nothing
-        db.session.expire_all()
-        assert db.session.get(Message, mid).content == "7 jobs failed."
-
-
 def test_a_question_a_worker_started_is_not_taken_over(app, no_workers, monkeypatch):
     from supagent import runner, tasks
 
@@ -177,43 +146,6 @@ def test_a_question_a_worker_started_is_not_taken_over(app, no_workers, monkeypa
         db.session.commit()
         assert real_runner.run_answer(mid, taking_over=True) is False
         assert _status(mid) == "running"
-
-
-def test_many_processes_starting_the_same_question_answer_it_once(app, monkeypatch):
-    from supagent import runner
-    from supagent.knowledge import experience, generic
-
-    class Slow(FakeAgent):
-        stop = False
-        calls = 0
-
-        def ask(self, question, history=None):
-            type(self).calls += 1
-            time.sleep(0.3)
-            return super().ask(question, history)
-
-    monkeypatch.setattr(generic, "generalize", lambda *a, **k: {})
-    monkeypatch.setattr(experience, "learn_from_answer", lambda *a, **k: None)
-    with app.app_context():
-        _cid, mid = _running()
-    agent = type("Agent", (Slow,), {"message_id": mid})
-    monkeypatch.setattr("supagent.agent.Agent", agent)
-    results: list = []
-    gate = threading.Barrier(4)
-
-    def process():
-        with app.app_context():
-            gate.wait()
-            results.append(runner.run_answer(mid))
-
-    threads = [threading.Thread(target=process) for _ in range(4)]
-    for t in threads:
-        t.start()
-    for t in threads:
-        t.join(30)
-    assert sorted(results) == [False, False, False, True] and agent.calls == 1
-    with app.app_context():
-        assert _status(mid) == "done"
 
 
 def test_without_a_worker_auto_answers_in_the_web_server_at_once(app, no_workers, monkeypatch):
@@ -297,42 +229,3 @@ def test_the_hourly_tick_cleans_the_queue(app, monkeypatch):
     with app.app_context():
         tasks.learn_tick.run()
     assert done == ["queue"]
-
-
-def test_the_settings_page_counts_the_workers(app, no_workers):
-    with app.app_context():
-        _put_heartbeat("celery@host-a")
-        _put_heartbeat("celery@host-b")
-    with app.test_client() as c:
-        login(c, "admin")
-        s = c.get("/supagent/admin/api/status").get_json()
-    assert (s["celery_workers"], s["workers"], s["executor"]) == (True, 2, "auto")
-
-
-def test_a_file_of_an_earlier_answer_is_found_on_another_worker(app, monkeypatch, tmp_path):
-    """An Excel file made by an answer on worker A, mailed by the next answer on worker B."""
-    import os
-
-    from superset.extensions import db
-
-    from supagent import tools
-    from supagent.models import File
-    from supagent.security import acting_as
-
-    monkeypatch.setattr(tools, "_export_dir", lambda: str(tmp_path / "exports"))   # nothing on this host
-    with app.app_context():
-        _cid, mid = _running("alice")
-        db.session.add(File(message_id=mid, name="failed_jobs-a1b2c3.xlsx", mime="application/vnd.ms-excel",
-                            size=4, data=b"PK\x03\x04"))
-        db.session.commit()
-        with acting_as("bob"):                                 # not bob's answer
-            with pytest.raises(tools.ToolError):
-                tools._export_file("failed_jobs-a1b2c3.xlsx", (".xlsx",))
-        with acting_as("alice"):
-            path = tools._export_file("failed_jobs-a1b2c3.xlsx", (".xlsx",))
-            with open(path, "rb") as fh:
-                assert fh.read() == b"PK\x03\x04"
-            os.remove(path)
-            assert tools._export_file("a1b2c3", (".xlsx",)).endswith("failed_jobs-a1b2c3.xlsx")   # by its id
-            with pytest.raises(tools.ToolError):
-                tools._export_file("a1b2c3", (".png",))            # not a picture

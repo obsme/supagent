@@ -5,42 +5,7 @@ from __future__ import annotations
 
 import json
 
-from test_doc_page_remove_09091 import PAGES, _blocks, _site
-
-
-def test_several_pages_removed_at_once(ctx, monkeypatch):
-    from superset.extensions import db
-
-    from supagent.knowledge import docs as D
-    from supagent.models import Doc, KFact, KUnit
-
-    _site(monkeypatch)
-    doc = Doc(kind="url", url="https://wiki.example.com/ops/a", max_pages=10)
-    db.session.add(doc)
-    db.session.commit()
-    try:
-        assert D.refresh(doc)["pages"] == 4
-        for p in doc.pages:
-            u = KUnit(doc_id=doc.id, ukey=p["url"], kind="page", title=p["title"], url=p["url"])
-            db.session.add(u)
-            db.session.flush()
-            db.session.add(KFact(unit_id=u.id, subject=p["title"], verb="mentions", obj="x", source="rules"))
-        db.session.commit()
-        out = D.exclude_pages(doc, "admin", [{"url": "https://wiki.example.com/ops/b"},
-                                             {"url": "https://wiki.example.com/ops/d"},
-                                             {"url": "https://wiki.example.com/ops/zz"}])
-        db.session.commit()
-        assert [r["title"] for r in out["removed"]] == ["Bravo", "Delta"] and out["missing"] == ["https://wiki.example.com/ops/zz"]
-        assert out["pages"] == 2 and out["units"] == 2 and out["facts"] == 2
-        assert [p["title"] for p in doc.pages] == ["Alpha", "Charlie"] and "QZX_RELAY" not in doc.content
-        assert [b.split("\n")[0] for b in _blocks(doc)] == ["# Alpha", "# Charlie"]
-        assert sorted(e["key"] for e in D.excluded_pages(doc)) == ["url:https://wiki.example.com/ops/b",
-                                                                   "url:https://wiki.example.com/ops/d"]
-        assert D.refresh(doc)["pages"] == 2                       # never read again
-    finally:
-        db.session.query(KUnit).filter(KUnit.doc_id == doc.id).delete(synchronize_session=False)
-        db.session.delete(doc)
-        db.session.commit()
+from test_doc_page_remove_09091 import _site  # noqa: F401
 
 
 def test_the_pages_route_takes_a_list(app, monkeypatch):
@@ -282,46 +247,3 @@ def test_a_host_reads_back_its_own_history(ctx):
         db.session.commit()
 
 
-def test_a_long_query_is_kept_whole_for_helpful(app):
-    """(0.10.11.2) The steps are stored whole: Helpful keeps the answer's SQL as an example, whatever its length (the
-    page gets a cut copy)."""
-    from superset.extensions import db, security_manager as sm
-
-    from conftest import login
-    from supagent.models import Conversation, Example, Message
-    from supagent.pagekeep import ARGS_CHARS
-    from supagent.runner import _steps_for_page
-
-    sql = "SELECT app, COUNT(*) AS n FROM jobs WHERE " + " OR ".join(f"name = 'job-{i:05d}'" for i in range(400)) + " GROUP BY app"
-    assert len(sql) > 5000
-    trace = [{"tool": "execute_sql", "status": "done", "seconds": 1.0, "result": "{}",
-              "args": {"request": {"sql": sql, "database_id": 1}}}]
-    steps = _steps_for_page(trace)
-    assert steps[0]["args"]["request"]["sql"] == sql                      # stored whole
-    with app.app_context():
-        u = sm.find_user(username="alice")
-        conv = Conversation(user_id=u.id, title="jobs per application")
-        db.session.add(conv)
-        db.session.flush()
-        db.session.add(Message(conversation_id=conv.id, role="user", content="How many jobs per application?", status="done"))
-        m = Message(conversation_id=conv.id, role="assistant", status="done", content="7 and 5.", steps=steps,
-                    results=[])
-        db.session.add(m)
-        db.session.commit()
-        cid, mid = conv.id, m.id
-        db.session.remove()
-    try:
-        with app.test_client() as c:
-            login(c, "alice")
-            page = c.get(f"/supagent/api/messages/{mid}").get_json()
-            assert len(json.dumps(page["steps"][0]["args"])) <= ARGS_CHARS + 50      # the page's copy: cut
-            assert c.post(f"/supagent/api/messages/{mid}/feedback", json={"value": 1}).get_json()["example_kept"]
-        with app.app_context():
-            assert db.session.query(Example).filter_by(message_id=mid).one().sql == sql   # the example: whole
-    finally:
-        with app.app_context():
-            db.session.query(Example).filter_by(message_id=mid).delete(synchronize_session=False)
-            db.session.query(Message).filter(Message.conversation_id == cid).delete(synchronize_session=False)
-            db.session.query(Conversation).filter(Conversation.id == cid).delete(synchronize_session=False)
-            db.session.commit()
-            db.session.remove()

@@ -18,9 +18,10 @@ from typing import Any
 
 from superset import db
 
-from supagent.knowledge.resolve import norm
-from supagent.light import NAMES, say, setting
+from supagent.knowledge.words import norm
+from supagent.light import NAMES, finder, say, setting
 from supagent.light import window as W
+from supagent.light.reading import first_of
 
 log = logging.getLogger(__name__)
 TICK = "reports.tick"
@@ -30,6 +31,10 @@ SCHEDULES = re.compile(r"\b(?:send|schedule|every|each|set up|setup|create|prepa
                        r"planifie[rz]?|cree[rz]?|prepare[rz]?)\b|\b(?:at|a)\s+\d{1,2}\s?(?:h|:|\.|am|pm|$)")
 LISTS = re.compile(r"\b(?:my|which|what|list|show|mes|quels|liste[rz]?|voir)\b[^?.]{0,20}\b(?:reports|rapports)\b|"
                    r"\b(?:do i have|have i|ai[- ]je)\b[^?.]{0,20}\b(?:reports?|rapports?)\b")
+OF_A_LIST = set("""my which what list show me all the are is there of do have get receive did any your you can please daily weekly scheduled planned active current every day week morning set up
+report reports rapport rapports mes quels quelles sont les des la le liste lister listez voir montre montrez moi tous ai je est ce que qui recois planifies programmes quotidiens actifs chaque jour matin
+now for and in on to we us our ont nous nos avons""".split())
+OF_THE_DATA = re.compile(r"\b(?:late|delayed|missing|missed|failed|failing|broken|wrong|en retard|manquants?|echoues?)\b")
 RECURS = re.compile(r"\b(?:every|each|chaque|tous les|toutes les)\s+(?:single\s+)?(?:day|morning|evening|night|weekday|working day|week|"
                     r"(?:mon|tues|wednes|thurs|fri|satur|sun)day|jours?|matins?|soirs?|semaines?|jours? ouvres?|lundis?|mardis?|mercredis?|"
                     r"jeudis?|vendredis?|samedis?|dimanches?)\b|\b(?:daily|weekly|quotidien\w*|journalier\w*|hebdomadaire\w*)\b")
@@ -39,7 +44,7 @@ SENDS = re.compile(r"\b(?:send|e-?mail|mail|tell|give|notify|brief|schedule|prog
                    r"prevenez|programme[rz]?|planifie[rz]?|resume[rz]?|summari[sz]e)\b")
 STATUS = re.compile(r"\b(?:production|prod|status|state|statut|etat|health|sante|dashboards?|tableaux? de bord)\b")
 PAST = re.compile(r"\b(?:last|past|previous|yesterday|derniers?|dernieres?|hier|passee?)\b")
-QUESTION = re.compile(r"^\W*(?:why|how|what|when|which|who|where|is|are|does|did|pourquoi|comment|combien|quand|quels?|quelles?|qui|est[- ]ce)\b")
+QUESTION = re.compile(r"^\W*(?:why|how|what|when|which|who|where|is|are|was|were|has|have|does|did|pourquoi|comment|combien|quand|quels?|quelles?|qui|est[- ]ce)\b")
 AT_ONCE = re.compile(r"\b(?:now|maintenant|right away|tout de suite|immediately)\b")
 # a report asked for, and not the word in a question on data ("duration of the report jobs")
 WANTED = re.compile(r"^\W*(?:(?:please|can you|could you|i want|i need|i would like|je veux|je voudrais|peux[- ]tu|un|une|the|le|a|my|mon)\s+)*"
@@ -90,7 +95,7 @@ def days_of(plain: str) -> list[int]:
 
 def from_chat(username: str, q: str, french: bool, agent: Any) -> str | None:
     """What a sentence about a report asks: one now, one every day, the list, no more. None: not about a report."""
-    plain = norm(q)
+    plain = re.sub(r"\bpar rapport (?=a|au|aux|avec)\b", " ", norm(q))      # ("par rapport a la semaine derniere ?": compared with, no report)
     wish = intent(plain)
     if wish is None:
         return None
@@ -99,6 +104,8 @@ def from_chat(username: str, q: str, french: bool, agent: Any) -> str | None:
     if wish == "stop":
         return _stop(mine, plain, french)
     if wish == "list":
+        if not mine and not _MINE.search(plain) and finder.stem("reports") in finder.index().subjects:
+            return None                                        # (0.19.1) "show me the reports", nobody has one here, and an index holds the reports of the platform
         return _list(mine, french)
     if wish == "too often":
         return ("Un rapport arrive au plus une fois par jour, les jours choisis. Demandez par exemple « envoie-moi le rapport de production "
@@ -107,6 +114,8 @@ def from_chat(username: str, q: str, french: bool, agent: Any) -> str | None:
     if wish == "schedule":
         return _create(user_id, plain, french, agent)
     boards, unknown = _named(plain, agent)
+    if unknown and _of_the_data(unknown, agent):
+        return None                                        # (0.19.0) "a summary of the failed jobs today": the jobs are asked, no dashboard
     if unknown:
         return _not_known(unknown, french, agent)
     said = compose(agent, boards or (mine[0].boards if len(mine) == 1 else None), french, period=W.read(q, agent.now, french))
@@ -116,18 +125,23 @@ def from_chat(username: str, q: str, french: bool, agent: Any) -> str | None:
     return said
 
 
+_MINE = re.compile(r"\b(?:my|mine|scheduled|planned|you send|do i (?:have|get|receive)|mes|planifies|programmes)\b")
+
+
 def intent(plain: str) -> str | None:
     """What a sentence (already plain: no accent, small letters) wants of the reports: "stop", "list", "schedule", "now",
     "too often" (every hour), or None: it is a question on the data."""
     named, recurs = bool(ASKS.search(plain)), bool(RECURS.search(plain))
     often = bool(TOO_OFTEN.search(plain))
+    if (m := WANTED.search(plain)) and OF_THE_DATA.search(re.split(r"\b(?:reports?|rapports?|bilan|synthese|summary)\b", m.group(0))[0]):
+        return None                                        # (0.19.0) "late reports by desk": reports of the data, none that is made here
     if not named:                                          # "send me the production status every day at 8:15"
         about = STATUS.search(plain) and SENDS.search(plain) and not PAST.search(plain)
         return "schedule" if recurs and about else "too often" if often and about else None
     if STOPS.search(plain):
         return "stop"
-    if LISTS.search(plain) and time_of(plain) is None:
-        return "list"
+    if LISTS.search(plain) and time_of(plain) is None:       # (0.19.0) and nothing more is asked: "which reports were late?" is a question on the data
+        return None if set(re.findall(r"[a-z]{2,}", plain)) - OF_A_LIST else "list"
     if often and (WANTED.search(plain) or SENDS.search(plain)):
         return "too often"
     if QUESTION.match(plain):
@@ -174,6 +188,14 @@ def _named(plain: str, agent: Any) -> tuple[list[dict[str, str]], str]:
             hits = [h for h in found if h.share > 0.99]
             unknown = "" if hits else " ".join(said)
     return [{"system": h.system, "board": h.board, "title": h.name} for h in hits[:6]], unknown
+
+
+def _of_the_data(words: str, agent: Any) -> bool:
+    """A metric, an index or a field that this person may read has one of these words in its name, or as its value."""
+    from supagent.light import finder
+
+    ix = finder.index()
+    return bool(ix.search([finder.stem(w) for w in words.split()], ("metric", "index", "field"), agent.sources(), 1) or ix.places(words, agent.sources()))
 
 
 def _not_known(words: str, french: bool, agent: Any) -> str:
@@ -243,9 +265,9 @@ def _address(user_id: int) -> str | None:
         return None
     address = str(getattr(security_manager.get_user_by_id(user_id), "email", "") or "").strip()
     try:
-        from supagent.tools import _check_recipients
+        from supagent.files import check_recipients
 
-        _check_recipients([address])
+        check_recipients([address])
         return address
     except Exception:  # pylint: disable=broad-except   (no address, a domain that is not allowed)
         return None
@@ -315,7 +337,7 @@ def compose(agent: Any, boards: list[dict[str, str]] | None, french: bool, befor
 
     agent.french = french
     if not hasattr(agent, "now"):
-        from supagent.agent import now
+        from supagent.common import now
 
         agent.now = now()
     pairs = [(b["system"], b["board"]) for b in boards or [] if agent.may_open(b["system"], b["board"])] or \
@@ -335,14 +357,8 @@ def compose(agent: Any, boards: list[dict[str, str]] | None, french: bool, befor
     d = agent.now
     day = f"{DAY_NAMES[d.weekday()][1]} {d.day} {MONTHS_FR[d.month - 1]} {d.year}" if french else f"{d:%A} {d.day} {d:%B %Y}"
     head = f"**{'Rapport de production' if french else 'Production report'}, {day}** · {say.period(target.window, french)}"
-    if not known:
-        state = agent._say("no_values") + "."
-    elif odd:
-        state = agent._say("attention" if len(odd) > 1 else "attention_1", k=len(odd), n=len(known)) + "."
-    else:
-        lost = say.not_read(readings)
-        state = (agent._say("some_normal", n=len(known), lost=lost) if lost >= len(known) else agent._say("all_normal", n=len(known))) + "."
-    points = [say.point(r, x, french) for r in sorted(odd, key=lambda r: say.RANK[r.state]) for x in r.lines if say._odd(x)][:10]
+    state = say.headline(readings, None, french)              # (0.19.0) the same sentence as in the chat
+    points = [say.point(r, x, french) for r in say.worst_first(odd) for x in r.lines if say._odd(x)][:10]
     figures = ("**Chiffres inhabituels**\n\n" if french else "**Unusual figures**\n\n") + "\n".join(f"- {p}" for p in points) if points else ""
     same = say.together(readings)
     tail = [x for x in (_changes(keys, before, french), _by_board(readings, french), figures,
@@ -377,7 +393,7 @@ def _changes(keys: list[str], before: list[str] | None, french: bool) -> str:
         return ("Depuis le dernier rapport : rien de nouveau." if french else "Since the last report: nothing new.") if keys else ""
 
     def some(items: list[str]) -> str:
-        return ", ".join(items[:5]) + (f" (+{len(items) - 5})" if len(items) > 5 else "")
+        return first_of(items, 5, french)
 
     parts = [f"{'nouveau' if french else 'new'}: {some(new)}"] if new else []
     parts += [f"{'terminé' if french else 'over'}: {some(over)}"] if over else []
@@ -396,8 +412,7 @@ def _by_board(readings: list[Any], french: bool) -> str:
         name = f"[{title.replace('|', '/')}]({link})" if link else title.replace("|", "/")
         state = ("non lu" if french else "not read") if not read else ("normal" if not odd else
                  f"{len(odd)} {'inhabituel(s) sur' if french else 'unusual of'} {len(read)}")
-        rows.append(f"| {name} ({NAMES.get(system, system)}) | {state} | {', '.join(r.title.replace('|', '/') for r in odd[:4]) or '-'}"
-                    f"{f' (+{len(odd) - 4})' if len(odd) > 4 else ''} |")
+        rows.append(f"| {name} ({NAMES.get(system, system)}) | {state} | {first_of([r.title.replace('|', '/') for r in odd], 4, french) or '-'} |")
     return "\n".join(rows)
 
 
@@ -470,20 +485,26 @@ def after(report_id: int, message_id: int) -> None:
         try:
             from superset.extensions import security_manager
 
+            from supagent.files import send_email
             from supagent.security import acting_as
-            from supagent.tools import send_email
 
-            fn = getattr(send_email, "fn", send_email)
             with acting_as(security_manager.get_user_by_id(r.user_id).username):
-                sent = fn([r.email], f"{r.title}, {dt.date.today():%d/%m/%Y}", _absolute(m.content or ""))
-            if sent.get("error"):
-                raise RuntimeError(sent["error"])
+                send_email([r.email], f"{r.title}, {dt.date.today():%d/%m/%Y}", _absolute(m.content or ""))
         except Exception as ex:  # pylint: disable=broad-except   (the report is in the chat; the page says why no e-mail)
             db.session.rollback()
             r = db.session.get(Report, report_id)
             r.last_error = f"not sent by e-mail: {str(ex)[:400]}"
             db.session.commit()
             log.warning("supagent: report %s: %s", report_id, r.last_error)
+
+
+def lost(conversation_id: int) -> None:
+    """(0.19.0) The process that made a report died, and there is no time left to make it again: the page says so."""
+    from supagent.models import Report
+
+    db.session.query(Report).filter(Report.conversation_id == conversation_id, Report.last_status == "running").update(
+        {"last_status": "error", "last_error": "the process that made it was stopped"}, synchronize_session=False)
+    db.session.commit()
 
 
 def _absolute(text: str) -> str:
@@ -510,7 +531,7 @@ def tick(now: dt.datetime | None = None) -> list[int]:
     from supagent.models import Report
 
     seen()
-    if not setting("reports.enabled", True) or not setting("light.enabled", True):
+    if not setting("reports.enabled", True):
         return []
     now = now or dt.datetime.now()
     today, out = now.date().isoformat(), []

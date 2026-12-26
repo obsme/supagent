@@ -19,16 +19,6 @@ def test_a_range_with_a_step_and_a_huge_range():
     assert _expand("db-[a:c]") == ["db-a", "db-b", "db-c"]
 
 
-def test_a_plays_hosts_with_a_range_and_vars_files_as_one_string():
-    from supagent.knowledge.projects import _ini_inventory, _places, _plays
-
-    inv = _ini_inventory("inventory/hosts", "[web]\nweb[0:3]\n")
-    assert inv is not None and _places("web[0:1]", inv)        # (split at ":" before: placed nowhere)
-    plays = _plays({"path": "site.yml", "text": "- hosts: web\n  vars_files: vars/main.yml\n  roles: [nginx]\n",
-                    "kind": "ansible"})
-    assert not plays or plays[0]["vars_files"] in ([], ["vars/main.yml"])   # never one letter a file
-
-
 def test_a_repository_pages_first_heading_at_once(ctx):
     import time
 

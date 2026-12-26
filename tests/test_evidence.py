@@ -87,8 +87,8 @@ def web(world):  # noqa: F811
     add("index", "web", time_field="@timestamp", docs=500)
     for f, v in (("HOST", LAPTOPS), ("CUSTOMER", ["acme-1", "globex-2", "initech-3"])):
         add("field", f, "web", values=v, cardinality=len(v))
-    db.session.add(Chunk(ref="note:9901#1", kind="note", title="Pools", scope="team", text="POOL_03 is served by srv-003 and SRV-004; payments use it."))
-    db.session.add(Chunk(ref="note:9902#1", kind="note", title="Pools", scope="team", text="POOL_03 again, unknown reasons."))
+    db.session.add(Chunk(ref="note:9901#1", kind="teamnote", title="Pools", scope="team", text="POOL_03 is served by srv-003 and SRV-004; payments use it."))
+    db.session.add(Chunk(ref="note:9902#1", kind="teamnote", title="Pools", scope="team", text="POOL_03 again, unknown reasons."))
     db.session.commit()
     world["rows"].update({("web", "CUSTOMER"): [("acme-1", 9.0)], ("web", "HOST"): [("laptop-3", 9.0)]})
     E._STATE.update(atlas=None, checked=0.0)

@@ -1,4 +1,4 @@
-"""What the team wrote, for the light chat: the wiki page added in Teach, the uploaded documents, the catalog.
+"""What the team wrote, for the chat: the wiki page added in Teach, the uploaded documents, the glossary, the guides, the notes.
 
 A passage is given to the LLM only when it names what the question or the unusual figures name ("PRICE_REQUEST"), or
 most of the question's own words; two or three short passages, never the page. It says what things are and whom to call:
@@ -13,11 +13,12 @@ from dataclasses import dataclass
 import sqlalchemy as sa
 from superset import db
 
-from supagent.knowledge.resolve import norm
+from supagent.knowledge.words import norm
+from supagent.models import Chunk
 
 log = logging.getLogger(__name__)
 PASSAGE, MOST, CANDIDATES = 420, 3, 300
-KINDS = ("doc", "glossary", "note")
+KINDS = ("doc", "glossary", "guide", "teamnote")               # (0.19.0) the guides and the notes had lost their place: "note" is no kind since 0.8
 # PRICE_REQUEST, srv-003, ab3web002 (whole: cut after its first number, it was the name of every server of a site), POOL12, RISK
 NAME = re.compile(r"(?<![A-Za-z0-9])(?:[A-Za-z0-9]+(?:[_.:/-][A-Za-z0-9]+)+|[A-Za-z]+\d[A-Za-z0-9]*|[A-Z]{2,}(?![a-z]))")
 
@@ -53,9 +54,22 @@ def _cut(text: str, wanted: list[str], whole: bool = False) -> tuple[str, int]:
     return out[:PASSAGE] + ("…" if len(out) > PASSAGE else ""), len(found)
 
 
-def find(names: list[str], words: list[str], most: int = MOST) -> list[Passage]:
-    """The passages that name one of `names`, or hold at least two of the question's own `words` and most of them."""
-    from supagent.models import Chunk, Doc
+def _seen_by_me(own: bool) -> sa.sql.ColumnElement:
+    """The pieces of the whole team; `own`: with the notes of the person who asks and of their groups."""
+    if not own:
+        return Chunk.scope == "team"
+    from flask import g
+
+    from supagent.security import group_scopes
+
+    me = getattr(getattr(g, "user", None), "id", None)
+    return sa.or_(Chunk.scope == "team", sa.and_(Chunk.scope == "user", Chunk.user_id == (me or -1)), Chunk.scope.in_(group_scopes() or ["-"]))
+
+
+def find(names: list[str], words: list[str], most: int = MOST, own: bool = False) -> list[Passage]:
+    """The passages that name one of `names`, or hold at least two of the question's own `words` and most of them. `own`: the notes of the
+    person who asks too (never for what several people are shown: the map, the documentation)."""
+    from supagent.models import Doc
 
     names = [norm(n) for n in dict.fromkeys(names) if len(n) > 2][:12]
     words = [w for w in dict.fromkeys(words) if len(w) > 3][:8]
@@ -65,7 +79,7 @@ def find(names: list[str], words: list[str], most: int = MOST) -> list[Passage]:
         some = [Chunk.text.ilike("%" + _like(w) + "%", escape="\\") for w in names] + \
             ([sa.and_(*[Chunk.text.ilike("%" + _like(w) + "%", escape="\\") for w in pair]) for pair in _pairs(words)])
         rows = db.session.query(Chunk.ref, Chunk.title, Chunk.text).filter(
-            Chunk.kind.in_(KINDS), Chunk.scope == "team", sa.or_(*some)).limit(CANDIDATES).all()
+            Chunk.kind.in_(KINDS), _seen_by_me(own), sa.or_(*some)).limit(CANDIDATES).all()
         docs = {str(i): (t, u) for i, t, u in db.session.query(Doc.id, Doc.title, Doc.url).filter(Doc.enabled.is_(True))}
     except Exception:  # pylint: disable=broad-except   (the figures are answered without it)
         db.session.rollback()

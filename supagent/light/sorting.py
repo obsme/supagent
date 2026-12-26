@@ -118,7 +118,7 @@ def told() -> Told:
 def _of_code(out: Told) -> None:
     """The services of the compose files and of Kubernetes, the roles of Ansible: components, never servers."""
     from supagent.knowledge.docs import reader_of
-    from supagent.knowledge.understand import units_of
+    from supagent.knowledge.index import units_of
     from supagent.models import Doc
 
     for d in db.session.query(Doc).filter(Doc.enabled.is_(True), Doc.content.isnot(None)).order_by(Doc.id):

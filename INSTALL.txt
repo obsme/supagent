@@ -1,68 +1,42 @@
-supagent 0.18.0 - the AI agent inside Apache Superset
-=====================================================
+supagent 0.19.1 - ask your monitoring, inside Apache Superset
+=============================================================
 
 What is in this folder
-  supagent-0.18.0-py3-none-any.whl     the package for Superset 6.1 (pure Python; nothing else to install)
-  START-HERE.md                       this file on one page: begin there
-  USER-GUIDE.md                       how to use it every day: the chat, the map, the reports
-  LLM-INPUT-GUIDE.md                  what the LLM is given, and how to keep it small with 100,000 metrics
-  supagent-guide.html, .pdf           the reference of every part (README.md)
-  supagent-user-guide.html, .pdf      USER-GUIDE.md to print or to open without a Markdown reader
-  catalog.example.yaml                an example catalog, to adapt
-  grafana-wheels/                     mcp and what it needs beyond Superset 6.1 (Grafana, without internet)
-  SHA256SUMS                          checksums
+  supagent-0.19.1-py3-none-any.whl     the package for Superset 6.1 (pure Python; nothing else to install)
+  START-HERE.md                        this file on one page: begin there
+  USER-GUIDE.md                        how to use it every day, and the administrator's part
+  SETTINGS.md                          every setting and its default
+  LLM-INPUT-GUIDE.md                   what the LLM is given, and how to keep it small with 100,000 metrics
+  catalog.example.yaml                 an example catalog, to adapt
+  grafana-wheels/                      mcp and what it needs beyond Superset 6.1 (Grafana, without internet)
+  SHA256SUMS                           checksums
 
 After any step, superset supagent check says what works, what is missing and what to do.
 
-Upgrading? From 0.14.x: pip install this wheel on every host, superset supagent init once (tables v24), restart: "From 0.17.0 to 0.18.0", "From 0.16.1 to 0.17.0", "From 0.16.0 to 0.16.1", "From 0.15.0 to 0.16.0" and "From 0.14.4 to 0.15.0" below, and from 0.14.0 to 0.14.3 "From 0.14.2 to 0.14.4" too (Learn now once). From 0.13.x: pip install this wheel on every host, run superset supagent init once (tables v23), restart:
-"From 0.13 to 0.14" below. From 0.12.2: the same, and "From 0.12.2 to 0.13.0" below. THE LIGHT MODE IS ON AFTER IT. From 0.12.1: the same, and "From 0.12.1 to
-0.12.2" below. From 0.12.0: the same, and "From 0.12.0 to 0.12.1" below. From 0.11.9: the same, run superset supagent init once, and "From 0.11.9 to 0.12.0" below. From 0.11.8.3, 0.11.8.2, 0.11.8.1, 0.11.8, 0.11.7, 0.11.6.1, 0.11.6 or 0.11.5: the same, and the sections below. From 0.11.4: the same, and "From 0.11.4 to 0.11.5" below. From 0.11.3: the same, and "From 0.11.3 to 0.11.4" below. From 0.11.1.1: the same, and "From 0.11.1.1 to 0.11.3" below. From 0.11.1: the same, and "From 0.11.1 to 0.11.1.1" below. From 0.11.0: the same, and "From 0.11.0 to 0.11.1" below. From 0.10.12.1: the same, and "From 0.10.12.1 to 0.11.0" below. From 0.10.12: the same, and "From 0.10.12 to 0.10.12.1" below. From 0.10.11.2: the same, and "From 0.10.11.2 to 0.10.12" below. From 0.10.11.1: the same, and "From 0.10.11.1 to 0.10.11.2" below. From 0.10.11: the
-same, and "From 0.10.11 to 0.10.11.1" below. From 0.10.10: the
-same, and "From 0.10.10 to 0.10.11" below. From 0.10.9.2: pip install
-this wheel on every host, run superset supagent init (tables v20), restart: "From 0.10.9.2 to 0.10.10" and
-the sections after it below. From 0.10.9.1: the same, and "From 0.10.9.1 to 0.10.9.2" below. From 0.10.9: the same, and "From 0.10.9 to 0.10.9.1" below. From 0.10.8.1: the same (osagg 0.2.15 or 0.2.16), and "From 0.10.8.1 to 0.10.9" below. From 0.10.8: the same with osagg 0.2.15, and "From 0.10.8 to 0.10.8.1" below. From 0.10.7: the same, and "From 0.10.7 to 0.10.8" below. From 0.10.6.2, 0.10.6.1 or 0.10.6: the same, and "From 0.10.6.2 to 0.10.7" below (and "From 0.10.6.1 to
-0.10.6.2", "From 0.10.6 to 0.10.6.1" for what they brought, in this wheel too). From 0.10.0: pip install this wheel on every host,
-superset supagent init once (no table changes: v18), restart: "From 0.10.0 to 0.10.6" below (0.10.4 and 0.10.5 were not released: "What 0.10.5 brings" and "What 0.10.4 brings" too). From 0.9.6.9,
-0.9.6.8, ... 0.9.6.1 or 0.9.6: pip install this wheel on every host, superset supagent init once (tables v17 to v18:
-two new tables, nothing else changes), restart: "From 0.9.6.x to 0.10.6" below, and the sections after it for what
-each 0.9.6.x after yours brought (in this wheel too, nothing more to run). From 0.9.4, 0.9.2, 0.9.1 or 0.9.0: pip
-install this wheel on every host, superset supagent init once (schema 15 to 18: new nullable columns; "part of"
-becomes links of the System map; the roles AI Admin, AI Editor, AI Viewer; the two tables of 0.10), restart: "From
-0.9 to 0.9.6" and "From 0.9.6.x to 0.10.6" below say what changes and how to go back. From 0.8.x: pip install this
-wheel on every host, superset supagent init once (schema 14 to 18), restart ("From 0.8 to 0.9.0" and the sections
-after it). From 0.7.0 or 0.7.1: "Upgrade from 0.7 to 0.8.0" below (with this wheel: schema 13 to 18). From 0.6.0:
-the same steps (init then goes from schema 9 to 18). From 0.5.4: the steps of "Upgrade from 0.5.4 to 0.6.0" with
-this wheel (schema 7 to 18). Steps 1-8 are for a new install.
+  A new installation: steps 1 to 6. The others are optional.
+  An upgrade, from any version: "Upgrade" below. Read "The full agent is gone" there first.
 
-A new Superset 6.1.0 installed from PyPI (tested 2 Oct 2026, on an empty PostgreSQL database owned by an ordinary
-role): three packages must be pinned, or Superset itself does not start (none is about supagent):
-   $PY -m pip install "apache-superset==6.1.0" "flask-caching==2.3.1" "flask-limiter<4" cachetools
-   - Flask-Caching 2.5: SupersetMetastoreCache.__init__() got an unexpected keyword argument ...
-   - Flask-Limiter 4 no longer brings "rich", which Superset's command line imports (superset db upgrade fails)
-   - "cachetools" is imported by Superset (db_engine_specs/aws_iam.py) and no longer comes with its dependencies
-     (the login page shows an error)
-   Then Superset's own steps (superset db upgrade, superset fab create-admin, superset init), then step 1 below.
 
-1. Install in Superset's virtualenv (pip only)
+A NEW INSTALLATION
+==================
+
+1. Install in Superset's virtualenv, on every Superset host (web servers, workers, beat)
 
    PY=$(head -1 "$(command -v superset)" | sed 's/^#!//')
-   $PY -m pip install supagent-0.18.0-py3-none-any.whl
-   Superset 6.1: nothing else is needed (offline too).
+   $PY -m pip install supagent-0.19.1-py3-none-any.whl
 
-2. Register it: one line in superset_config.py (no logic)
+2. Register it: one line in superset_config.py
 
    from supagent import init_app as FLASK_APP_MUTATOR
 
    (already a FLASK_APP_MUTATOR?  import supagent; FLASK_APP_MUTATOR = supagent.chain(yours))
 
-3. Tables, permissions, roles
+3. Tables, permissions, roles: once, on one host
 
    superset supagent init                        (--viewer-data all: the role AI Viewer reads every database)
    superset supagent grant <user> [<user>...] --role viewer|editor|admin    (or the roles in Superset's user list)
-   AI Admin: everything (Superset's Admin and supagent's settings). AI Editor: charts, dashboards, datasets explored,
-   SQL Lab, the knowledge written; no settings, no deletion. AI Viewer: reads and chats, changes nothing; its data
-   as Superset gives it (a role or a group per team, or --viewer-data all). The role "AI Agent" of earlier versions
-   is kept as it was (--role agent). Teams: Superset's groups; a note or a memory can be for a group's members.
+   AI Viewer: asks, changes nothing. AI Editor: teaches and corrects too. AI Admin: the settings too. What a person can read
+   stays what Superset gives them.
 
 4. The LLM (or in Superset: Settings -> Chat settings)
 
@@ -79,20 +53,17 @@ role): three packages must be pinned, or Superset itself does not start (none is
      --set llm.ca_bundle=/path/company-ca.pem
    a fixed token instead:  --set llm.auth=token --set llm.token=<token>
    no authentication:      --set llm.auth=none
-   check:                  superset supagent test-llm
+   check:                  superset supagent test-llm      (on a web host and on a worker host: the same files must be there)
 
    search by meaning (optional; without it the search uses words only):
    superset supagent settings --set embed.model=bge-m3
-     (the same gateway and authentication as the LLM; another endpoint: --set embed.base_url=...;
-      give the model name exactly as the gateway lists it, e.g. GET <llm.base_url>/models)
-   The vectors are kept in Superset's database (no extension needed), or in the knowledge store (step 8),
-   or in a Qdrant server:
-     --set search.vector_store=qdrant --set qdrant.url=http://<qdrant>:6333 [--set qdrant.api_key=...]
+     (the same gateway and authentication as the LLM; another address: --set embed.base_url=...; the model's name exactly as the
+      gateway lists it)
 
-5. Restart the web server, the Celery workers and Celery beat.
+5. Restart the web server, the Celery workers and Celery beat
 
-   No workers yet, and no Redis? Superset's own database can be Celery's queue. In
-   superset_config.py, after the SQLALCHEMY_DATABASE_URI line (Superset's other defaults kept):
+   No workers yet, and no Redis? Superset's own database can be Celery's queue. In superset_config.py, after the
+   SQLALCHEMY_DATABASE_URI line (Superset's other defaults kept):
 
      from superset.config import CeleryConfig as SupersetCeleryConfig
 
@@ -102,1293 +73,98 @@ role): three packages must be pinned, or Superset itself does not start (none is
 
      CELERY_CONFIG = CeleryConfig
 
-   Then, with the celery of Superset's virtualenv, the same SUPERSET_CONFIG_PATH and the same
-   environment as the web server (as services, Restart=always), and restart the web server:
+   Then, with the celery of Superset's virtualenv, the same SUPERSET_CONFIG_PATH and the same environment as the web server
+   (as services, Restart=always), and restart the web server:
 
      celery --app=superset.tasks.celery_app:app worker --pool=prefork -O fair -c 4 --loglevel=INFO
      celery --app=superset.tasks.celery_app:app beat --pidfile= -s /path/to/celerybeat-schedule --loglevel=INFO
 
-   Workers on any number of hosts, ONE beat for all of them, the same supagent version everywhere.
-   agent.executor = auto (default): questions go to the workers while one is alive (their
-   heartbeat), each answered once; with no worker, or none free within 15 s, the web server
-   answers. Settings -> Chat settings shows "Celery workers answer (N)". Delivered queue
-   messages are deleted after agent.queue_keep_days (90) days.
+   Workers on any number of hosts, ONE beat for all of them, the same supagent version everywhere. agent.executor = auto (the
+   default): a question goes to a worker while one is alive; with none, or none free within 15 seconds, the web server answers.
+   Delivered messages of a queue in a database are deleted after agent.queue_keep_days (90) days.
 
-6. Learn now (then every day at learn.hour, 02:00 by default, through Celery beat)
+6. Learn, once (then it runs every day at learn.hour, 2 by default, through beat)
 
-   superset supagent import-catalog catalog.yaml       (optional, recommended)
-   superset supagent learn
+   superset supagent learn                     (or Settings -> Daily learning -> Learn now)
 
-   What today's run would do, without reading any data (objects, requests, minutes):
-   superset supagent learn --plan
-
-   One run per day. It is gentle: at most learn.max_requests_per_minute (60) requests per
-   minute per database, one at a time, statistics of each metric or index refreshed every
-   learn.profile_every_days (7) days, the database left for the day after
-   learn.stop_after_errors (5) overload errors. Limit what is learned if the clusters are shared:
+   It reads the names first, then the statistics: at most learn.max_requests_per_minute (180) requests per minute per database, one
+   at a time; a database that answers with errors learn.stop_after_errors (5) times in a row is left for the day after. Shared
+   clusters: limit what is learned:
    superset supagent settings --set "learn.indices=batch-jobs*" --set "learn.metrics=node_*,batch_*"
-   The run also classifies the knowledge (categories, at most learn.classify_per_run = 400 items a day);
-   the first time, all at once: superset supagent classify --minutes 30
 
-7. Documents and sites for the agent (optional): Settings -> Data dictionary -> Knowledge -> Documents and
-   sites. Intranet sites need their domain allowed first:
+7. A wiki page, a git repository (optional): in the page Teach, paste the address. An intranet site needs its domain first:
+
    superset supagent settings --set "docs.allowed_domains=wiki.company.com"
 
-8. The knowledge store in PostgreSQL (optional): the search by words (BM25), near spellings and meaning, and
-   the chats, in PostgreSQL. In Superset's database (or another PostgreSQL: --set search.store_uri=...),
-   as a superuser:
-     CREATE EXTENSION IF NOT EXISTS vector; CREATE EXTENSION IF NOT EXISTS pg_trgm;
-     CREATE EXTENSION IF NOT EXISTS pg_textsearch;
-   Each one is optional: the store uses the ones it finds (none: the search without it, as in 0.5).
-   pg_textsearch 0.5.x: do NOT put it in shared_preload_libraries (see step 1 of the upgrade below);
-   1.x needs it there.
-   Superset's database user needs the CREATE privilege on that database (the store is a schema of its own,
-   supagent_store). Then:
+8. Grafana (optional), through its MCP server; read only
+
+   a. The Python package mcp where Superset runs: without internet, from this folder:
+        pip install --no-index --find-links grafana-wheels mcp
+      with internet: pip install "supagent[grafana]".
+   b. The MCP server (mcp-grafana 2.0.2 or later, from its GitHub releases; check the archive against the release's checksums
+      file), on a host that reaches Grafana:
+        GRAFANA_URL=https://grafana.example GRAFANA_SERVICE_ACCOUNT_TOKEN=<token> \
+        mcp-grafana -t streamable-http --address 0.0.0.0:8300 --usage-stats=disabled --disable-write \
+            --server-auth-token <a token of your own> --enabled-tools search,datasource,prometheus,dashboard,folder
+      --usage-stats=disabled: mcp-grafana reports usage to Grafana Labs by default.
+   c. Grafana's service account: the role Viewer, and nothing more. Panels on Prometheus or Mimir are computed through it; panels
+      on OpenSearch or Elasticsearch through a Superset database of type osagg that holds the same indices.
+   d. Settings -> Connections -> Grafana (Save, then Test the connection): grafana.mcp_url (http://mcp-host:8300/mcp),
+      grafana.mcp_token (the server's auth token), grafana.url (Grafana's address, for the links), grafana.roles (the Superset
+      roles that may use it; empty: everyone).
+
+9. Kibana / OpenSearch Dashboards (optional; 2.19 and 3.8), read only, through its saved objects
+
+   a. A user that may read the saved objects of the tenant.
+   b. Settings -> Connections: osd.url (its address with its base path, e.g. https://dashboards.example:5601), osd.auth (basic,
+      bearer or header) with osd.user, osd.secret (kept encrypted), osd.header; osd.tenant; osd.verify_tls and osd.ca_bundle;
+      osd.roles. The figures behind a visualization are read in the osagg database of Superset that has its index.
+
+10. The search in PostgreSQL (optional; faster with many documents, and each person finds their own chats). In Superset's database
+   (or another PostgreSQL: --set search.store_uri=...), as a superuser:
+     CREATE EXTENSION IF NOT EXISTS vector; CREATE EXTENSION IF NOT EXISTS pg_trgm; CREATE EXTENSION IF NOT EXISTS pg_textsearch;
+   Each one is optional: those that are there are used. pg_textsearch 0.5.x must NOT be in shared_preload_libraries; 1.x needs it
+   there. Superset's database user needs the CREATE privilege on that database (a schema of its own, supagent_store). Then:
      superset supagent init          builds it (the first time it finds the extensions)
      superset supagent store status  extensions, versions, size, warnings
 
-9. Grafana through its MCP server (optional; off until grafana.mcp_url is set): the agent reads the team's Grafana
-   (dashboards and what each panel computes, alert rules, which alerts fire and who they reach), writes a Context
-   page per dashboard and per folder of alert rules (explained by the AI in the learning), watches its panels in
-   health questions and investigations, and drafts alert rules and dashboards that an admin approves in To review.
-   It never changes or deletes anything that exists in Grafana.
-   a. The Python package mcp where Superset runs: without internet, from this folder:
-        pip install --no-index --find-links grafana-wheels mcp
-      (mcp and the nine pure-Python packages it needs beyond Superset 6.1's own, in versions checked beside it);
-      with internet: pip install "supagent[grafana]".
-   b. The MCP server (mcp-grafana 2.0.2 or later, from its GitHub releases; check the archive against the release's
-      checksums file), on a host that reaches Grafana:
-        GRAFANA_URL=https://grafana.example GRAFANA_SERVICE_ACCOUNT_TOKEN=<token> \
-        mcp-grafana -t streamable-http --address 0.0.0.0:8300 --usage-stats=disabled \
-            --server-auth-token <a token of your own> \
-            --enabled-tools search,datasource,prometheus,alerting,dashboard,folder,navigation
-      --usage-stats=disabled: mcp-grafana reports usage to Grafana Labs by default. --enabled-tools: only the tool
-      families supagent uses. Reading only: add --disable-write and leave grafana.writes off.
-   c. Grafana's service account: Viewer to read (its datasources too: the panels on OpenSearch or Elasticsearch are
-      computed from what their datasource says, through Superset's own OpenSearch database); to create alert rules and dashboards, Editor rights on the folders
-      they may go to and nothing more (a folder the account may only view: Grafana refuses, nothing is made).
-   d. Settings (Settings -> Chat settings, section Grafana: Save, then Test the connection; or superset supagent
-      settings --set): grafana.mcp_url (http://mcp-host:8300/mcp), grafana.mcp_token (the server's auth token),
-      grafana.url (Grafana's address, for the links), grafana.roles (the Superset roles that may use it; empty:
-      everyone), grafana.datasource (the Prometheus or Mimir datasource UID of the rules and panels). Creating, off by
-      default: grafana.writes; alert rules go to grafana.alert_folder in grafana.rule_group with the labels
-      grafana.rule_labels; dashboards go to the folder their draft names (grafana.dashboard_folder when none is named;
-      grafana.dashboard_folders limits them). The Context and the learning: grafana.context, grafana.learn (on),
-      grafana.max_llm_calls (30), grafana.max_dashboards (300). Do not add the Grafana server to mcp.servers: it is
-      left out there (its tools are never offered whole).
+11. Other programs and AI assistants (optional)
 
-10. OpenSearch Dashboards (optional; 2.19 and 3.8; no MCP server; off until osd.url is set): read through its saved
-   objects API, GET requests only.
-   a. A user that may read the saved objects (with the security plugin: read access to the OpenSearch Dashboards
-      index of the tenant to read).
-   b. Settings (Settings -> Chat settings, section OpenSearch Dashboards: Save, then Test the connection; or superset
-      supagent settings --set): osd.url (its address with its base path, e.g. https://dashboards.example:5601),
-      osd.auth (basic, bearer or header) with osd.user / osd.secret (kept encrypted) / osd.header, osd.tenant (global,
-      private or a tenant's name), osd.verify_tls and osd.ca_bundle, osd.roles (who may use it through the agent;
-      empty: everyone), osd.context, osd.learn (on), osd.max_llm_calls (30), osd.max_objects (10000), osd.timeout
-      (30).
-   c. What it gives: a Context page per dashboard (each visualization's aggregation in words, index pattern and time
-      field, query and filters, color ranges), explained by the AI in the learning; the tools osd_dashboards and
-      osd_dashboard. The numbers behind a visualization: the agent queries its index pattern with its SQL tools.
+   superset supagent api add <name> --user <the Superset user it reads as>      its key, shown once
+   The MCP server that relays these tools is in monitoring-mcp-server-0.19.1.zip, with its own README.
 
-11. Which dashboards the agent reads (Data dictionary -> Knowledge -> Documents and sites, "Dashboards and
-   visualizations", admins): per source the dashboards and their panels (Grafana) or visualizations and saved
-   searches (OpenSearch Dashboards), with their folder or index patterns, type, and when and by whom they were last
-   modified (newest first). A switch per item; "Deactivate all" then switch on what is needed (new dashboards then
-   wait: grafana.read_new, osd.read_new); a whole search at once. What is switched off leaves the Context and the
-   search at once and is no longer read, explained or watched; the agent says it exists and is switched off when a
-   question names it. "List now" reads the list again (no AI); every learning does too.
+A new Superset 6.1.0 installed from PyPI needs three packages pinned, or Superset itself does not start (nothing to do with supagent):
+   $PY -m pip install "apache-superset==6.1.0" "flask-caching==2.3.1" "flask-limiter<4" cachetools
 
-From 0.17.0 to 0.18.0
----------------------
-pip install the wheel on every host, superset supagent init once on one host (v24: one new table, supagent_known, for the questions
-asked before; no other table changes), then restart the web server, the workers and beat. Nothing to learn again. Without the init the
-chat works, and makes this table by itself when Superset's database user may create one. New: several figures, sources and dates in one
-question; the tab Teach in place of Routing (what was kept there is in its list). Programs that called the tool production_status: use
-ask with "How is production?". To go back: install the wheel you had and restart; the table may stay.
 
-From 0.16.1 to 0.17.0
----------------------
-pip install the wheel on every host and restart the web server, the workers and beat (tables unchanged, v23). Nothing to learn
-again. New: the tab Routing (which source answers which question), and the tools for other programs over HTTP, closed until you
-make a caller: superset supagent api add <name> --user <the Superset user it reads as>. Three new settings: api.callers (written by
-that command), api.at_once (2), api.seconds (50: keep it under the time limit of your web server, gunicorn --timeout). The MCP
-server that relays these tools is in the folder mcp-server of the source, with its own README. To go back: install the wheel you
-had and restart; the routes stay in the catalog.
-
-From 0.16.0 to 0.16.1
----------------------
-pip install the wheel on every host and restart the web server, the workers and beat (tables unchanged, v23). Nothing to learn
-again. The chat now asks the indices and the metrics first, and reads a dashboard when it is asked for. One new setting:
-light.superset_new (on: a new dashboard of Superset is read by the chat; off: it waits to be switched on). To go back: install the
-wheel you had and restart; the changes made to the map stay in the catalog.
-
-From 0.15.0 to 0.16.0
----------------------
-pip install the wheel on every host and restart the web server, the workers and beat (tables unchanged, v23). Nothing to learn
-again. New: the map is changed by hand (Edit on a box, + Add at the top), by an AI Editor or an AI Admin. All of it is one entry
-of the catalog, "The map: what people changed". To go back: install the wheel you had and restart.
-
-From 0.14.4 to 0.15.0
----------------------
-pip install the wheel on every host and restart the web server, the workers and beat (tables unchanged, v23). One new setting, on by
-default: light.ask_data (a question that no dashboard answers is asked of the indices and the metrics themselves). To go back: install
-the wheel you had and restart.
-
-From 0.14.2 to 0.14.4
----------------------
-1. pip install the wheel on every host and restart the web server, the workers and beat (tables unchanged, v23). To go
-   back: install the wheel you had and restart.
-2. Settings -> Daily learning -> Learn now, once: it reads the wiki pages and the git repositories whole (up to
-   docs.repo_files files each, 1,000) and says what each name is. The step "wiki pages and git repositories" says the
-   files read, the servers found in the inventories, and why a document was not read.
-3. A repository or a wiki on an intranet address is read only when its domain is in docs.allowed_domains.
-
-From 0.14.1 to 0.14.2
----------------------
-1. pip install the wheel on every host and restart the web server, the workers and beat (tables unchanged, v23; no
-   setting changes). To go back: install the wheel you had and restart.
-2. Settings -> What the chat does -> Refresh the dashboards, once: the Grafana panels on OpenSearch or Elasticsearch
-   datasources are then computed. They are read through Superset's own OpenSearch database (osagg): one that holds the
-   same indices, which the person who asks may use. Grafana's service account stays Viewer.
-
-From 0.14.0 to 0.14.1
----------------------
-pip install the wheel on every host and restart the web server, the workers and beat (tables unchanged, v23; no setting
-changes). Learn now once if repositories or pages of the team are given to the full agent: links it missed are read.
-
-From 0.13 to 0.14
------------------
-1. Back up Superset's database.
-2. pip install the wheel on every host, run superset supagent init once (tables v23: one more, supagent_names), restart
-   the web server, the workers and beat.
-3. Settings -> What the chat does -> Refresh the dashboards; Daily learning -> Learn now: the first learning reads the
-   names of the servers, applications, pods... that the map and the search need.
-4. superset supagent check (or Settings -> Is it ready? -> Check everything): do what its lines say.
-superset supagent init says what the role AI Viewer can really read: when an earlier init gave it every database
-(--viewer-data all), it prints EVERY DATABASE and how to take it back.
-Changed: superset supagent mcp serves the six read-only tools of the map in the light mode (--tools all: as before) and
-does not listen beyond the machine without a token (mcp.token) unless started with --behind-gateway. superset supagent
-learn prints lines to read (--json: everything, as before). Going back to 0.13: install its wheel and restart.
-
-From 0.12.2 to 0.13.0
----------------------
-1. Back up Superset's database.
-2. pip install the wheel on every host, run superset supagent init once (tables v22: two more), restart the web
-   server, the workers and beat.
-3. The light mode is on: the chat reads dashboards and metrics only (Superset, Grafana, Kibana). To keep the full
-   agent: Settings -> What the chat does -> light mode off.
-4. Settings: choose the production dashboards (3 to 5 titles), Refresh the dashboards, then Learn now.
-5. Ask "How is production?", then "send me the production report every day at 8:00".
-Documents: only the page added is read from now on (docs.single_page); the pages read before stay until the document
-is read again. Going back to 0.12.2: install its wheel and restart; the two tables are not read by it.
-
-From 0.12.1 to 0.12.2
-=====================
-  - pip install the wheel on every host and restart; nothing to run (tables unchanged, v21).
-  - agent.task_contexts and agent.task_tools (both off) changed how they give the plan and the tools: keep them off.
-  - Measured: main suite 152/162 right with the settings off, 150/162 with task_contexts, 149/162 with task_contexts
-    and task_tools (no fewer tokens re-read, 8-10 % slower: kept off); unit tests 2,581 passed; store tests 16 passed
-    on both extension pairs.
-
-From 0.12.0 to 0.12.1
-=====================
-  - pip install the wheel on every host and restart; nothing to run (tables unchanged, v21).
-  - New settings: llm.probe_seconds (5), agent.task_contexts (off), agent.task_tools (off): keep the last two off.
-  - Admin: the configured admin role (AUTH_ROLE_ADMIN) or the AI admin permission, directly or through a group.
-  - Measured: main suite 138/144 right with the settings off, 136/144 with task_contexts and task_tools (+10 % tokens:
-    kept off), 140/144 with the overview block; unit tests 2,568 passed; store tests 16 passed on both extension
-    pairs.
-
-From 0.11.9 to 0.12.0
-=====================
-  - pip install the wheel on every host, then once: superset supagent init (tables v21: two new tables, one new
-    column; nothing else changes), then restart the web servers, the workers and beat.
-  - Data dictionary → Knowledge → Overview (admins): Draft my overview, correct, Save; To review is then sorted by
-    it. Nothing changes for anyone until an overview is saved.
-  - New settings: overview.max_llm_calls (20), triage.max_llm_calls (40), agent.overview_block (off),
-    agent.overview_chars (4000).
-  - With the LLM server unreachable, a draft or a sort waits for the LLM client's retries once (minutes) and then
-    goes on with the rules alone.
-  - Measured: unit tests 2,529 passed; store tests 16 passed on both extension pairs; the six learning sets the same
-    as 0.11.9; browser tests 28 passed; 2,026 waiting items of a lab copy sorted into 9 groups, nothing on the map
-    changed.
-
-From 0.11.8.3 to 0.11.9
-=======================
-  - pip install the wheel on every host and restart the web servers, the workers and beat; nothing to run (tables
-    unchanged, v20).
-  - A text the embedding server refuses (400, 413, 422) is skipped for the model and logged; an outage skips nothing.
-    A wrong embed.model name makes the server refuse every text: correct it, the pieces are tried again.
-  - Read again on a document being read answers that it is being read (nothing started); a change saved during a
-    reading is read right after it. A reading whose process died is taken back after 6 hours.
-  - Measured: 26 tests reproducing the four faults fail on 0.11.8.3 and pass; unit tests 2,461 passed; store tests 16
-    passed on both extension pairs; the six learning sets the same as 0.11.8.3 (0.9585); browser tests 26 passed on a
-    copy upgraded from 0.10.9.
-
-From 0.11.8.2 to 0.11.8.3
-=========================
-  - pip install the wheel on every host and restart the web servers, the workers and beat; nothing to run (tables
-    unchanged, v20). The first reading pass writes every document's search pieces once more, before its
-    understanding (their marks are new).
-  - A document read is written into the search first, found by its words at once; the understanding has half of a
-    pass's time at most and goes on at the next pass where it stopped (the LLM's questions within half of that);
-    embeddings go round after round (embed.per_run a round) until the pass's time is up. A flush no longer walks the
-    whole session (SQLAlchemy-Utils' aggregates, none declared).
-  - A document's Delete and a page's Remove no longer wait for the understanding; still blocked 15 s, they say so
-    (nothing deleted). A removed wiki page with more than 200 links is fetched as before 0.11.8.2.
-  - If knowledge.understand was turned off as a workaround: superset supagent settings --set knowledge.understand=true
-  - pg_textsearch keeps its in-memory search state by index OID, not by database (0.5.0 in the lab, and 1.4.0 by
-    its code): a copy of the Superset database on the same server (CREATE DATABASE ... TEMPLATE) shares it while
-    both are searched or learned. Give the copy its own: in it, DROP INDEX and CREATE INDEX again (as
-    pg_get_indexdef shows it) every bm25 index of schema supagent_store, or keep the copy on another server.
-  - Measured: a new 8,390-page wiki found by its words 31 s into its pass (0.11.8.2: 1,571 s), all its 43,329 pieces
-    embedded in that pass (0.11.8.2: 2,000); a Delete during the understanding answered in about 1 s; unit tests
-    2,435, browser tests 26.
-
-From 0.11.8.1 to 0.11.8.2
-=========================
-  - pip install the wheel on every host and restart the web servers, the workers and beat; nothing to run (tables
-    unchanged, v20).
-  - A Confluence wiki's removed pages are not fetched again (their links still followed); the next reading fetches
-    the pages removed before once more, to keep their links. Links by title to pages already met cost no request. A
-    document deleted while it is read stops its reading.
-  - Measured: gate G-0.11.8.2 met. On a 5,001-page test wiki with 2,000 pages removed: the same 3,001 pages read with
-    4,340 requests instead of 9,812 (98 s instead of 218 s at 20 ms per request; the first reading after the upgrade
-    5,582 requests), no removed page fetched; a wiki deleted while it was read stopped 10 s after, no error. Unit
-    tests 2,415; browser tests 26.
-
-From 0.11.8 to 0.11.8.1
-=======================
-  - pip install the wheel on every host and restart the web servers, the workers and beat; nothing to run (tables
-    unchanged, v20).
-  - At the next learning (Learn now, or the scheduled one): every server name with a port, whatever the port, is a
-    component said by its metrics (an exporter, a service shipping its own metrics such as Loki or Mimir, a target
-    probed by the blackbox exporter); a URL in the instance label is an address, never a server; the server values
-    with a port that 0.11.8 left (filed by the AI's classification or proposed by the documents' reader) move to the
-    components. A value made by hand stays a server with no component of its name beside it, and so does a moved one
-    put back by hand. An approved value keeps its description: edit it if it still says server.
-  - Measured: gate G-0.11.8.1 met. On the lab's Prometheus metrics no server value keeps a port but those a person
-    kept, with no component of their names; the AI's and the documents' values moved; each exporter or service on its
-    own port said by its metrics (node, postgres, mongodb, oracledb, Loki, Mimir, blackbox) and part of it; the
-    blackbox probes' URL targets are addresses, none a server. Unit tests 2,410; browser tests 26.
-
-From 0.11.7 to 0.11.8
-=====================
-  - pip install the wheel on every host and restart the web servers, the workers and beat; nothing to run (tables
-    unchanged, v20). The next learning reads every page and file again once (the reading's rules changed).
-  - A server category reading Prometheus' instance label: a value with its port ("web01:9100") is now a component
-    on its server (web01), described by the metrics it ships (the node-exporter for node_*); the values filed as
-    servers before move to the components at the next learning (a value made by hand stays).
-  - Measured: released by the owner's decision, its gate not met. The server fix on the lab's Prometheus metrics: 185
-    values written with their port were servers in 0.11.7, all 185 are components on their host now (182
-    node-exporter). On a new 28-space test wiki the parts index found 36 of 45 parts (0.11.7: 17); parts said only in
-    free-form sentences are missed (the overview listed 13-15 of 18 applications), their reading comes next. Unit
-    tests 2,405; browser tests 26.
-
-From 0.11.6.1 to 0.11.7
-=======================
-  - pip install the wheel on every host and restart the web servers, the workers and beat; nothing to run (tables
-    unchanged, v20). The next learning reads every page and file again once (the reading's rules changed).
-  - A big wiki: a Context page for every space of 20 pages or more (context.space_min_pages, was 200), 40 at most
-    (context.space_pages_max, was 6); context.max_llm_calls 60 (was 12). A setting you changed keeps your value.
-  - New page "Applications, components and services"; How the wiki spaces connect is written from the relations
-    between the parts of two spaces.
-  - Measured: released by the owner's decision, its last gate not met. On a new 27-space test wiki every space page,
-    the links page (20/20 relations, none invented) and the overviews were written in 14-17 min; the parts index found
-    38 of 44 parts: applications said in phrasings the reader does not read yet ("x is the trading application, looked
-    after by ...", "x (application): owned by ...") are missing from the parts page and the overview's Applications
-    table (12-13 of 19), their reading comes in the next release. Unit tests 2,396; browser tests 26.
-
-From 0.11.6 to 0.11.6.1
-=======================
-  - pip install the wheel on every host and restart the web servers, the workers and beat; nothing to run (tables
-    unchanged, v20).
-  - A wiki of many spaces: the overviews keep every space (from its own page when it has one, else from its pages).
-    Settings context.space_min_pages (200) and context.space_pages_max (6) choose which spaces get a page of their own.
-  - Measured: without the LLM: a 32-space, ~3,000-page wiki keeps all 32 spaces in the overviews' input, in its room;
-    the test databases' page inputs as in 0.11.6; browser tests 26 passed; unit tests 2,379.
-
-From 0.11.5 to 0.11.6
-=====================
-  - pip install the wheel on every host and restart the web servers, the workers and beat; nothing to run (tables
-    unchanged, v20).
-  - A big Confluence wiki (two spaces of 200 pages or more): a new Context page "How the wiki spaces connect", and How
-    the system works and Technical overview read the wiki through its space pages (current values, a section on the
-    spaces); the next build writes these three pages. Without such a wiki nothing changes.
-  - Measured: on the 6,006-page generated wiki kept out of the tuning, 5 builds: the links page 19-20 of the 20 main
-    links between the spaces, none made up; How the system works never an older value as current (0.11.4: 9 of 9
-    runs), the 5 spaces named, 13.8 of the other documents' 24 names on average (0.11.4: 9.4); released by the owner's
-    decision (the gate's one miss was its scorer reading "the 2024 pages" as a count); browser tests 26 passed; unit
-    tests 2,377.
-
-From 0.11.4 to 0.11.5
-=====================
-  - pip install the wheel on every host and restart the web servers, the workers and beat; nothing to run (tables
-    unchanged, v20).
-  - A Confluence wiki: each space of 200 pages or more gets a "Wiki space <name>" Context page (its subjects and what
-    holds now, the most recent page followed) after the wiki's next reading ("Read again" on its row in Documents
-    and sites brings it sooner). How the system works and Technical overview are not written again by the upgrade.
-  - Measured: on a 6,006-page generated wiki kept out of the tuning, 3 builds: 15 space pages with all 28 subjects, no
-    guess, and, read one by one, no older value as current and no made-up name (the gate's 2 misses were its scorer's
-    own errors: number words, "Historically"; released by the owner's decision); browser tests 26 passed; unit tests
-    2,373.
-
-From 0.11.3 to 0.11.4
-=====================
-  - pip install the wheel on every host and restart the web servers, the workers and beat; nothing to run (tables
-    unchanged, v20).
-  - Knowledge -> Categories: tick values to put them in a category or a subcategory, or to give each the same link
-    to one value; Links...: tick links to write one description on all of them; To review: "Refused earlier",
-    folded at the very bottom, to propose again or use again what was refused.
-  - Measured: browser tests 26 passed on the lab's Superset 6.1, the new one included (values ticked and put in a
-    subcategory, each linked to one value, the links described together, a refused value proposed again; nothing left
-    behind); unit tests 2360.
-
-From 0.11.1.1 to 0.11.3
-=======================
-  - pip install the wheel on every host and restart the web servers, the workers and beat; nothing to run (tables
-    unchanged, v20). There is no 0.11.2.
-  - The chat now opens from a round robot at the bottom right of Superset's pages; the top bar's Chat tab is hidden.
-    To keep the tab: Settings -> Agent -> "Open the chat with" = tab, or
-    `superset supagent settings --set agent.launcher=tab`.
-  - Measured: browser tests 23 passed on the lab's Superset 6.1 (the robot opens and closes the chat, the top bar's
-    tab hidden, no page error); unit tests 2354.
-
-From 0.11.1 to 0.11.1.1
-=======================
-  - pip install the wheel on every host and restart the web servers, the workers and beat; nothing to run (tables
-    unchanged, v20).
-  - A learning run still shown "running" at "search index and embeddings" after the restart: stop it (Stop in
-    Settings, or `superset supagent learn --stop`), then Learn now.
-  - New setting embed.max_minutes (45): the time of one reading of the documents and the search's pieces; its
-    embeddings stop there and the next reading (hourly) continues. A big backlog of pieces without vectors (after a
-    reader change, a new wiki or repository) is embedded over the next hours; to embed it at once, on a worker host:
-    `superset supagent index --minutes 240`.
-  - Measured: on a copy with a slow embedding service and another process asking for a reading every 20 s, the reading
-    ended at its time with one lease holder and its progress shown (0.11.1: two readings at once, nothing shown); a
-    learning run on the copy done in 130 s, its step's progress shown; unit tests 2351.
-
-From 0.11.0 to 0.11.1
-=====================
-  - pip install the wheel on every host and restart the web servers, the workers and beat; nothing to run (tables
-    unchanged, v20).
-  - The documents and the code are read again with the better reader at the next learning (or Learn now); the
-    System map's proposals that follow wait in Knowledge -> To review as before; what a person approved, refused or
-    corrected stays.
-  - The Context's pages are written again at the next Context build (Build now, or the nightly one); a page that
-    exists waits in Knowledge -> To review.
-  - Measured: main open set 162/162 (0 wrong without a mark), observability open set on the big model's profile 28/29;
-    learning: right category 0.9461 -> 0.9582 over six corpora, link precision up on two, a blind corpus unchanged;
-    the Context's checks passed; every page in a browser 25/25; unit tests 2339.
-
-From 0.10.12.1 to 0.11.0
-========================
-  - pip install the wheel on every host and restart the web servers, the workers and beat; nothing to run (tables
-    unchanged, v20).
-  - New settings: agent.context_tiers (on: the agent's context in tiers), learn.history_days (30), backup.keep_days
-    (30), backup.upload_max_mb (2048). At the first hourly tick, the learning's runs finished more than 30 days ago
-    and the backups older than 30 days (the newest kept) are removed: change those settings first to keep more.
-  - The Context's pages are written again at the next Context build (Build now, or the nightly one) with their
-    relations diagrams; a page that exists waits in Knowledge -> To review for a person's validation.
-  - The user guide: docs/USER-GUIDE.md (in the delivery: USER-GUIDE.md).
-  - Measured: main open set 160/162 (2 wrong without a mark, one chain), observability open set on the big model's
-    profile 29/29; every page in a browser 25/25; a Context built with the new writer; unit tests 2285.
-
-From 0.10.12 to 0.10.12.1
-=========================
-  - pip install the wheel on every host and restart the web servers, the workers and beat; nothing to run (tables
-    unchanged, v20; no new setting).
-  - A wiki of many pages has the room of its pages in the Context's summaries (some hundred of its central pages, and
-    the relations its pages state). They are written again at the next Context build (Build now, or the nightly
-    build); a summary page that exists waits in Knowledge -> To review for a person's validation: approve it there.
-  - Measured: not measured with an LLM (no gate, the owner's decision); unit tests 2212.
-
-From 0.10.11.2 to 0.10.12
-=========================
-  - pip install the wheel on every host and restart the web servers, the workers and beat; nothing to run (tables
-    unchanged, v20; no new setting).
-  - Released by the owner's decision without the measurement runs of a gate: the unit tests and the deny-list only.
-  - A repository document keeps the choice it was saved with: edit it and choose "All its code too" to have its
-    scripts and libraries read (a new one reads them by default; one without documentation has its code read anyway).
-  - A wiki of thousands of pages: raise its "Pages or files at most" (Edit; up to 50,000); the Context's summaries are
-    written again at its next build (the Context tab: Build now, or the nightly build).
-  - Measured: not measured (released without a gate, the owner's decision); unit tests 2211.
-
-From 0.10.11.1 to 0.10.11.2
-===========================
-  - pip install the wheel on every host and restart the web servers, the workers and beat; nothing to run (tables
-    unchanged, v20; no new setting).
-  - An answer's steps are kept whole again (0.10.11.1 cut a step's arguments over 4,000 characters, and Helpful keeps
-    an answer's query as an example); only the copy sent to the chat page is cut.
-  - Measured: a 5,000-character query kept whole by Helpful (test); the heavy chats open in 0.2 s and 0.7 s as with
-    0.10.11.1, the "did not finish opening" note and the chat panel checked in a browser; tables unchanged (v20); unit
-    tests 2187.
-
-From 0.10.11 to 0.10.11.1
-=========================
-  - pip install the wheel on every host and restart the web servers, the workers and beat; nothing to run (tables
-    unchanged, v20; no new setting).
-  - A chat that froze a browser opens again: its answer is bounded the first time it is read. A browser still on the
-    frozen chat: reload once after the upgrade (the page then says the chat did not finish opening and offers to open
-    or delete it).
-  - Chats from the command line: superset supagent conversations [--user NAME] [--limit N] lists them with their
-    size; superset supagent conversations --delete ID [--delete ID ...] --yes, or --user NAME --all --yes, deletes them
-    (without --yes: what would go, nothing changed).
-  - The usage page's Servers table fills once each web server, worker and beat runs 0.10.11.1 (restart them all).
-  - Measured: in the lab, a chat whose chart froze 0.10.11's page for good opens in 0.2 s, and a 42 MB answer's chat
-    in 0.7 s (4.7 s to load before), with no long task in the page; two pages removed at once, the Servers table and
-    the command line checked; tables unchanged (v20); unit tests 2186.
-
-From 0.10.10 to 0.10.11
-=======================
-  - pip install the wheel on every host and restart the web servers, the workers and beat; nothing to run (tables
-    unchanged, v20; superset supagent init does no harm).
-  - Grafana and OpenSearch Dashboards are now set up in Settings -> Chat settings, each section with "Test the
-    connection"; what superset supagent settings --set saved before is shown there and kept.
-  - Measured: main open set 320/324 over two rounds (2 wrong without a mark), observability 57/58 over two rounds;
-    Grafana questions 13/13 (every change request refused, only the approved rule created), OpenSearch Dashboards
-    questions 8/9, change requests 2/2 refused; Chat settings and Test the connection checked in the lab; unit tests
-    2176; upgrade from 0.10.10 checked.
-
-From 0.10.9.2 to 0.10.10
-========================
-  - pip install the wheel on every host, then `superset supagent init` (tables v18 -> v20: the drafts of Grafana rules
-    and dashboards, the list of the dashboards read), restart the web servers, the workers and beat.
-  - Nothing changes until Grafana or OpenSearch Dashboards is set up (Settings): every new tool, page and learning
-    step is off while grafana.mcp_url and osd.url are empty.
-  - Grafana is read through its MCP server (mcp-grafana 2.0.2 or later) with the Python package mcp: Superset 6.1
-    brings it only with its fastmcp extra. Without internet: pip install --no-index --find-links grafana-wheels mcp
-    (the folder grafana-wheels of this delivery: mcp and the nine pure-Python packages it needs beyond Superset 6.1's
-    own, in versions checked beside it); with internet: pip install "supagent[grafana]". Then "Grafana through its
-    MCP server" below.
-  - OpenSearch Dashboards needs nothing more: "OpenSearch Dashboards" below.
-  - Measured: main open set 156/162 (under its bar of 158: released by the owner's decision), observability 28/29, the
-    same with Grafana and OpenSearch Dashboards set up 28/29; new Grafana questions 12/13 (every change request
-    refused, only the approved rule created), OpenSearch Dashboards questions 9/9, change requests 2/2 refused; unit
-    tests 2156; upgrade from 0.10.9.2 checked.
-
-From 0.10.9.1 to 0.10.9.2
-=========================
-  - No table change (v18), no new setting. pip install the wheel on every host, restart the web servers, the workers
-    and beat. Nothing to run.
-  - The learning now reads each of your categories by its description when its name is not one it knows (Categories,
-    each category's description: "a machine (a virtual machine or a server) by its hostname", "an Ansible inventory
-    group of one role", "the team that runs ...", "software installed on the hosts: ..."). Categories named the usual
-    way ("server", "host group", "team") are read as before.
-  - Measured: main open set 159/162, observability 29/29; unit tests 2033; upgrade from 0.10.9.1 checked; learning not
-    below 0.10.9.1 on ten development corpora; on a real repository read once after the build was frozen, 63 % of the
-    proposed values in the right category (0.10.9.1: 49 %) and 87 % of the links right (71 %); categories renamed but
-    described: filed as under their own names.
-
-From 0.10.9 to 0.10.9.1
-=======================
-  - No table change (v18). pip install the wheel on every host, restart the web servers, the workers and beat.
-  - What the agent gives the LLM is settable for each context profile, in Settings, section "What the agent gives the
-    LLM: small model (32k-64k) / big model (128k+)", or on the command line:
-        superset supagent settings --set budget.long.search_chars=12000
-    budget.short.<size> for the small model, budget.long.<size> for the big one: compact_at (prompt tokens from which
-    older tool results are cut; 0: only when the context is full), search_chars, piece_chars, context_chars,
-    llm_context_chars, tool_chars, describe_chars, compare_chars, history_chars, rules_near_chars, rule_chars,
-    group_chars, shrunk_first, shrunk_second. Empty: the profile's own size (shown in grey in the page; the big
-    model's grows with the window, from half at 64k to one and a half at 256k). A big-model size you type is used as
-    typed.
-  - When the big model's sizes apply: budget.long_from_tokens (100,000: a model whose server states this many tokens
-    per request or more, with agent.context_profile auto), budget.long_cut_share (0.6), budget.long_assumed_tokens
-    (131,072: the window of a big profile forced with agent.context_profile long on a server that states none).
-  - Which setting wins: a size set for the profile in use, else agent.compact_at or search.prompt_chars when set (as in
-    0.10.9 they apply to both profiles), else the profile's own size. Stopgaps set before 0.10.9 can go:
-        superset supagent settings --unset agent.compact_at --unset search.prompt_chars --unset memory.prompt_chars
-  - To keep exactly the small model's sizes on any model: agent.context_profile = short.
-  - Measured: main open set 159/162, observability 28/29 (small model's profile); big model's profile (a 128k slot):
-    observability 28/29, main slice 36/36; unit tests 1948; upgrade from 0.10.9 checked; learning not below 0.10.9 on
-    ten development corpora and two fresh real repositories.
-
-From 0.10.8.1 to 0.10.9
-=======================
-
-On every host  $PY -m pip install supagent-0.10.9-py3-none-any.whl (osagg 0.2.15 or 0.2.16 stays), then restart the web
-servers, the Celery workers and beat. Nothing to run: no table changes (v18), superset_config.py does not change.
-Settings -> Chat settings shows "supagent 0.10.9 (tables v18)" and the context profile in use. Back: the 0.10.8.1 wheel
-(nothing to undo; the two LLM context pages stay in the Context, unused).
-  - The first learning after the upgrade reads every document again once with the new reading rules (a few minutes
-    on a big deployment): expect new proposals in To review (teams, areas, the parts of systems, what tables of hosts
-    and services say) and fewer of the old kind (numbers, phrases, one thing written several ways). A value you
-    approved, edited or refused is never changed.
-  - After the restart, profile the LLM once so that supagent learns how much your model reads per request:
-      superset supagent test-llm --profile
-    It says "context profile: long (the model reads 131,072 tokens per request ...)" for a 128k model (Settings ->
-    Chat settings shows the same). A profile kept from 0.10.8 has no window: until it is made again (by this command,
-    or by the next nightly learning) supagent uses the short profile, 0.10.8's sizes. A gateway that does not say
-    the model's window: superset supagent settings --set agent.context_tokens=131072.
-  - If you set agent.compact_at, search.prompt_chars or memory.prompt_chars to give a big model more room (the advice
-    of 13 October: 78000, 8000, 8000), unset them now, or they keep winning over the profile's sizes:
-      superset supagent settings --unset agent.compact_at --unset search.prompt_chars --unset memory.prompt_chars
-  - The LLM context (Context -> technical: "LLM context (full)" and "(light)") is written by the next learning (or at
-    the first question). A long-profile model (128k-256k) is given the full one with every question: this was not
-    measured on such a model (the lab's reads 64k; there the light version made the agent answer some follow-ups from
-    it without a query). On a 128k-256k model, after the upgrade, ask a few of your usual questions about figures;
-    if one is answered without a query (no SQL in its steps), turn it off:
-      superset supagent settings --set agent.llm_context=false
-    A 32k-64k model is given the light one only when you set agent.llm_context=true.
-  - Memories are given whole and first, on top of the knowledge found for the question (a long memory makes the request
-    longer, never the knowledge shorter; memory.prompt_chars is no longer used). Edit a memory in Memories (Edit).
-  - Data dictionary -> Deactivate on a field, a label, a metric or an index: the agent and the search no longer see it.
-  - System map (Edit): values move up and down their column; "+" on a category makes a subcategory.
-  - Measured: the open sets 161/162 and 160/162 (main) and 27/29 and 28/29 (observability) right in each of two
-    rounds, 1 and 2 (main) and 0 and 1 (observability) wrong without a mark; the held-out sets 94/101 right (totals
-    only); the upgrade from 0.10.8.1 checked on a copy of a lab's data (tables, settings, the System map, health, the
-    search); all with Qwen3.6-35B-A3B (llama.cpp) on the short profile; the long profile and gpt-oss-120b not
-    measured.
-
-From 0.10.8 to 0.10.8.1
-=======================
-
-On every host  $PY -m pip install supagent-0.10.8.1-py3-none-any.whl and osagg 0.2.15 (its wheel, or its bundle), then
-restart the web servers, the Celery workers and beat. Nothing to run: no table changes (v18), no new setting,
-superset_config.py does not change. Settings -> Chat settings shows "supagent 0.10.8.1 (tables v18)". Back: the 0.10.8
-wheel with osagg 0.2.14 (nothing to undo).
-  - osagg 0.2.15 labels a position date D, D-1, D-2... (working days before today) or D+1, D+2... (after today) only:
-    W-x, Y-x and M-x are gone, and a filter on them selects nothing. The agent's rules say D labels (the same weekday a
-    week before D-1 is D-6). Install the two together: 0.10.8 with osagg 0.2.15 filters on W-1 and compares D-1 with
-    nothing; 0.10.8.1 with osagg 0.2.14 asks for D-6 where osagg 0.2.14 says W-1.
-  - A label column learned before is described in D labels at the next learning of its database (the nightly one, or
-    Learn now on the database); a description an admin verified is kept as written.
-  - Your own charts, dashboards, alerts and saved queries that filter POSITION_LABEL on W-x, Y-x or M-x: write them with
-    D labels (W-1 was D-5 after the 14:00 cut-off, D-6 before it and at weekends; W-2: D-10 or D-11).
-  - Your catalog's glossary, if its POSITION_LABEL line names W-1 (a glossary imported from osagg's catalog.yaml before
-    0.2.15 says "W-1, W-2... Y-1" and "IN ('D-1', 'W-1')"): edit that line in Settings -> Data dictionary -> Catalog
-    (the glossary entry). osagg 0.2.15's line: POSITION_LABEL: D (today's position date), D-1, D-2... (working days
-    before today, Monday to Friday), D+1... (after today). D labels only: the same weekday a week earlier is D-5 more
-    (D-1, D-6, D-11). Filter with POSITION_LABEL IN ('D-1', 'D-6'). The agent reads the glossary with its rules: a
-    glossary that still says W-1 sends it to a label that selects nothing. supagent never changes an entry of yours.
-  - Saved charts and dashboards that filter on W-x are described with W-x in the Context pages and the knowledge
-    search until they are edited and read again (the nightly build).
-
-From 0.10.7 to 0.10.8
-=====================
-
-On every host  $PY -m pip install supagent-0.10.8.1-py3-none-any.whl, then restart the web servers, the Celery workers
-and beat. Nothing to run: no table changes (v18), no new setting, superset_config.py does not change. Settings ->
-Chat settings shows "supagent 0.10.8.1 (tables v18)". Back: the 0.10.7 wheel (nothing to undo).
-  - A short first question that names nothing ("what is the number of errors?", "how is the CPU?") is asked back at
-    once, with the System map's main applications, components, services and servers suggested; it needs a System map
-    with two parts at least (Settings -> Data dictionary -> Categories).
-  - Names written another way than the data writes them (case, separators, leading zeros), and servers named by their
-    short name, full name or address with a port, are searched as the data writes them: the tool result says it
-    ("'web01' is written 'web01.corp.example' in the data: the query used it so"). To see it on your data: ask about a
-    server by its short name and look for that sentence under the query in the answer's details.
-  - All but one of the gaps listed with 0.10.7 are fixed (CHANGES.md, 0.10.8: what is fixed, and the gaps known now).
-  - Measured: the open sets 159/162 (main) and 24/29 (observability) right, 3 and 5 without a mark; a
-    simple question over its budget counted as a miss; the upgrade checked on a copy of a lab's data (tables,
-    settings, health); all with Qwen3.6-35B-A3B (llama.cpp); no held-out figure; gpt-oss-120b not measured.
-
-From 0.10.6.2 to 0.10.7
-=======================
-
-On every host  $PY -m pip install supagent-0.10.8.1-py3-none-any.whl, then restart the web servers, the Celery workers
-and beat. Nothing to run: no table changes (v18), superset_config.py does not change. New settings: llm.reasoning_effort
-(empty: the server's default; low, medium, high: sent to models that always reason, gpt-oss) and llm.keep_reasoning
-(off; not measured: a reasoning model's reasoning sent back with its tool calls). Settings -> Chat settings
-shows "supagent 0.10.8.1 (tables v18)". Back: the 0.10.6.2 wheel (nothing to undo).
-  - Press "Test the LLM" once (Settings): supagent profiles your LLM with a few calls of made-up text (does the model
-    reason before it answers, does the server take reasoning_effort and tool_choice required and none, how the model
-    writes a name, its context) and says what it adapts; every process uses the profile from then on, and the
-    nightly learning makes it again when it is a week old or the LLM changed. `superset supagent test-llm` does the
-    same from a shell. With Qwen on llama.cpp it adapts nothing.
-  - gpt-oss (any server): each call gets room to reason, a short answer cut empty is asked again with more room,
-    the harmony format is read when a server leaves it in the text, names written with non-breaking hyphens are made
-    plain, tool_choice "auto" is sent where "required" or "none" is refused. Settings for gpt-oss-120b: llm.model as
-    the endpoint lists it, llm.reasoning_effort medium (high for deeper investigations, slower), llm.thinking off,
-    llm.max_answer_tokens 8192 (16384 with high), llm.temperature as it is (0.2: what the agent was measured with).
-  - The agent: what it is given with a question, what it is sent back for, its tools' results (CHANGES.md, 0.10.7).
-  - Documents and sites: at their next reading (their refresh_days, or Read again) a wiki's pages linked in every way
-    are read (another address of the wiki, http or https, short links, viewpage by title, links by page id) and the
-    pages keep their links' full addresses: their pieces are made again and their vectors computed by the hourly
-    indexing (a big wiki: some hours on a CPU embedder). "Pages" on each document lists what was read and what was
-    not, with why; raise "Pages" (Edit) when it says the limit was reached. New addresses read 200 pages at most.
-  - Measured: held-out sets 185/200 right, 11 wrong without a mark (the rule asked 190 and at most 4: not met); open
-    sets 355/362, 7 without a mark; a simple question over its budget counted as a miss; the upgrade checked on a copy
-    of a lab's data (tables, settings, health), all with Qwen3.6-35B-A3B (llama.cpp); gpt-oss-20b probed (14/25 twice on
-    an open investigation set where Qwen3.6 scores 22-24; the client issues it showed are fixed); gpt-oss-120b not
-    measured.
-
-From 0.10.6.1 to 0.10.6.2
+UPGRADE, FROM ANY VERSION
 =========================
 
-On every host  $PY -m pip install supagent-0.10.8.1-py3-none-any.whl, then restart the web servers, the Celery workers
-and beat. Nothing to run: no table changes (v18), superset_config.py does not change. New settings:
-categories.learned_max_chars (30), categories.learned_max_words (3), learn.subject_links (on). Back: the 0.10.6.1 wheel.
-  - To review: a rejected value takes with it the links and the items proposed with it (what a person refused stays).
-  - The learning: a value it proposes is a name (30 characters and 3 words at most, no phrase); a monitoring tool, an
-    infrastructure service or a database server is a component (or goes to a category of yours named for them), a
-    library is not proposed; what waits from an older reading is put right at the next learning (a person's values
-    are never changed).
-  - Subjects: an approved part and an approved subject that 3 texts or more are about together are proposed linked.
-  - Ansible: inventories per environment (inventory/PRD/hosts, inventory/STG/hosts) give each environment a level
-    ("orders PRD") holding its groups ("web (orders PRD)") and their servers. A map that has the old groups (approved,
-    the environments mixed): approve the new levels and groups in To review (the old group's links may be proposed
-    for removal), then remove the old group from the Categories page, so that the servers are drawn under their
-    environment.
-
-From 0.10.6 to 0.10.6.1
-=======================
-
-On every host  $PY -m pip install supagent-0.10.8.1-py3-none-any.whl, then restart the web servers, the Celery workers
-and beat. Nothing to run: no table changes (v18), superset_config.py does not change. New setting: docs.skip_titles
-(the titles of the wiki's and the sites' pages not read: "deprecated" by default). Back: the 0.10.6 wheel.
-  - Documents and sites: a page under the document's page or named by its links that cannot be read (404, 403, a
-    login page, not text) is skipped and counted; the others are read. Pages titled "deprecated" are not read, nor
-    the pages they lead to. A page with no text is not kept; the pages under it and its links are followed.
-  - Categories: every value can be removed (the ones seeded at the start too), alone or all the values the filtered
-    list shows; the two aspects stay.
-
-From 0.10.0 to 0.10.6
-=====================
-
-0.10.4 and 0.10.5 were measured and not released: what they bring comes with 0.10.6 (What 0.10.5 brings and What
-0.10.4 brings, below).
-
-On every host  $PY -m pip install supagent-0.10.8.1-py3-none-any.whl, then once, on one host:
-      superset supagent init          tables: schema version 18 -> 18 (no table changes)
-Then restart the web servers, the Celery workers and beat. superset_config.py does not change.
-
-What changes:
-  - The learning proposes what the texts say: the AI's "part of" only with a sentence of the texts naming both and
-    saying it (quoted); its interactions only with a quote naming both ends; a subject (a topic) is no end of a link;
-    one name, one value (no twin proposed in another category); a repository's tests, fixtures and examples
-    (tests/, test/, testing/, testdata/, fixtures/, molecule/, examples/, e2e/, spec/) give no server, group or link
-    (they stay in the search); where a part runs ends with its clause; Promtail's configuration is a log
-    shipper's (its jobs no "monitors" link).
-  - To review corrects: a proposed link's kind, direction, short and full explanations are edited before it is
-    approved; each warning has its own actions (merge or reject, keep one direction, disable a document).
-  - The Categories page has "+ Link" beside "+ Category": two parts, the kind from a list (belongs to, runs on,
-    connects to, relies on, reads from, sends data to, monitors, triggers, is related to) or in your own words, the
-    words people used before offered too.
-  - The knowledge the agent searches: system_links gives the map's paths (depth 2-3: what the parts lead to, what
-    leads to them) and, for a server or a group, what its failure reaches ("if_it_fails": what runs on it, on its
-    servers and its group, then what depends on those, and further; a part that runs elsewhere too says where); a
-    category's name lists its values; a question about how the system is built gets the System map, the documents
-    and the Context first; a metric's usage lines ("a counter: use rate or increase, never SUM", the catalog's
-    formulas) are kept whole in the knowledge given with a question.
-  - A reply to the check of an answer written without a tool that speaks of the check keeps the answer it was sent
-    on (never one with figures).
-  - The reading's rules are version 0.10.6: the first reading after the upgrade reads every unit again once (a
-    proposal the new rules no longer make is withdrawn).
-Back: the 0.10.0 wheel on every host and a restart (no table to put back).
-
-What 0.10.5 brings (not released; it comes with 0.10.6)
--------------------------------------------------------
-
-  - What people add by hand changes only on evidence, with approval: a link a person drew is proposed for removal
-    when the code or a configuration states its other direction, or when a sentence naming both of its parts denies
-    it or puts it in the past (quoted); never for lack of evidence. A "Keep" is remembered with its reason, for every
-    proposed removal: the same reason is not proposed again for that link.
-  - A part with no description (one added by hand too) can get one written by the AI at the classification run,
-    from what is known of it only (the sentences that name it, its links, where the data has it), marked "written
-    by the AI" until a person saves one: learn.describe_values, OFF by default (measured on a lab map: 2 of 154
-    gave a part a role no line states, 1 reversed a link, 7 said nothing; to be fixed and measured again).
-  - The reading: environment files are configurations; an address naming a server or a VIP is the service running
-    there whose technology its line says; templated passwords, fully qualified hosts, "x_backend" upstreams, VIP
-    holders, "via" sentences, the link's kind from the address's line (README, "The documents and the code, read").
-    The reading's rules changed: the first reading after the upgrade reads every unit again once.
-Back: the 0.10.0 wheel on every host and a restart (no table to put back).
-
-What 0.10.4 brings (not released; it comes with 0.10.6)
-=======================================================
-
-What changes (Settings -> Chat settings; the agent's checks made after 0.10.0 are OFF, see 0.10.3 and 0.10.4):
-  - 0.10.1: an approval is searched at once by every server process; each wiki page read once when a wiki is given as
-    several documents; To review filtered by a word, with Approve all shown / Reject all shown on what it shows; a
-    classification run keeps time for the links; three Ansible idioms read (Jinja hosts, roles kept to a group,
-    sample files).
-  - 0.10.2: a value of the data named by a question is found whatever its writing, with the labels and fields that
-    hold it (search.values); a part's links panel says where it is in the data; To review proposes where each
-    category is in the data and lists what would confuse the agent or the search, with a fix (superset supagent lint).
-  - 0.10.3: a reply that disputes or corrects an answer can be checked again on another path (agent.correction_check,
-    off: measured with more silent mistakes on a held set).
-  - 0.10.4, the learning and the search: the documents and the code read better (README, "The documents and the
-    code, read"): denials and the past, subjects, arrows, tables of hosts, other languages, misspelled parts;
-    Prometheus, Grafana, the Beats, Monit and Caddy configurations; Compose folders, aliases and extensions;
-    versioned Kubernetes workloads and templated manifests; Ansible roles' services, databases and web sites; VIPs on
-    the System map (a VIP an address with its services and the servers behind it); a question's part names found
-    with other separators or a one-letter slip. The reading's rules changed: the first run after the upgrade reads
-    every unit again once (no LLM call again: the LLM's reading of a unit whose text did not change is kept); a
-    wiki or web page with lists has a new text once, at its next reading (its list items kept as items): new search
-    pieces, and with knowledge.understand_llm on, one more LLM reading of that page.
-    Reading takes about a quarter longer than 0.10.0's.
-  - 0.10.4, what people made: a value, a link, a part_of or an item a person added is never removed nor proposed
-    for removal because the documents, the LLM or the data say nothing of it (only a text saying a value was retired
-    proposes its retirement, with the sentence; removals are proposed only for what the learning itself made, when
-    its own source no longer states it, and wait for approval). reset-knowledge --categories now keeps the learned
-    values a person's work rests on (a link a person drew to one or described, a value a person put inside one, an
-    item a person gave one): only their learned links and items go; before, a link a person drew went with its
-    learned end.
-  - 0.10.4, the agent: off, to turn on by hand after measuring on your data: agent.claimed_query_check (an answer
-    that says a query ran when none did), agent.bare_doubt_check (a doubt with nothing new), agent.announce_ing (a
-    step announced in -ing), agent.link_limit_hint (a link's limit read on the peaks), tools.brief_crossings
-    (check_health's brief crossings).
-Back: the 0.10.0 wheel on every host and a restart (no table to put back).
-
-From 0.9.6.x to 0.10.6
-======================
-
-First a backup of Superset's database (the way back to the data as it was):
-      pg_dump -Fc -f superset-before-0.10.6.dump "<Superset's database>"
-On every host  $PY -m pip install supagent-0.10.8.1-py3-none-any.whl, then once, on one host:
-      superset supagent init          tables: schema version 17 -> 18
-(two new tables: supagent_kunit, the units of the documents and the code that were read: a page, a file; and
-supagent_kfact, what each states, with its line; nothing else changes, nothing deleted). Then restart the web
-servers, the Celery workers and beat. Settings -> Chat settings shows "supagent 0.10.8.1 (tables v18)".
-superset_config.py does not change.
-
-What starts by itself:
-  - The documents, the wiki pages and the repositories' files are read for what they state, without an LLM
-    (knowledge.understand, on): who calls whom, the databases written and read, the caches, where the logs go, the
-    metrics, what runs on which servers and the VIPs in front of them (an Ansible project's inventories, plays and
-    variables, a Kubernetes repository, a Docker Compose file, keepalived, Prometheus, Grafana; README, "The documents
-    and the code, read"). Each unit once at the next indexing (hourly, or superset supagent index), then only when its
-    text changes. A wiki is now read to the last page its links lead to; a wiki given as several documents (one per
-    space) whose pages link to each other has each page read once, by the first document that reaches it (0.10.1).
-  - What they state is proposed for the categories and the System map, with where it was read (knowledge.propose,
-    on): Data dictionary -> To review. Nothing is approved by itself, and nothing a person made or refused is
-    changed. A large Ansible project can bring many proposals at once: review them part by part.
-  - The Context: a page per part the documents describe, per server group, per repository (what it is: "An Ansible
-    project: 2 inventories (12 hosts in 5 groups), 4 playbooks, 9 roles; what it deploys: ...") and per wiki space,
-    at the next build of the Context.
-  - The search: the System map's approved values and links are searched with the rest (their descriptions and the
-    links' short and long explanations); a weak search is written again once by the LLM (search.rewrite = weak).
-  - The agent: 0.9.7's checks of its work (Settings -> Chat settings, each one a setting, on); a question of how
-    parts are connected gets the System map around them.
-  - The data and the categories (0.10.2): a question naming a value of the data (a server, a service, a status),
-    however written ("web shop", "WEB_SHOP" for "Web-Shop"), or a category value by one of its other names, gets
-    which metrics' labels and indices' fields hold it, as the data writes it (search.values, on; only the databases
-    the user may query). A part's links panel (Categories page, System map) says where it is in the data. To review
-    proposes reading a category from a label or a field that holds several of its values ("Where the categories
-    are in the data": an admin reads it, categories.fields, or sets it aside), and lists what could confuse the
-    agent or the search, each with why and what to do ("What could confuse the agent or the search": a value
-    proposed again in another category, one thing written two ways, the map in a circle, documents holding the same
-    pages, a term defined twice; merge in one click where it applies, or Set aside). superset supagent lint prints
-    the same list.
-
-To read and propose at once rather than at the next indexing (before classifying the platform, for instance):
-      superset supagent understand --propose      (--show also prints every link read, with its source)
-      superset supagent index                     (the search's pieces and vectors)
-Then To review: approve the parts and the links that are right (each shows the lines that state it). The
-descriptions of what was approved, short and long, are written by the classification and the interactions'
-reading (LLM), at the daily learning or at once:
-      superset supagent classify --minutes 30
-      superset supagent interactions --minutes 30
-      superset supagent interactions --explain --minutes 30   (the explanations still missing, at once)
-The links the AI explained before 0.10.0 were all explained as flows: a part that runs on a server "waited for" it.
-Write again the AI's own explanations of those kinds (an admin's words stay; the flows keep theirs), again until it
-says "done": true:
-      superset supagent interactions --explain --again --kinds runs_on,monitors --minutes 30
-(without --kinds: every explanation the AI wrote alone is written again)
-An approval (To review, or on the System map) is searchable at the next question in every server process (0.10.1).
-To review: the filter (a repository, a document, a part, a word) and "Approve all shown" / "Reject all shown"
-review what one repository or one document proposed at once.
-
-Settings that are new (superset supagent settings --set key=value, or Settings -> Chat settings):
-  knowledge.understand          on    read what the documents and the code state (no LLM)
-  knowledge.propose             on    propose it in To review (off: read for the search and the Context only)
-  knowledge.understand_catalog  on    the catalog's guides, notes, rules, definitions and glossaries read too
-  knowledge.understand_llm      off   the LLM reads the pages too (measured: it added more wrong links than right)
-  search.rewrite                weak  a weak search written again once by the LLM (off: never)
-  search.terms_uncapped         on    each term of a glossary a piece of its own in the search
-  search.values                 on    a value of the data named by a question: where it is (labels, fields) first
-  agent.value_elsewhere, agent.share_join_check, agent.period_window_check, agent.outer_join_check,
-  agent.shown_sql_check         on    the checks of the agent's work (0.9.7)
-
-Back to 0.9.6.9: pip install its wheel on every host and restart; nothing to run. The two new tables stay, unused
-(0.9.6.9 does not read them; its superset supagent init, if run, writes the schema number 17 again and leaves them).
-The values and links proposed from the documents stay in To review as proposals, like the learning's own. The System
-map's pieces stay in the search until 0.9.6.9's next indexing removes them (hourly; superset supagent index at once).
-The data exactly as it was before the upgrade: the backup (pg_restore; what was learned or approved since is lost).
-Rehearsed on a copy of a lab's database (0.9.6 -> 0.10.2 -> 0.9.6.9, with and without its init -> 0.10.2 again):
-the settings kept, nothing doubled, the pages, the System map and To review at each step, a chat question answered
-on 0.10.2, the backup restored identical. 0.10.4 changes no table: on a copy of a lab's data upgraded from 0.10.0 to 0.10.4,
-the tables stayed v18 and the 28 settings identical.
-
-From 0.9.6.8 to 0.9.6.9
-=======================
-
-The wheel on every host, restart; nothing to run (tables v17). The System map edited where it is drawn (editors;
-each change saved at once):
-  - The funnel on a category's name or on a part's box filters the map on it; a second click, no longer.
-  - A part's panel: what it is inside, each with "Take it out"; "Put it inside" a part found by typing, then "Move
-    inside" (out of the part of that category it was in) or "Also inside (copy)" (inside both); "Add inside" a new
-    value (of a category drawn inside its category first); "Remove this value…" (who may delete; again in Categories
-    to bring it back).
-  - A category's (i): "Add the value", "Drawn" (in a column of its own or inside another category), "Add the
-    subcategory"; "+ Category" in the legend makes a category.
-A part is never put inside itself nor inside what is inside it (refused). Back to 0.9.6.8: its wheel.
-
-From 0.9.6.7 to 0.9.6.8
-=======================
-
-The wheel on every host, restart; nothing to run (tables v17). Two corrections: reset-knowledge takes the Context
-pages it wipes out of the knowledge store and the vectors too (0.9.6.7 left them there until the store's next sync,
-so the search could still give them); and the three-roles setting is read without touching what Superset's role sync
-is doing (a first superset init, before supagent's tables exist, could lose the sync's work in 0.9.6.6 and 0.9.6.7;
-superset supagent init after it repaired it). Both commands were run on a PostgreSQL copy of a lab's database:
-roles --apply, superset init, --undo; reset-knowledge --yes, restore.
-
-From 0.9.6.6 to 0.9.6.7
-=======================
-
-The wheel on every host, restart; nothing to run (tables v17). Nothing changes by itself. New: a way to wipe what
-the learning made and make it again (the Context, the categories' values and their descriptions, the System map's
-links and theirs), e.g. once a version reads the documents better:
-  1. superset supagent reset-knowledge --context --categories --links
-     says what would go and what stays; nothing is changed. Goes: the Context pages the agent wrote, the values read
-     in the data or proposed by the LLM with the items they were given, the links neither drawn nor described by a
-     person. Stays: the values a person added (with their descriptions), the links a person drew or described, the
-     Context pages a person wrote, the items a person gave a value; with --all those go too, and the categories'
-     descriptions. The categories themselves (their names, fields, what is inside what) always stay.
-  2. The same with --yes: a backup of the knowledge first (in backup.dir; when it cannot be made, e.g. while a
-     learning runs, nothing is wiped), then the wipe.
-  3. Make them again, in this order (each can take a while on a big platform):
-       superset supagent learn                      the values read in the data's fields and labels, their links
-       superset supagent classify                   the items given their categories, the relations texts state
-       superset supagent interactions --again       the links the documents, guides, Context pages and notes state
-       superset supagent context --build --force    the Context written again
-     then Data dictionary -> To review: approve the values and the links proposed (categories.review_all on).
-  Back as before: superset supagent restore <the backup's name> --parts categories,context --yes (superset supagent
-  backups lists them).
-
-From 0.9.6.5 to 0.9.6.6
-=======================
-
-The wheel on every host, restart; nothing to run (tables v17). Nothing changes by itself. New, when you want it:
-three roles only, Admin, Editor and Viewer (supagent's AI Admin, AI Editor, AI Viewer and the earlier AI Agent
-merged into Superset's Admin, Alpha and Gamma, these two renamed Editor and Viewer):
-  1. Back up Superset's database (pg_dump -Fc -f superset-before-roles.dump "<Superset's database>"), then on one host
-       superset supagent roles
-     says what would change (the roles renamed and removed, the users and groups moved) and what stops it:
-     superset_config.py naming Alpha, Gamma or an AI role (AUTH_USER_REGISTRATION_ROLE, AUTH_ROLES_MAPPING,
-     PUBLIC_ROLE_LIKE, GUEST_ROLE_NAME...: it stops until they name Editor, Viewer or Admin), row level security
-     filters or dashboards given an AI role (give them Admin, Editor or Viewer first; --force: they lose it).
-  2. Write in superset_config.py what it says (e.g. AUTH_USER_REGISTRATION_ROLE = "Viewer", AUTH_ROLES_MAPPING
-     values "Gamma" -> "Viewer", "Alpha" -> "Editor"), restart, then
-       superset supagent roles --apply
-     Alpha becomes Editor and Gamma Viewer (the same roles: their users, row level security filters and
-     dashboards keep them); AI Admin's users get Admin, AI Editor's Editor, AI Viewer's and AI Agent's Viewer; the
-     AI roles are removed; a copy of every user's and group's roles is kept (supagent_meta "roles_backup").
-  3. From then on superset init and superset supagent init keep the three: Editor = Alpha and SQL Lab without
-     deleting, with the knowledge written (no settings); Viewer = Gamma without anything that changes something,
-     with the chat and the dictionary read; Admin = everything. The data: as before (a role or a group per team;
-     every database: superset supagent init --viewer-data all). superset supagent grant <user> --role
-     viewer|editor|admin gives them; superset fab create-user and other tools: Editor and Viewer instead of Alpha
-     and Gamma.
-  Back: superset supagent roles --undo (Alpha, Gamma and the AI roles again, every user's and group's roles as they
-  were), with superset_config.py as before. Back to 0.9.6.5 while the three roles are in use: --undo first.
-
-From 0.9.6.4 to 0.9.6.5
-=======================
-
-The wheel on every host, restart; nothing to run (tables v17). The System map in levels, display only (the agent
-reads what it read before):
-  - A category drawn inside another: Data dictionary -> Knowledge -> Categories -> Edit on the category -> Inside
-    (e.g. disk inside server, partition inside disk, cpu inside server), as many levels as you need. Its values are
-    drawn in that category's column, inside the value they are part of (else run on); the line at the bottom of a
-    box opens or closes what is inside it. A category of categories.qualified (its values named after their server)
-    is inside that category unless you choose otherwise.
-  - A value part of another value of its own category is drawn inside it (a sub-subject inside its subject).
-  - Filter the map on a part: the box above the map, or "Filter the map on it" in the part's panel. It shows what
-    the part is in, what is inside it (every level down) and the parts it is linked to.
-  - A big category's parts in groups by what they hold: servers by the components that run on them (the links
-    "runs on" the learning reads in the metrics' labels, or that people draw), or by what they belong to (their
-    application); each viewer chooses in the category's (i).
-Back to 0.9.6.4: its wheel (the setting categories.inside is then unused).
-
-0.9.6.4's sentences, read again by 0.9.6.5 the same way: among sentences of the same score the first one shown can
-differ from 0.9.6.3's (0.9.6.4 reads the texts in the order they were made; 0.9.6.3 in the order the database gave
-them); the sentences found are the same.
-
-From 0.9.6.3 to 0.9.6.4
-=======================
-
-The wheel on every host, restart; nothing to run (tables v17). The System map answers in under a second on a big
-platform: the sentences that explain the parts with no description are read by a job in the background (a thread of
-the Superset process that serves the map), once for every process: they are kept in Superset's database (rows
-map_hints* of supagent_meta), read again when the documents change or when parts are new. The first time after the
-upgrade the map shows no such sentence for a few seconds, then shows them at its next reading. What exists now (the
-documents that have pieces in the search, the metric families) is read once per document and kept 30 s per process.
-The agent's answers are 0.9.6's (its code is unchanged). Back to 0.9.6.3: its wheel (the rows map_hints* are then
-unused; delete them or leave them).
-
-From 0.9.6.2 to 0.9.6.3
-=======================
-
-The wheel on every host, restart; nothing to run (tables v17). Two more kinds of secret are masked in what the
-documents give before anything is kept: a DSN without a URL scheme (user:password@tcp(host:port)/db, as Go's MySQL
-driver writes it) and a key held by a name that says so (SIGNING_KEY, apiKey...) given a literal value. A document
-read before keeps its old text until it is read again: Documents and sites -> Read again (or wait for its next
-reading) for the repositories whose code may hold such secrets. Back to 0.9.6.2: its wheel.
-
-From 0.9.6.1 to 0.9.6.2
-=======================
-
-The wheel on every host, restart; nothing to run (tables v17). A Bitbucket repository can be given by its clone
-address (https://host/scm/KEY/repo.git, a personal one ~user, https://bitbucket.org/ws/repo.git, with or without a
-user@ in it): it is read as the repository, its default branch; a big repository's folders are all listed (the
-listing grows with the files asked). Corrections of 0.9.6.1's notes: the secrets written in a file are masked in
-every file a repository gives (its documentation and text files too, not only with "all its code"); and the check
-before its release, at a new commit, asked for the three files that had changed: two were read and the third,
-deleted, was removed (not "three changed files read"). Back to 0.9.6.1: its wheel.
-
-From 0.9.6 to 0.9.6.1
-=====================
-
-0.9.6.1's changes, in this wheel too (the steps: "From 0.9.6.x to 0.10.6" above).
-
-What changes:
-  - The Context: a page no longer stops in the middle of a sentence (descriptions were cut at 200 characters); a
-    data source's page gives its main indices' documents and time range and the fields (or labels) of its first
-    three main indices or metrics (context.fields_shown, 30); an AI-written page cut by the LLM's length limit is
-    asked to go on; one page whose LLM call fails no longer stops the build (the others are written, the search is
-    updated, the run says "partial" with the pages not written). The pages change at the next build (a change waits
-    for validation in To review, context.review).
-  - To review: a new Context page has Reject (shown to nobody and not searched; proposed again only when its sources
-    change); a change kept as it is is no longer proposed again with the same sources.
-  - Documents and sites: the site's certificate is checked as before, or with a CA file (the document's, or
-    docs.ca_bundle for every document: the company's root CA, a PEM file on every Superset host), or not checked
-    (Edit: "certificate not checked", or docs.verify_tls off). A site whose certificate is not trusted says so.
-  - Bitbucket: "A repository: read" = all its code too reads the source code (every common language, build and
-    deployment files, 5,000 files at most a document), never the files that hold keys (.env, *.pem, *.key...) nor
-    the vendored and built ones; the secrets written in the code are masked before anything is kept. A repository is
-    read again only as far as it changed since the commit read last time (the same commit: nothing is read).
-  - The search: a document's pieces are named after their page, so that a changed page makes again its pieces only.
-    At the first index after the upgrade, the pieces of the documents read from an address are made again once
-    (their vectors too: a few minutes for thousands of pieces).
-
-Back to 0.9.6: pip install the 0.9.6 wheel on every host and restart. Nothing in the tables changed; the documents'
-pieces are made again once more with 0.9.6's names; a Context page rejected with 0.9.6.1 is shown again by 0.9.6.
-
-From 0.9 to 0.9.6
-=================
-
-On every host  $PY -m pip install supagent-0.10.8.1-py3-none-any.whl, then once, on one host:
-      superset supagent init          tables: schema version 15 -> 18; the roles AI Admin, AI Editor, AI Viewer
-Then restart the web servers, the Celery workers and beat. Settings -> Chat settings shows "supagent 0.10.6.1 (tables
-v18)". Give people their role (superset supagent grant <user> --role viewer|editor|admin): the role AI Agent of
-earlier versions is kept as it was, nobody loses an access.
-
-What changes in Superset's database (nothing deleted, superset_config.py unchanged):
-  - new nullable columns: supagent_link.both_ways, .seen_at, .proposed_drop, .proposed_drop_at; supagent_note.group_id;
-    supagent_memory.group_id; supagent_recipe.title, .description, .how, .tasks, .summary_by, .summary_at;
-    supagent_context.proposed_content, .proposed_sources, .proposed_kind, .proposed_hash, .proposed_at,
-    .proposed_drop, .compared, .reviewed_by, .reviewed_at, .edited_by.
-  - "part of" becomes links of the System map, once, at the init: what a value was part of (and the parts the
-    learning proposed or an admin declined) become links of kind part_of, approved, proposed or declined as they were.
-    The column supagent_facet.parents is kept as it was and no longer read.
-
-What starts by itself (each one can be switched off in Settings):
-  - The search reads a misspelled word as the knowledge spells it (search.spelling); documents are cut at their
-    sections: their pieces are cut again at the next indexing (hourly with Celery beat, or superset supagent index).
-  - Links read from the data: the values a metric's series carry together are linked at once
-    (categories.label_links); a link the data has not shown for categories.data_link_days days is proposed for
-    removal, never removed alone.
-  - A change of a Context page waits for a person's validation (context.review).
-  - Investigations: a part made of other parts (a pool and its servers) is checked with them (agent.with_parts).
-  - A hard limit of tool calls per question (agent.max_steps, 16; agent.max_steps_big, 32, for an investigation).
-
-Off by default (Settings to turn it on): the question read before the work (agent.read_question), written again
-as one precise request in the team's names (shown as "Understood as" and given to the agent) by an LLM call of its
-own, at the same time as the routing call; with it, a general question (a script, a definition) is answered without
-the platform's data (agent.general_answers). Measured before the release, the reading misled follow-ups ("that"
-read as the last figure, "the same weekday a week earlier" read with the names of unrelated charts).
-
-Back to 0.9.4: pip install the 0.9.4 wheel on every host and restart. The new columns stay, unused. 0.9.4 reads
-supagent_facet.parents as it was before the upgrade (what was made part of something in 0.9.6 is not in it); its
-System map draws the links of 0.9.6 as interactions named by their kind ("part_of", "link:..."), their description
-as their note; it shows no note nor memory kept for a group. The roles AI Admin, AI Editor and AI Viewer stay
-(remove them in Superset's role list if they are not wanted).
-
-From 0.8 to 0.9.0
-=================
-
-On every host  $PY -m pip install supagent-0.10.8.1-py3-none-any.whl, then once, on one host:
-      superset supagent init          tables: schema version 14 -> 18
-(three new nullable columns on supagent_link: detail, evidence, explained_by: the long explanation of an
-interaction, where it was found, who explained it; the sentence an older proposed interaction kept as its note
-moves to its evidence). Then restart the web servers, the Celery workers and beat. Settings -> Chat settings
-shows "supagent 0.10.6 (tables v18)".
-
-What starts by itself:
-  - A question that asks what is wrong and why gets the system around it, two more tools (compare_groups,
-    system_links), the investigation's steps and twice the calls of an answer (agent.max_steps). Nothing to set.
-    compare_groups reads every measure of a table in one call (about a hundred small aggregations filtered on
-    the question's scope, three at a time): with osagg 0.2.13 it takes 4 to 6 seconds, with 0.2.12 about twice
-    that (same results). On a busy OpenSearch: Settings -> agent.compare_threads = 1 (one query at a time) and
-    agent.compare_seconds (45: after it, no further field is read).
-    When the rows wait on one value (a pool, a queue), the same call also compares every row that has this value
-    (who else is there, what holds it): about sixty more aggregations, 8 to 10 seconds in all. To leave it to the
-    agent's own calls: Settings -> agent.compare_follow = off.
-    The days your team compares with: Settings -> agent.compare_against (yesterday, 1 week ago, 4 weeks ago by
-    default; e.g. "yesterday, 1 week ago, 3 weeks ago, 3 months ago"; empty: the usual of the last days only).
-    What makes it say more: in the catalog, a description of each time field of the tables of runs (released,
-    started, ended), usual_of on the field that holds a usual value, and the relationships to the tables of
-    changes and alerts (README, Investigations: What to prepare).
-  - With the daily learning, the LLM reads the documents, guides, Context pages and team notes for the
-    interactions they state between known parts (learn.interactions, on; at most ten minutes a day, each text
-    once). What it finds waits in Data dictionary -> To review; nothing is drawn or used before an admin approves
-    it. To leave it off: Settings -> learn.interactions.
-  - An answer of an investigation marked Helpful keeps its path instead of its last query (To review). Every
-    other answer marked Helpful keeps, with its query, its path (the tables and fields, the metrics and labels,
-    the steps); one that ran no query to keep (a health check, a comparison) is learned as its path. An admin
-    corrects a path in Edit before confirming.
-  - The categories: the new values the learning reads in the data's fields (categories.fields) now wait in To
-    review like the LLM's proposals (one click approves a category's found values); the values in use stay as
-    they are. Parts that look retired are proposed there too (categories.retire_days, 14): nothing is retired by
-    itself. To have the values of the data approved at once as before: Settings -> categories.review_all off.
-  - superset supagent classify (and Classify now in the settings) is a run listed with the learning runs. Each
-    Context build is followed by the classification (context.classify_after, on), which reads what the Context
-    wrote; the nightly learning leaves the categories to it.
-  - Every interaction of the System map gets a short and a long explanation (what to do when an investigation
-    follows it), written by the LLM with the classification for the ones that have none (an admin's words are
-    kept); the lines of the map carry no text, a click shows them. The agent gets them.
-  - With the classification, the log tables are read for the interactions their lines state (learn.interactions_logs,
-    on; no LLM): what they find waits in To review with its evidence, like the documents' proposals.
-  - Log tables: compare_logs (what the logs say that they do not usually) is offered to investigations and to
-    the questions about status; a table is read as logs when it has a text field (a message) and a time field.
-    Its counting line by line stops after 40 seconds on a big table (said in its result).
-  - A backup of the knowledge is written every day at 01:00 (the workers' beat) in supagent-backups in Superset's
-    home, the last 14 kept (Settings -> Backups of the knowledge: backup.enabled, backup.hour, backup.keep,
-    backup.dir). With several servers, set backup.dir to a directory they share. No secret is in a file.
-What helps most, and what is missing: superset supagent check-system  (and --question "..." for one question).
-
-Back to 0.8.2: pip install the 0.8.2 wheel on every host, then, in Superset's database, remove what 0.8 does not
-know (it would draw a waiting interaction as an approved one, and give a path as a query to run; the path
-kept with the other learned answers is ignored by 0.8; the three new columns of supagent_link stay, unused):
-      DELETE FROM supagent_link WHERE status = 'proposed' AND a_ref LIKE 'facet:%' AND b_ref LIKE 'facet:%';
-      DELETE FROM supagent_recipe WHERE tool IN ('investigation', 'path');
-      DELETE FROM supagent_classified WHERE ref LIKE '%#links';
-   and restart. The interactions an admin approved stay (0.8 draws them); the rejected ones stay too, unseen.
-   The values found in the data that still wait in To review are approved by 0.8's next learning (its rule); the
-   map's groups and moved categories, the categories' descriptions and the retirement proposals are ignored by
-   0.8 and found again by 0.9.
-
-Upgrade from 0.7 to 0.8.0
-========================
-
-What changes:
-  - The pages: the explanations behind an "i" (a click shows them); bigger tabs; Learned by the agent in Knowledge;
-    To review's panels close with their button; every delete asks in a small card; the chat panel on Superset's
-    pages floats (moved, resized) or stays docked.
-  - The catalog's classification "note" is "guide": init renames the entries, their history and their search
-    pieces (the knowledge store too). A YAML with "note" still imports as guide.
-  - Learned answers corrected before they are confirmed (a changed query runs first); words put on a table by hand
-    (Where the data of the questions was).
-  - The Context read as documentation, exported as Word or PDF; the System map (Knowledge -> System map).
-  - Documents and sites: a sign-in (token, user and password, or a header), kept encrypted with Superset's
-    SECRET_KEY: keep the same SECRET_KEY on every host (as Superset itself needs). Confluence and Bitbucket read
-    through their APIs. An intranet address needs its domain in docs.allowed_domains, as before.
-  - The subjects of a chat: each question gets the messages of its subject only (agent.subjects, on). Off: the last
-    exchanges, as before.
-  - Superset's database: new nullable columns (supagent_message.topic, supagent_recipe.edited_by, .edited_at,
-    .previous, supagent_association.source, .added_by, supagent_doc.reader, .auth, .secret, supagent_link.note),
-    schema 14 (15 with this wheel: three more columns of supagent_link, see "From 0.8 to 0.9.0"); the guides
-    renamed; no table added, nothing deleted. superset_config.py does not change.
-
-Steps (Superset stopped for a few minutes):
- 1. Stop the web servers, the Celery workers and beat, on every host.
- 2. Back up: pg_dump -Fc -f superset-before-0.8.0.dump "<Superset's database>"; $PY -m pip freeze > pip-before-0.8.0.txt
- 3. On every host: $PY -m pip install supagent-0.10.8.1-py3-none-any.whl    ($PY -m pip show supagent: 0.10.8.1)
- 4. Once, on one host: superset supagent init
-      tables: schema version 13 -> 18
-      knowledge store: N pieces of the catalog's notes are guides now      (when the store is used and had some)
- 5. Start everything. Checks: Settings -> Chat settings shows "supagent 0.10.8.1 (tables v18)"; Data dictionary ->
-    Knowledge -> Catalog: the former notes are guides; a question in the chat answers.
-
-Back to 0.7.1: stop, pip install the 0.7.1 wheel, then in Superset's database:
-      UPDATE supagent_entry SET classification = 'note' WHERE classification = 'guide';
-      UPDATE supagent_entry_version SET classification = 'note' WHERE classification = 'guide';
-      UPDATE supagent_chunk SET kind = 'note' WHERE kind = 'guide';
-   superset supagent init (schema back to 13: the new columns stay, unused), superset supagent store rebuild, start.
-   A site's saved sign-in is unknown to 0.7 (it reads the site without it).
-
-Upgrade from 0.6.0 to 0.7.0
-===========================
-
-What changes (each one can be switched off):
-  - Notes: every user of the agent may write notes (the chat's Notes button, "/note ..." or "/mynote ..." in the
-    question box), for the team or for themselves; the agent finds them, says whose and of which day, never as a
-    rule. Data dictionary -> Knowledge -> Notes. Asked in the chat, the agent also writes, changes (earlier
-    versions kept) and deletes notes as the user (a deletion only after the user's yes).
-  - The charts and dashboards looked at every night, with the Context build: each chart's last full day against
-    the same weekday of the 4 weeks before; what each chart shows in words (LLM, charts.max_llm_calls a night);
-    the agent answers "anything unusual on the X dashboard?" (chart_anomalies). Off: charts.scan=false. Gentle on
-    the databases: charts.max_requests_per_minute (12 per database); one that answers it is overloaded is left for
-    the next night.
-  - Data dictionary -> Learned by the agent -> Where the data of the questions was: one row per table, pages.
-  - Reliability fixes (always on): a period the question puts on a named time ("parcels shipped on ...",
-    "tickets opened ...") is counted on that time field; an index's time field is its dataset's main time
-    column when the dataset in Superset has one (from the first learning run after the upgrade: the next night,
-    or superset supagent learn); a team rule's condition is applied the way the rule writes it ("... (F = 'V')
-    ... never count them (F <> 'V')" leaves V out) and only to the tables it names; a question about the future
-    gets past figures, never a forecast figure.
-  - Data dictionary: Search lists everything found (pages, each name a link); categories added by hand, moved
-    between categories, part of several others (a component of two applications), categories of your own read
-    from the data's fields (categories.fields), the relations the data shows proposed to an admin, a System map;
-    To review: Change... besides Approve and Reject.
-  - A change: nothing the LLM finds is used before an admin approves it (categories.review_all, on): its
-    categories and relations wait in To review (Approve all shown). categories.review_all=false: as in 0.6.
-  - Not on: agent.cross_check (a test: a second, independent computation of the classic agent's figures).
-  - Superset's database: 2 new tables (supagent_note, supagent_chart_scan) and one new column
-    (supagent_facet.parents, .suggested, .origins), schema 13; nothing else changes.
-
-Steps: as steps 3 to 9 of "Upgrade from 0.5.4 to 0.6.0" below (stop, back up, pip install this wheel on every
-host, superset supagent init once: "tables: schema version 9 -> 13", start), then, to see the charts now rather
-than the next night: superset supagent charts --scan (and --understand for what they show).
-Back to 0.6.0: pip install the 0.6.0 wheel, superset supagent init (the 2 tables and the 3 columns stay, unused).
-
-Upgrade from 0.5.4 to 0.6.0
-===========================
-
-What changes (each one can be switched off):
-  - The router (MOA): before each answer, one short LLM call (60 s at most) chooses the kind of work
-    (functional, technical, incident, charts, observability, infrastructure). Off: agent.router=false
-  - The knowledge store, when vector, pg_trgm or pg_textsearch is in Superset's database: init builds it,
-    then the search runs in PostgreSQL. Off: search.store=off (the search of 0.5.4)
-  - The chats go into the store; each user can search their own (a search box above the chats).
-    Off: search.chats=false
-  - The catalog, the team memory, the Context, the documents and sites are now edited in the Data dictionary
-    (Settings -> Data dictionary), no longer in Settings -> Chat settings. A save answers at once.
-  - Categories of the knowledge: classified by the LLM with the daily learning (400 items a day at most).
-  - Not changed: the classic pipeline answers (agent.pipeline = classic); the reranker is off.
-  - Superset's database: 6 new tables (supagent_route, supagent_facet, supagent_tag, supagent_link,
-    supagent_classified, supagent_item_use) and the schema supagent_store; no existing table or column
-    changes, nothing is deleted. superset_config.py does not change.
-
-A. Before the day (nothing changes yet)
-
- 1. PostgreSQL, connected to Superset's database with psql (SHOW shared_preload_libraries needs a superuser or
-    a role with pg_read_all_settings; the two SELECTs work for any user, Superset's too):
-
-      SHOW shared_preload_libraries;
-      SELECT extname, extversion, extnamespace::regnamespace AS schema FROM pg_extension
-       WHERE extname IN ('vector', 'pg_trgm', 'pg_textsearch');
-      SELECT has_database_privilege('<Superset database user>', current_database(), 'CREATE');
-
-    - pg_textsearch 0.5.x in shared_preload_libraries: take it out (or upgrade pg_textsearch to 1.x), then
-      restart PostgreSQL, BEFORE the upgrade. With 0.5.x a ROLLBACK after an error can fail ("ResourceOwnerEnlarge
-      called after release started") and leave the session stuck; preloaded, that is every session, Superset's
-      own too, with 0.5.4 already. Not preloaded, it is loaded only by the store's sessions, which never run a
-      transaction. 1.x has the fix (and must be preloaded).
-    - The extensions must be in Superset's database itself (CREATE EXTENSION is per database), in any schema.
-    - CREATE privilege "f": GRANT CREATE ON DATABASE <Superset database> TO <Superset database user>;
-      or keep the store off (step 8). Without it init says "knowledge store: not built" and the search of
-      0.5.4 answers.
- 2. Check the wheel (sha256sum -c SHA256SUMS) and keep the 0.5.4 wheel for a rollback.
-
-B. The upgrade (Superset stopped for a few minutes)
-
- 3. Stop the web servers, the Celery workers and Celery beat, on every host.
-    (A running 0.5.4 process must not load files of 0.6.0: install while everything is stopped.)
- 4. Back up (PY: the Python of Superset's virtualenv, as in step 1 of a new install):
-      PY=$(head -1 "$(command -v superset)" | sed 's/^#!//')
-      pg_dump -Fc -f superset-before-0.6.0.dump "<Superset's database>"
-      $PY -m pip freeze > pip-before-0.6.0.txt
- 5. Install, on every host that runs Superset (web servers, workers, beat):
-      PY=$(head -1 "$(command -v superset)" | sed 's/^#!//')
-      $PY -m pip install supagent-0.6.0-py3-none-any.whl
-      $PY -m pip show supagent | head -2                     (Version: 0.6.0)
-    No other package is installed or changed (pydantic is already there). supagent[graph] is not needed.
- 6. Once, on one host:
-      superset supagent init
-    It prints, among other lines (the rehearsal of this upgrade on a copy of the lab's database):
-      tables: schema version 7 -> 9
-      knowledge store: built (2064 pieces, 14146 names, pg_textsearch 0.5.0, vectors 1024) in 10.8 s
-    and the warnings to read (e.g. pg_textsearch 0.5.0 is a pre-release: see step 1). "knowledge store: not
-    used" or "not built" + the reason: the search of 0.5.4 answers; check with superset supagent store status.
-    init takes a few minutes: the store (the lab at scale: 10,000 pieces, 380,000 names in 107 s), then the
-    vectors of the last 2,000 chats' questions, older ones hourly after (the rehearsal: 3 minutes in all, the
-    embeddings on a CPU). To keep the stop short: superset supagent settings --set search.store=off before init,
-    and after step 9:
-      superset supagent settings --set search.store=auto
-      superset supagent store rebuild           (while people work; the search of 0.5.4 answers meanwhile)
- 7. The LLM and embeddings are unchanged; check them from this host: superset supagent test-llm
- 8. Optional: start with 0.5.4's behaviour and switch the new parts on later:
-      superset supagent settings --set agent.router=false --set search.store=off
-    (back on: --set agent.router=true --set search.store=auto, then superset supagent store rebuild if init
-    did not build it)
- 9. Start the web servers, the workers and beat.
-
-C. Checks
-
-10. superset supagent store status         extensions, versions, rows; read its "warnings"
-    superset supagent check-knowledge      exit code 0: everything the team put in reaches the agent
-    superset supagent ask --user <admin> "<a question your team often asks>"
-    In Superset: Chat (one question; the search box above the chats), Settings -> Data dictionary (tabs To
-    review, Knowledge, Data, Learned by the agent, Search); Settings -> Chat settings shows "supagent 0.6.0
-    (tables v9)".
-11. Categories, once (needs the LLM; then every day with the learning; a later run continues):
-      superset supagent classify --minutes 30
-    Then Data dictionary -> To review: the new categories, the unsure tags, the "same as" relations (the
-    tags on a new category come up once the category is approved; classify counts them already). The
-    rehearsal: 93 items in 3 minutes (12 LLM calls), 18 new categories and 42 tags to review.
-
-D. Roll back to 0.5.4
-
-12. Stop everything; on every host: $PY -m pip install supagent-0.5.4-py3-none-any.whl; once:
-    superset supagent init (it records schema 7 again); start everything. The new tables and the schema
-    supagent_store stay, unused by 0.5.4 (to drop the store, before going back, with 0.6.0:
-    superset supagent store wipe --yes). The vectors are still in supagent_chunk: nothing to embed again.
-    The backup (step 4) is only for a damaged database (services stopped; as Superset's database user, the
-    errors "must be owner of extension ..." are expected: the extensions stay; then init of the version installed):
-      pg_restore --clean --if-exists -d "<Superset's database>" superset-before-0.6.0.dump
-    Back to 0.6.0 later: steps 3, 5, 6, 9, then superset supagent store sync (the chats of the meantime).
-
-E. Later, optional
-
-    - pg_textsearch 1.x (fixed; in shared_preload_libraries), then: superset supagent store rebuild
-    - A cross-encoder reranker (serve it next to the embeddings, e.g. Qwen3-Reranker-0.6B or
-      bge-reranker-v2-m3 on llama.cpp --reranking, vLLM, Infinity or text-embeddings-inference; measure it on
-      your data first, see the guide):
-        superset supagent settings --set rerank.url=http://<gateway>:8092/v1/rerank --set rerank.api=jina
-          [--set rerank.model=<name>] [--set rerank.auth=llm]        (tei: --set rerank.api=tei)
-    - The governed pipeline (the model fills a plan, code checks it and writes the queries; see the guide):
-        $PY -m pip freeze | grep -iv '^supagent' > /tmp/pinned.txt        # what is installed stays as it is
-        $PY -m pip install "supagent-0.6.0-py3-none-any.whl[graph]" -c /tmp/pinned.txt
-                    # without [graph]: no LangGraph, no MCP servers (the governed pipeline runs its steps in order)
-        superset supagent ask --user <name> --pipeline governed "How many ... on 23 September?"   (try first)
-        superset supagent settings --set agent.pipeline=governed         # back: --set agent.pipeline=classic
-        restart the web servers and the workers
-    - Other MCP servers as sources (needs [graph]):
-        superset supagent settings --set 'mcp.servers=[{"name": "tickets", "transport": "streamable_http",
-          "url": "https://tickets.example/mcp", "headers": {"Authorization": "Bearer ..."},
-          "description": "Support tickets of the teams", "write": ["close_ticket"]}]'
-    - A backup of Superset's database without the store (it is rebuilt from the rest):
-        pg_dump --exclude-schema=supagent_store ...
-
-Older upgrades: pip install the new wheel, superset supagent init, restart.
-   From a 0.6.0 test version (0.6.0b1 to 0.6.0b7): the same; 0.6.0 is 0.6.0b7.
-   0.5.4 / 0.5.3 / 0.5.2 / 0.5.1: no new table. Several databases with the same indices or metrics: optionally
-   superset supagent settings --set "agent.preferred_databases=<name or id>,<name or id>"
-   0.5.0: init adds the tables supagent_context and supagent_llm_call and the column
-   supagent_message.feedback_reason (schema 7), and merges the copies of the same memory.
-   Then check that everything the team put in reaches the agent (exit code 1 on a problem):
-   superset supagent check-knowledge
-   From 0.1: init adds the new tables and columns and splits the catalog into entries (the
-   former catalog is kept as a backup in supagent_document).
-   From 0.2.0 / 0.2.1: learned answers now come only from Helpful. init sends the ones users
-   marked Helpful to review (Data dictionary -> To review: Confirm / Reject); the ones
-   those versions saved by themselves are no longer listed nor used; to delete them:
-   superset supagent remove-auto-learned
-   Then, once: superset supagent tidy-learned   (generic questions and chat names, duplicates merged;
-   needs the LLM, about 5-10 s per learned answer or chat; --limit N; the daily learning also does
-   50 a day by itself)
-
-Learn again from scratch (every database, or --database NAME):
-   superset supagent forget-learned          (shows what would be forgotten; nothing changes)
-   superset supagent forget-learned --yes    (forgets it; catalog, learned answers, chats and
-                                              admins' dictionary edits are kept)
-   superset supagent learn --minutes 240     (or wait for the daily run)
-
-Many users: without Celery workers (step 5), answers run in the web server; start it with several
-workers and threads, e.g. gunicorn -w 4 -k gthread --threads 8 ... "superset.app:create_app()".
-The number of answers in parallel is mostly set by the LLM server (how many requests it serves
-at once).
-Remove: delete the config line and restart (the supagent_* tables stay until you drop them).
+The full agent is gone (0.19.0)
+-------------------------------
+The package holds the light mode only, which is on by default since 0.13.0. If you had turned "light mode" off to keep the full agent (its
+own SQL, charts made in the chat, the memories, the categories, the System map, the Context, alert rules drafted), stay on 0.18.0.
+With the light mode on, nothing that you use goes away.
+
+The steps
+---------
+1. pip install the wheel on every host (step 1 above).
+2. superset supagent init                      once, on one host. From 0.18.0: no table changes (v24). From before: the missing tables
+                                               and columns are added.
+3. Restart the web server, the workers and beat. In the browser, reload once with Ctrl+F5.
+4. From before 0.14.4: Settings -> Daily learning -> Learn now, once.
+   From 0.16.0 or before: Settings -> Choose the dashboards, once; and the names to confirm at the top of the Map.
+
+What people wrote stays: the catalog, the corrections of the map, what was taught, the documents, the notes, the reports, the chats.
+Settings of the full agent that were saved are no longer read; they are harmless.
+
+The old tables
+--------------
+19 tables of the full agent (memories, categories, relations, the Context...) stay in the database, and nothing reads them: 0.18.0 can be put
+back at any moment. Once you are sure:
+   superset supagent old-tables                what is there, with the number of rows
+   superset supagent old-tables --drop         removes them for good (0.18.0 would then start with empty ones)
+
+Go back
+-------
+Install the wheel you had and restart. The tables work with 0.18.0 as they are.

@@ -3,15 +3,13 @@ what it changes, what it refuses. The LLM is played; nothing leaves the test."""
 from __future__ import annotations
 
 import json
-import os
-import types
 
 import pytest
 from click.testing import CliRunner
 
-from test_platform_learned import learned, patch, platform  # noqa: F401  (the fixtures: a learned platform)
-
-ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+from test_platform_learned import learned  # noqa: F401
+from test_platform_learned import patch  # noqa: F401
+from test_platform_learned import platform  # noqa: F401
 
 
 @pytest.fixture()
@@ -91,14 +89,6 @@ def test_the_roles_and_who_has_them(run):
     assert "Error" in run("roles", "--undo", code=1)
 
 
-def test_settings_are_shown_set_and_refused(run):
-    out = run("settings", "--set", "agent.max_steps=9", "--set", "llm.token=secret-token-1")
-    assert "secret-token-1" not in out and "(set)" in out
-    assert "KEY=VALUE" in run("settings", "--set", "agent.max_steps", code=2)
-    assert "nosuch.key" in run("settings", "--set", "nosuch.key=1", code=1) and "nosuch.key" in run("settings", "--unset", "nosuch.key", code=1)
-    run("settings", "--unset", "agent.max_steps", "--unset", "llm.token")
-
-
 def test_the_llm_is_tested(run, monkeypatch):
     from supagent import llm as L
 
@@ -111,7 +101,7 @@ def test_the_llm_is_tested(run, monkeypatch):
 
     monkeypatch.setattr(L, "LLM", Good)
     out = run("test-llm", "--profile")
-    assert "model: small-model" in out and '"context": 8192' in out and "  - tool calls work" in out and "what the agent gives the LLM:" in out
+    assert "model: small-model" in out and '"context": 8192' in out and "  - tool calls work" in out
 
     class Bad:
         def __init__(self):
@@ -119,24 +109,6 @@ def test_the_llm_is_tested(run, monkeypatch):
 
     monkeypatch.setattr(L, "LLM", Bad)
     assert "no address" in run("test-llm", code=1)
-
-
-def test_learning_planned_run_and_stopped(run, monkeypatch):
-    from supagent.knowledge import learner
-
-    out = run("learn", "--plan")
-    assert "metrics" in out and "requests = " in out
-    monkeypatch.setattr(learner, "plan_learning", lambda names: [{"database": "A", "skipped": "no right"}, {"database": "B", "error": "down"},
-                                                                 {"database": "C", "backend": "osagg", "objects": 3, "new": 1, "due": 2, "requests": 50, "minutes": 90,
-                                                                  "limit_minutes": 60, "history_requests": 12}])
-    out = run("learn", "--plan")
-    assert "A: not learned: no right" in out and "B: down" in out and "more than the time limit" in out and "about 12 lookups" in out
-    assert "no learning run is running" in run("learn", "--stop")
-    out = run("learn", "--no-llm")
-    assert out.startswith("Learning run ") or "Learning run " in out
-    assert json.loads(run("learn", "--json", "--minutes", "5")[0:].split("\n", 0)[0])["status"] in ("done", "partial")
-    monkeypatch.setattr(learner, "run_learning", lambda **k: {"status": "error", "reason": "the database is gone"})
-    assert "the database is gone" in run("learn", code=1)
 
 
 def test_the_catalog_goes_in_and_comes_out(run, tmp_path):
@@ -148,71 +120,15 @@ def test_the_catalog_goes_in_and_comes_out(run, tmp_path):
     assert "failed order" in out
     f.write_text("glossary: [", encoding="utf-8")
     assert "invalid YAML" in run("import-catalog", f, code=1)
-    assert "no service user: set the setting mcp.user" in run("push-metrics", code=1)
-    from supagent import settings
-
-    settings.set_value("mcp.user", "admin")
-    try:
-        run("push-descriptions", "--labels")
-        run("push-metrics")
-    finally:
-        settings.set_value("mcp.user", None)
-    assert "certain" in run("agent-catalog", "--help") and run("agent-catalog", "--no-docs").strip().startswith("{")
 
 
 def test_what_is_known_is_shown(run):
     out = run("knowledge", "--changes", 30)
-    assert "learned 20" in out and "relations: " in out and "\nrun " in out
-    assert run("describe", "orders").strip() and run("describe", "--name", "shop_orders_total").strip()
-    assert run("search", "failed order") is not None and run("gaps") and json.loads(run("stats")) is not None and run("evaluate", "--limit", "5")
-    assert "searchable pieces: " in run("check-knowledge", code=run_code(run, "check-knowledge"))
-    assert json.loads(run("check-knowledge", "--json", code=run_code(run, "check-knowledge", "--json")))["pieces"]["total"] >= 0
-    assert run("check-system") and json.loads(run("check-system", "--json", "--question", "why did orders fail?")) is not None
-    assert "warning" in run("lint") and isinstance(json.loads(run("lint", "--json")), list)
+    assert "learned 20" in out and "\nrun " in out
+    assert run("search", "failed order") is not None and json.loads(run("stats")) is not None and "metrics" in run("names")
 
 
-def run_code(run, *args):
-    """The exit code says whether there is a problem: either is right here."""
-    from supagent.cli import supagent
-
-    return CliRunner().invoke(supagent, list(args), obj=run.__closure__ and _script(run)).exit_code
-
-
-def _script(run):
-    app = next(c.cell_contents for c in run.__closure__ if hasattr(c.cell_contents, "app_context"))
-    return __import__("flask").cli.ScriptInfo(create_app=lambda: app)
-
-
-def test_the_context_is_built_and_listed(run):
-    assert "no Context page yet" in run("context") or "version" in run("context")
-    out = run("context", "--build", "--no-llm", "--no-classify")
-    assert '"status": "done"' in out or '"status": "partial"' in out
-    assert "facts" in run("context")
-
-
-def test_the_prompt_and_an_answer_without_a_page(run, monkeypatch):
-    from supagent.governed import pipeline
-
-    out = run("prompt", "how many orders failed yesterday?", "--user", "admin")
-    assert "=== instructions: " in out and "=== with the question" in out and "how many orders failed yesterday?" in out
-    assert "=== instructions\n" in run("prompt", "orders", "--user", "admin", "--full")
-
-    class Agent:
-        superset = types.SimpleNamespace(error="Superset's tools are not all there")
-
-        def ask(self, q):
-            return "42 orders.", [{"tool": "execute_sql", "args": {"sql": "SELECT 1"}, "status": "ok", "seconds": 0.1}]
-
-        def close(self):
-            pass
-
-    monkeypatch.setattr(pipeline, "make_agent", lambda user: Agent())
-    out = run("ask", "orders?", "--user", "admin")
-    assert "42 orders." in out and "-> execute_sql" in out and "not all there" in out
-    assert "-> execute_sql" not in run("ask", "orders?", "--user", "admin", "--no-steps")
-
-
-def test_documents_index_and_classification(run, monkeypatch):
+def test_documents_and_the_index(run, monkeypatch):
     from supagent import llm as L
 
     class Silent:
@@ -226,13 +142,6 @@ def test_documents_index_and_classification(run, monkeypatch):
 
     monkeypatch.setattr(L, "LLM", Silent)
     assert '"' in run("index", "--refresh-docs") and '"' in run("index", "--minutes", "1")
-    assert run("understand", "--show", "--propose").strip()
-    assert run("consolidate", "--dry-run", "--llm-calls", "0").strip() and run("consolidate", "--llm-calls", "0", "--mode", "propose").strip()
-    assert "waiting_for_review" in run("classify", "--minutes", "1", "--limit", "1")
-    assert "waiting_for_review" in run("interactions", "--limit", "1") and "waiting_for_review" in run("interactions", "--explain", "--limit", "1", "--kinds", "runs_on, monitors")
-    run("charts", "--scan", "--minutes", "1")
-    run("charts", "--understand", "--chart", "1")
-    assert run("tidy-learned", "--limit", "1").strip().startswith("{") and "learned answers saved automatically deleted" in run("remove-auto-learned")
 
 
 def test_the_store_without_postgresql(run):
@@ -261,10 +170,6 @@ def test_a_backup_and_its_return(run, tmp_path, monkeypatch):
         bad = tmp_path / name.replace("supagent", "supagent")
         (tmp_path / ("x" + bad.name)).write_bytes(b"not a zip")
         assert "Error" in run("restore", "x" + bad.name, code=1)
-        assert "say what to wipe" in run("reset-knowledge", code=1)
-        assert "add --yes to wipe" in run("reset-knowledge", "--context", "--links")
-        out = run("reset-knowledge", "--context", "--yes")
-        assert "goes: " in out and "backup" in out
     finally:
         settings.set_value("backup.dir", None)
 
@@ -294,7 +199,7 @@ def test_what_was_learned_is_forgotten_last(run):
     assert "Nothing was changed. Add --yes" in out or "nothing learned yet for Mimir" in out
     assert "Nothing was changed" in run("forget-learned")
     assert "Forgotten." in run("forget-learned", "--everything", "--yes")
-    assert "no object, 0 relations" in run("forget-learned")
+    assert "no object, 0 changes" in run("forget-learned")
 
 
 def test_the_tools_are_not_served_open_to_all(run, monkeypatch):
@@ -309,9 +214,71 @@ def test_the_tools_are_not_served_open_to_all(run, monkeypatch):
 
         served = []
         monkeypatch.setattr(fastmcp.FastMCP, "run", lambda self, **k: served.append(k))
-        assert "MCP tools on http://127.0.0.1:5009/mcp" in run("mcp", "--tools", "all") and served[-1]["port"] == 5009
+        assert "The monitoring map on http://127.0.0.1:5009/mcp" in run("mcp") and served[-1]["port"] == 5009
         settings.set_value("mcp.token", "t0ken")
-        assert "read only" in run("mcp", "--tools", "map", "--host", "0.0.0.0") and served[-1]["middleware"]
+        assert "read only" in run("mcp", "--host", "0.0.0.0") and served[-1]["middleware"]
     finally:
         settings.set_value("mcp.user", None)
         settings.set_value("mcp.token", None)
+
+
+# ---- (0.19.0)
+def test_settings_from_the_command_line(run):
+    from supagent import settings
+
+    with_words = run("settings", "--set", "learn.stop_after_errors=7")
+    assert "learn.stop_after_errors" in with_words
+    assert int(settings.get("learn.stop_after_errors")) == 7
+    assert "KEY=VALUE" in run("settings", "--set", "learn.stop_after_errors", code=2)
+    assert "no.such" in run("settings", "--set", "no.such=1", code=1) and "Error" in run("settings", "--set", "learn.stop_after_errors=many", code=1)
+    run("settings", "--unset", "learn.stop_after_errors")
+    assert int(settings.get("learn.stop_after_errors")) == settings.BY_KEY["learn.stop_after_errors"].default
+
+
+def test_a_learning_run_ends_with_what_it_did(run, monkeypatch):
+    from supagent.knowledge import learner
+
+    asked = []
+    monkeypatch.setattr(learner, "run_learning", lambda **k: asked.append(k) or {"status": "done", "run": 5})
+    monkeypatch.setattr(learner, "run_in_words", lambda out: f"run {out['run']}: in words")
+    assert "run 5: in words" in run("learn", "--database", "one", "--minutes", "3") and asked[0] == {"reason": "cli", "databases": ["one"], "max_minutes": 3}
+    assert '"run": 5' in run("learn", "--json")
+    monkeypatch.setattr(learner, "run_learning", lambda **k: {"status": "error", "run": 6})
+    assert "run 6" in run("learn", code=1)                                    # (a scheduler sees that it failed)
+
+
+def test_the_tables_of_the_full_agent_are_listed_then_removed(run, app):
+    import sqlalchemy as sa
+    from superset.extensions import db
+
+    from supagent.models import OLD_TABLES
+
+    assert "none: this database holds only the tables in use" in run("old-tables")
+    with app.app_context(), db.engine.begin() as con:
+        con.execute(sa.text(f"CREATE TABLE {OLD_TABLES[0]} (id integer)"))
+        con.execute(sa.text(f"INSERT INTO {OLD_TABLES[0]} VALUES (1)"))
+    out = run("old-tables")
+    assert OLD_TABLES[0] in out and "1 rows" in out and "add --drop" in out
+    assert "1 tables removed" in run("old-tables", "--drop") and "none: this database" in run("old-tables")
+
+
+def test_two_entries_that_disagree_are_said(run, monkeypatch):
+    from supagent.knowledge import catalog
+
+    monkeypatch.setattr(catalog, "conflicts", lambda: {"conflicts": [{"kind": "metric", "name": "up", "entries": ["a", "b"], "kept": "b"}], "errors": [{"entry": "c", "error": "no YAML"}]})
+    out = run("export-catalog")
+    assert "# conflict: metric up in ['a', 'b'], kept b" in out and "# skipped entry 'c': no YAML" in out
+
+
+def test_a_backup_that_fails_fails_the_command(run, monkeypatch):
+    from supagent.knowledge import backup as B
+
+    monkeypatch.setattr(B, "run_backup", lambda **k: {"status": "error", "error": "the disk is full"})
+    assert "the disk is full" in run("backup", code=1)
+
+
+def test_the_sites_read_with_the_index(run, monkeypatch):
+    monkeypatch.setattr("supagent.knowledge.docs.refresh_due", lambda: [{"id": 3, "status": "ok", "pages": 2}, {"id": 4, "status": "error", "pages": 0, "error": "unknown host"}])
+    monkeypatch.setattr("supagent.knowledge.index.index_knowledge", lambda *a, **k: {})
+    out = run("index", "--refresh-docs")
+    assert "document 3: ok, 2 page(s)" in out and "document 4: error, 0 page(s) unknown host" in out

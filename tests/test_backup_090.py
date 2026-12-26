@@ -10,37 +10,33 @@ import os
 import zipfile
 
 import pytest
-from test_brief import system  # noqa: F401  (categories, a pool with servers, interactions, a catalog entry)
 from test_dictionary_080 import _client
 from test_knowledge import world  # noqa: F401
 
 
 @pytest.fixture()
-def knowledge(system, tmp_path):  # noqa: F811
-    from superset.extensions import db
+def knowledge(world, tmp_path):  # noqa: F811
+    from superset.extensions import db, security_manager as sm
 
     from supagent import settings
-    from supagent.knowledge import facets, sysmap
-    from supagent.models import ContextPage, Doc, Memory, Note, Recipe
+    from supagent.models import Doc, Entry, Note, Report
 
     settings.set_value("backup.dir", str(tmp_path))
-    facets.set_about("pool", "a group of servers", "admin")
-    sysmap.save_layout({"columns": {"pool": [40, 0]}, "groups": [{"name": "Infra", "categories": ["server", "pool"]}]}, "admin")
+    alice = sm.find_user(username="alice").id
     doc = Doc(kind="url", title="Wiki", url="https://wiki.example/x", content="How the night goes.", enabled=True, status="ok")
     doc.secret = "s3cr3t-token-of-the-wiki"
-    rows = [doc, Memory(scope="team", user_id=1, kind="rule", text="Sales are PAID orders.", status="active", source="manual"),
-            Note(scope="team", user_id=1, title="Meeting", text="We agreed on the cut-off."),
-            ContextPage(section="technical", slug="night", title="The night", content="The batch starts at midnight."),
-            Recipe(question="How many orders?", tool="execute_sql", query="SELECT 1", signature="s1", status="confirmed")]
-    db.session.add_all(rows)
+    entry = Entry(title="Paid", classification="rule", content="Sales are PAID orders.", enabled=True, version=1)
+    note = Note(scope="team", user_id=alice, title="Meeting", text="We agreed on the cut-off.")
+    report = Report(user_id=alice, title="Every morning", hour=8, minute=0, days=[], boards=[], language="English")
+    db.session.add_all([doc, entry, note, report])
     db.session.commit()
-    yield {**system, "doc": doc.id, "dir": str(tmp_path)}
+    yield {**world, "doc": doc.id, "entry": entry.id, "note": note.id, "report": report.id, "alice": alice, "dir": str(tmp_path)}
     db.session.rollback()
-    for model in (Doc, Memory, Note, ContextPage, Recipe):
+    for model in (Doc, Note, Report):
         db.session.query(model).delete()
+    db.session.query(Entry).filter(Entry.title == "Paid").delete()
     db.session.commit()
-    sysmap.save_layout({}, "admin")
-    for key in ("backup.dir", "backup.keep", "categories.about"):
+    for key in ("backup.dir", "backup.keep"):
         settings.set_value(key, None)
 
 
@@ -51,61 +47,74 @@ def test_a_backup_holds_every_part_and_no_secret(knowledge):
     assert backup.NAME.match(out["name"]) and os.path.dirname(out["path"]) == knowledge["dir"]
     assert oct(os.stat(out["path"]).st_mode & 0o777) == "0o600"
     parts = out["parts"]
-    assert set(parts) == {"categories", "catalog", "memory", "documents", "notes", "context", "learned", "dictionary", "settings"}
-    # (0.9.6: the four "part of" of the fixture are links too: 4 interactions + 4 parts)
-    assert parts["categories"]["supagent_facet"] == 8 and parts["categories"]["supagent_link"] == 8
-    assert parts["documents"] == {"supagent_doc": 1, "supagent_dash_item": 0} and parts["memory"] == {"supagent_memory": 1}
+    assert set(parts) == {"catalog", "documents", "notes", "reports", "dictionary", "settings"}
+    assert parts["documents"] == {"supagent_doc": 1, "supagent_dash_item": 0} and parts["reports"] == {"supagent_report": 1}
+    assert parts["notes"] == {"supagent_note": 1} and parts["catalog"]["supagent_entry"] >= 1
     with zipfile.ZipFile(out["path"]) as z:
         everything = b"".join(z.read(n) for n in z.namelist())
         manifest = json.loads(z.read("manifest.json"))
-        assert json.loads(z.read("categories/settings.json"))["categories.about"] == {"pool": "a group of servers"}
-        assert json.loads(json.loads(z.read("categories/meta.json"))["system_map"])["groups"][0]["name"] == "Infra"
+        assert json.loads(z.read("reports/supagent_report.jsonl"))["owner"] == "alice"
     assert b"s3cr3t-token-of-the-wiki" not in everything and b"How the night goes." in everything
     assert manifest["format"] == 1 and manifest["reason"] == "test" and manifest["parts"] == parts
     listed = backup.listing()
-    assert listed[0]["name"] == out["name"] and listed[0]["parts"]["categories"] >= 12 and listed[0]["by"] == "admin"
-    with_vectors = backup.make(vectors=True, tag="x")
-    assert "vectors" in with_vectors["parts"]
+    assert listed[0]["name"] == out["name"] and listed[0]["parts"]["reports"] == 1 and listed[0]["by"] == "admin"
+    assert "vectors" in backup.make(vectors=True, tag="x")["parts"]
 
 
 def test_a_part_is_restored_alone_and_the_present_state_is_saved_first(knowledge):
     from superset.extensions import db
 
-    from supagent.knowledge import backup, facets, sysmap
-    from supagent.models import Doc, Entry, Facet, Link, Memory
+    from supagent.knowledge import backup
+    from supagent.models import Doc, Entry, Note
 
     name = backup.make(by="admin")["name"]
-    # after the backup: a pool goes with its links, the map's arrangement and a description change, an entry and
-    # the memory change, the wiki's sign-in stays
-    grid = knowledge["grid-a"]
-    db.session.query(Link).filter(Link.b_ref == f"facet:{grid}").delete(synchronize_session=False)
-    db.session.query(Facet).filter(Facet.id == grid).delete()
-    db.session.query(Memory).delete()
-    entry = db.session.query(Entry).first()
-    entry_id, was = entry.id, entry.content
+    entry, note = db.session.get(Entry, knowledge["entry"]), db.session.get(Note, knowledge["note"])
     entry.content = "changed after the backup"
+    db.session.delete(note)
     db.session.commit()
-    sysmap.save_layout({}, "admin")
-    facets.set_about("pool", "", "admin")
-    out = backup.restore(name, ["categories"], by="admin")
-    assert out["parts"]["categories"]["supagent_facet"] == 8 and "error" not in out
-    assert db.session.get(Facet, grid).value == "grid-a"                              # back, with its id
-    assert db.session.query(Link).filter(Link.b_ref == f"facet:{grid}").count() == 4     # 2 run on it, 2 are parts
-    assert sysmap.layout()["groups"] == [{"name": "Infra", "categories": ["server", "pool"]}]
-    assert facets.about() == {"pool": "a group of servers"}
-    assert db.session.get(Entry, entry_id).content == "changed after the backup"      # the catalog was not asked
-    assert db.session.query(Memory).count() == 0
+    out = backup.restore(name, ["notes"], by="admin")
+    assert out["parts"] == {"notes": {"supagent_note": 1}} and "error" not in out
+    assert db.session.get(Note, knowledge["note"]).text == "We agreed on the cut-off."           # back, with its id
+    assert db.session.get(Entry, knowledge["entry"]).content == "changed after the backup"      # the catalog was not asked
     saved = [f["name"] for f in backup.listing() if "before-restore" in f["name"]]
-    assert out["saved_first"] in saved                                                # a restore can be undone
-    out = backup.restore(name, ["catalog", "memory", "documents"], by="admin", safety=False)
-    assert db.session.get(Entry, entry_id).content == was and db.session.query(Memory).one().text == "Sales are PAID orders."
-    assert db.session.get(Doc, knowledge["doc"]).secret == "s3cr3t-token-of-the-wiki"    # kept: it is in no file
-    new = Facet(facet="server", value="srv-new", status="approved", source="admin")       # ids go on after a restore
+    assert out["saved_first"] in saved                                                          # a restore can be undone
+    out = backup.restore(name, ["catalog", "documents"], by="admin", safety=False)
+    db.session.expire_all()
+    assert db.session.get(Entry, knowledge["entry"]).content == "Sales are PAID orders."
+    assert db.session.get(Doc, knowledge["doc"]).secret == "s3cr3t-token-of-the-wiki"            # kept: it is in no file
+    new = Note(scope="team", user_id=knowledge["alice"], title="Next", text="ids go on after a restore")
     db.session.add(new)
     db.session.commit()
-    assert new.id > max(i for i in knowledge.values() if isinstance(i, int))
-    db.session.delete(new)
+    assert new.id > knowledge["note"]
+
+
+def test_the_rows_of_a_person_go_back_to_that_person(knowledge):
+    """On another Superset the same number is somebody else: a report would be sent to them, a private note read by them."""
+    from superset.extensions import db
+
+    from supagent.knowledge import backup
+    from supagent.models import Note, Report
+
+    db.session.add(Note(scope="user", user_id=knowledge["alice"], title="Mine", text="only for me"))
     db.session.commit()
+    made = backup.make()
+    with zipfile.ZipFile(made["path"]) as z:
+        files = {n: z.read(n) for n in z.namelist()}
+
+    def again(change):
+        with zipfile.ZipFile(made["path"], "w") as z:
+            for n, data in files.items():
+                if n.startswith(("notes/", "reports/")):
+                    data = b"".join(json.dumps({**json.loads(x), **change}).encode() + b"\n" for x in data.splitlines())
+                z.writestr(n, data)
+        backup.restore(made["name"], ["notes", "reports"], safety=False)
+        db.session.expire_all()
+        return sorted((n.title, n.user_id) for n in db.session.query(Note)), [r.user_id for r in db.session.query(Report)]
+
+    alice = knowledge["alice"]
+    assert again({"user_id": 987654}) == ([("Meeting", alice), ("Mine", alice)], [alice])        # the name decides
+    assert again({"owner": "somebody.else"}) == ([("Meeting", None)], [])                         # not a user here
+    assert again({"owner": None}) == ([("Meeting", alice), ("Mine", alice)], [alice])             # a backup without the names: as it was
 
 
 def test_what_a_restore_refuses(knowledge):
@@ -182,37 +191,37 @@ def test_backups_are_runs_and_the_page_lists_downloads_and_restores_them(knowled
 
     from supagent import tasks
     from supagent.knowledge import backup
-    from supagent.models import Memory, Run
+    from supagent.models import Note, Run
 
     db.session.query(Run).filter(Run.status == "running").update({"status": "done"})
     db.session.commit()
     out = backup.run_backup(reason="cli", by="admin")
     run = db.session.get(Run, out["run"])
     assert (run.kind, run.status) == ("backup", "done") and run.stats["name"] == out["name"]
-    assert [s["step"] for s in run.stats["steps"]][:3] == ["categories", "catalog", "memory"] and run.stats["bytes"] > 0
+    assert [s["step"] for s in run.stats["steps"]][:3] == ["catalog", "documents", "notes"] and run.stats["bytes"] > 0
     name = out["name"]
     calls = []
     monkeypatch.setattr(tasks, "dispatch_restore", lambda n, parts, by="": calls.append((n, parts, by)) or "thread")
     monkeypatch.setattr(tasks, "dispatch_backup", lambda by="": calls.append(("backup", by)) or "thread")
     with _client(app, "admin") as c:
         d = c.get("/supagent/admin/api/backups").get_json()
-        assert d["backups"][0]["name"] == name and d["directory"] == knowledge["dir"] and "categories" in d["parts"]
+        assert d["backups"][0]["name"] == name and d["directory"] == knowledge["dir"] and "catalog" in d["parts"]
         f = c.get(f"/supagent/admin/api/backups/{name}")
         assert f.status_code == 200 and f.data[:2] == b"PK" and name in f.headers["Content-Disposition"]
         assert c.get("/supagent/admin/api/backups/..%2F..%2Fetc%2Fpasswd").status_code == 404
         assert c.post(f"/supagent/admin/api/backups/{name}/restore", json={"parts": ["nothing"]}).status_code == 400
-        r = c.post(f"/supagent/admin/api/backups/{name}/restore", json={"parts": ["memory"]}).get_json()
-        assert r == {"started": "thread", "parts": ["memory"]} and calls[-1] == (name, ["memory"], "admin")
+        r = c.post(f"/supagent/admin/api/backups/{name}/restore", json={"parts": ["notes"]}).get_json()
+        assert r == {"started": "thread", "parts": ["notes"]} and calls[-1] == (name, ["notes"], "admin")
         assert c.post("/supagent/admin/api/backups", json={}).get_json() == {"started": "thread"} and calls[-1] == ("backup", "admin")
     with _client(app, "alice") as c:
         assert c.get("/supagent/admin/api/backups").status_code in (302, 401, 403)
         assert c.get(f"/supagent/admin/api/backups/{name}").status_code in (302, 401, 403)
-    db.session.query(Memory).delete()
+    db.session.query(Note).delete()
     db.session.commit()
-    done = backup.run_restore(name, ["memory"], by="admin")
+    done = backup.run_restore(name, ["notes"], by="admin")
     run = db.session.get(Run, done["run"])
-    assert (run.kind, run.status) == ("restore", "done") and db.session.query(Memory).count() == 1
-    assert [s["step"] for s in run.stats["steps"]] == ["the present state, saved first", "memory"]
+    assert (run.kind, run.status) == ("restore", "done") and db.session.query(Note).count() == 1
+    assert [s["step"] for s in run.stats["steps"]] == ["the present state, saved first", "notes"]
     assert run.stats["saved_first"] == run.stats["steps"][0]["file"] and "before-restore" in run.stats["saved_first"]
     db.session.query(Run).filter(Run.kind.in_(("backup", "restore"))).delete(synchronize_session=False)
     db.session.commit()

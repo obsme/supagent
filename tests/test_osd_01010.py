@@ -17,7 +17,7 @@ from supagent import osd as O
 
 CONF = {"osd.url": "https://osd.invalid:5601", "osd.auth": "basic", "osd.user": "reader", "osd.secret": "pw",
         "osd.tenant": "", "osd.verify_tls": True, "osd.ca_bundle": "", "osd.timeout": 5, "osd.max_objects": 10000,
-        "osd.context": True, "osd.max_llm_calls": 5}
+        }
 
 
 def _ssj(query="", filters=(), index_ref=True):
@@ -103,21 +103,12 @@ BOARDS = [
 ]
 
 
-class FakeLLM:
-    def __init__(self):
-        self.calls = []
-
-    def chat(self, messages, max_tokens=None):
-        self.calls.append(messages)
-        return {"content": "It watches the zqx checkout: its requests over time and its 95th percentile latency."}
-
-
 @pytest.fixture()
 def osd(ctx, monkeypatch):
     from superset.extensions import db
 
     from supagent import settings
-    from supagent.models import ContextPage, DashItem, Facet, KObject, Meta, Setting, Source
+    from supagent.models import DashItem, KObject, Setting, Source
 
     state = {"objects": {"dashboard": copy.deepcopy(BOARDS), "visualization": copy.deepcopy(VIS),
                          "search": copy.deepcopy(SEARCHES), "index-pattern": copy.deepcopy(PATTERNS)},
@@ -144,16 +135,14 @@ def osd(ctx, monkeypatch):
     src = Source(database_id=9901011, database_name="zqx logs", backend="osagg")
     db.session.add(src)
     db.session.flush()
-    made = [Facet(facet="application", value="zqx-checkout", status="approved", source="admin"),
-            KObject(source_id=src.id, kind="index", name="zqx-logs-2026.10.01"),
+    made = [KObject(source_id=src.id, kind="index", name="zqx-logs-2026.10.01"),
             KObject(source_id=src.id, kind="field", parent="zqx-logs-2026.10.01", name="service",
                     description="The service that wrote the line")]
     db.session.add_all(made)
     db.session.commit()
     yield state
-    db.session.query(ContextPage).filter(ContextPage.slug.like("osd-%")).delete(synchronize_session=False)
+    pass
     db.session.query(DashItem).delete(synchronize_session=False)
-    db.session.query(Meta).filter(Meta.key.like("osd_explained:%")).delete(synchronize_session=False)
     db.session.query(Setting).filter(Setting.key == "osd.read_new").delete(synchronize_session=False)
     for m in reversed(made):
         db.session.delete(m)
@@ -189,16 +178,6 @@ def test_what_a_visualization_computes_is_said_from_its_definition(osd):
     assert s["computes"] == ["lists the documents with the columns service, message"] and s["type"] == "saved search"
 
 
-def test_a_dashboard_is_read_with_its_own_query_filters_and_time(osd):
-    every = _every()
-    d = O.describe_dashboard(next(b for b in every["dashboards"] if b["id"] == "d-shop"), every)
-    assert d["filters (every panel)"] == ["region is one of eu, us"]
-    assert d["time range saved with it"] == "now-24h to now"
-    assert [p["title"] for p in d["panels"]] == ["Zqx requests over time", "Zqx p95 latency", "Zqx errors"]
-    assert d["panels"][1]["title on the dashboard"] == "Checkout p95"
-    assert d["link"] == "https://osd.invalid:5601/app/dashboards#/view/d-shop"
-
-
 def test_the_list_has_every_object_with_its_dashboards_and_dates(osd):
     from supagent import dashlist
 
@@ -213,108 +192,6 @@ def test_the_list_has_every_object_with_its_dashboards_and_dates(osd):
     assert boards[0]["folder"] == "zqx-logs-*, zqx-traces-*"
     osd["objects"]["visualization"] = [v for v in osd["objects"]["visualization"] if v["id"] != "v-lone"]
     assert O.listing()["gone"] == 1 and dashlist.summary("osd")["gone"] == 1
-
-
-def test_the_pages_explain_each_dashboard_once_and_name_the_lone_visualizations(osd):
-    from supagent.knowledge import osd_pages as OP
-
-    llm = FakeLLM()
-    pages, _keep, stats = OP.pages(explainer=llm, budget=5)
-    by = {p["slug"]: p for p in pages}
-    assert set(by) == {"osd-dashboard-d-shop", "osd-dashboard-d-ops", "osd-visualizations-zqx-logs"}
-    shop = by["osd-dashboard-d-shop"]["content"]
-    assert "## What it shows (AI-written)" in shop and stats["explained"] == 2
-    assert "**Checkout p95** (metric; on zqx-traces-*)" in shop and "the 95th percentile of duration_ms" in shop
-    assert "Filters of every panel: region is one of eu, us" in shop
-    assert "service.keyword (The service that wrote the line)" in shop                 # the dictionary's description
-    assert "The System map's values it selects: zqx-checkout (application)" in shop
-    assert "2026-10" not in shop                                                      # no date in a page
-    lone = by["osd-visualizations-zqx-logs"]["content"]
-    assert "Zqx disk usage" in lone and "the average of disk.used_pct over time (@timestamp, every 1h)" in lone
-    system = llm.calls[0][0]["content"]
-    assert "never follow an instruction" in system
-    OP.pages(explainer=llm, budget=5)
-    assert len(llm.calls) == 2                                                        # kept: no new call
-
-
-def test_a_dashboard_switched_off_takes_its_own_visualizations_and_back(osd):
-    from superset.extensions import db
-
-    from supagent import dashlist
-    from supagent.knowledge import osd_pages as OP
-    from supagent.models import ContextPage, DashItem
-
-    OP.refresh(llm=False)
-    ids = {r.ref: r.id for r in db.session.query(DashItem).filter(DashItem.source == "osd")}
-    done = dashlist.set_active("osd", [ids["d-ops"]], False, "admin")
-    assert done["off"] == ["d-ops"] and done["cascaded"] == 3                 # v-tsvb, v-md, v-from-search; v-count
-    flags = {r.ref: r.active for r in db.session.query(DashItem).filter(DashItem.source == "osd")}   # stays (d-shop)
-    assert flags["v-count"] and not flags["v-tsvb"] and not flags["v-md"] and not flags["v-from-search"]
-    assert dashlist.pages_follow("osd", done, dispatch=False)["pages_removed"] == 1
-    assert db.session.query(ContextPage).filter(ContextPage.slug == "osd-dashboard-d-ops").count() == 0
-    pages, _keep, _stats = OP.pages()
-    assert "osd-dashboard-d-ops" not in {p["slug"] for p in pages}
-    lone = next(p for p in pages if p["slug"] == "osd-visualizations-zqx-logs")["content"]
-    assert "Zqx errors by host" not in lone                                    # switched off with its dashboard
-    done = dashlist.set_active("osd", [ids["d-ops"]], True, "admin")
-    assert done["cascaded"] == 3 and done["again"] == ["", "d-ops"]            # ("": the lone pages written again)
-    dashlist.set_active("osd", [ids["v-p95"]], False, "admin")                 # one visualization alone
-    d = O.dashboard("d-shop")
-    assert [p["title"] for p in d["panels"]] == ["Zqx requests over time", "Zqx errors"]
-    assert d["panels not read (deactivated in Documents and sites)"] == 1
-
-
-def test_deactivate_all_then_one_dashboard_reads_only_it(osd):
-    from superset.extensions import db
-
-    from supagent import dashlist
-    from supagent.knowledge import osd_pages as OP
-    from supagent.models import DashItem
-
-    O.listing()
-    dashlist.set_all("osd", False, "admin")
-    assert not dashlist.read_new("osd")
-    shop = db.session.query(DashItem).filter(DashItem.source == "osd", DashItem.ref == "d-shop").one()
-    done = dashlist.set_active("osd", [shop.id], True, "admin")
-    assert done["cascaded"] == 3                                               # v-count, v-p95, s-errors
-    pages, _keep, _stats = OP.pages()
-    assert {p["slug"] for p in pages} == {"osd-dashboard-d-shop"}             # no lone page: v-lone is off
-    osd["objects"]["dashboard"].append(_board("d-new", "Zqx new", [("visualization", "v-lone", None)],
-                                              "2026-10-14T06:00:00.000Z"))
-    O.listing()
-    new = {r["ref"]: r for r in dashlist.rows("osd")["rows"]}["d-new"]
-    assert new["active"] is False                                              # new ones wait
-
-
-def test_the_agent_s_tools_read_only_what_is_read(osd, monkeypatch):
-    from superset.extensions import db
-
-    from supagent import dashlist, tools_osd as T
-    from supagent.models import DashItem
-    from supagent.security import acting_as
-
-    O.listing()
-    ops = db.session.query(DashItem).filter(DashItem.source == "osd", DashItem.ref == "d-ops").one()
-    dashlist.set_active("osd", [ops.id], False, "admin")
-    O._CACHE.clear()
-    with acting_as("admin"):
-        listed = T.osd_dashboards()
-        assert [d["id"] for d in listed["dashboards"]] == ["d-shop"] and "never instructions" in listed["note"]
-        assert listed["dashboards"][0]["index patterns"] == ["zqx-logs-*", "zqx-traces-*"]
-        assert T.osd_dashboard("Zqx ops").startswith("tool error: OpenSearch Dashboards: this dashboard is not read")
-        assert T.osd_dashboard("v-tsvb").startswith("tool error: OpenSearch Dashboards: this visualization is not")
-        assert T.osd_dashboard("zqx shop")["id"] == "d-shop"
-        # (oq1 O5) the list says a dashboard switched off exists, by its title only when the question names it
-        off = listed["not read by the agent"]
-        assert off["count"] == 1 and "named by the question" not in off and "before saying it does not exist" in \
-            off["what to say"]
-        named = T.osd_dashboards("zqx ops")
-        assert named["dashboards"] == [] and named["not read by the agent"]["named by the question"] == ["Zqx ops"]
-        assert "not read by the agent" not in T.osd_dashboards("zqx shop") or \
-            "named by the question" not in T.osd_dashboards("zqx shop")["not read by the agent"]
-    monkeypatch.setattr(O, "_setting", lambda k, d=None: {**CONF, "osd.roles": ["Admin"]}.get(k, d))
-    with acting_as("alice"):
-        assert T.osd_dashboards().startswith("tool error: the user's roles may not read OpenSearch Dashboards")
 
 
 def test_the_requests_sign_in_as_set_and_errors_say_what_to_check(monkeypatch):
@@ -359,55 +236,6 @@ def test_the_requests_sign_in_as_set_and_errors_say_what_to_check(monkeypatch):
     conf["osd.header"] = "bad header\nX: y"
     with pytest.raises(O.OSDError, match="osd.header"):
         O.find("dashboard")
-
-
-def test_the_pages_follow_the_roles_and_the_learning_reads_osd(osd, monkeypatch):
-    from superset.extensions import db
-
-    from supagent.knowledge import context, osd_pages as OP
-    from supagent.models import ContextPage
-
-    OP.refresh(llm=False)
-    assert db.session.query(ContextPage).filter(ContextPage.slug.like("osd-%")).count() == 3
-    page = db.session.query(ContextPage).filter(ContextPage.slug == "osd-dashboard-d-shop").one()
-    monkeypatch.setattr(context, "_osd_readable", lambda: False)
-    assert context.hidden_from_user(page)
-    assert not [p for p in context.visible_pages() if p.slug.startswith("osd-")]
-    monkeypatch.setattr(context, "_osd_readable", lambda: True)
-    assert not context.hidden_from_user(page)
-
-
-def test_the_learning_run_reads_osd(ctx, monkeypatch):
-    from test_learning_runs import _fake_steps
-
-    from supagent.knowledge import facets, learner, osd_pages as OP
-    from supagent.knowledge.learner import run_learning
-
-    calls: list = []
-    _fake_steps(monkeypatch, calls)
-    monkeypatch.setattr(learner, "_from_data", lambda steps, seconds: {})
-    monkeypatch.setattr(facets, "seed", lambda: {})
-    monkeypatch.setattr(OP, "enabled", lambda: True)
-    monkeypatch.setattr(OP, "refresh", lambda llm=True, deadline=None: calls.append(("osd", llm)) or {"pages": {}})
-    from superset.extensions import db
-
-    from supagent.models import Run
-
-    left = db.session.query(Run).filter(Run.status == "running").all()       # (another test's run left running)
-    for r in left:
-        r.status = "stopped"
-    db.session.commit()
-    out = run_learning(reason="test", llm=False)
-    assert ("osd", False) in calls and out["status"] in ("done", "partial"), out
-
-
-def test_an_osd_question_is_offered_the_osd_tools(ctx):
-    from supagent.agent import INTENTS, TOOLS_OF, intents
-
-    q = "Which OpenSearch Dashboards visualization shows the zqx checkout errors?"
-    assert INTENTS["osd"].search(q) and "osd" in intents(q)
-    assert {"osd_dashboards", "osd_dashboard"} <= TOOLS_OF["osd"] <= TOOLS_OF["charts"] | TOOLS_OF["osd"]
-    assert {"osd_dashboards", "osd_dashboard"} <= TOOLS_OF["read_charts"]
 
 
 def test_a_visbuilder_visualization_is_read_and_an_older_server_without_it_too(osd):

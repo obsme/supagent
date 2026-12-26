@@ -327,7 +327,7 @@ def test_the_metrics_to_check_are_read_only_when_someone_set_them(hand, measures
     assert about("servers/srv-001")["checks"] == 2 and about("servers/srv-002")["checks"] == 1 and about("pools/POOL_03")["checks"] == 0
     with acting():
         got = edits.checks("servers/srv-002", "admin")
-        assert got == [{"title": "cpu_busy", "ref": "metric:cpu_busy", "text": "93%, usually 40% (+132%)", "state": "unusual", "period": "last 24 hours"}]
+        assert got == [{"title": "cpu_busy", "ref": "metric:cpu_busy", "text": "93%, usually 40% (+53 pts)", "state": "unusual", "period": "last 24 hours"}]
         assert measures[0][2] == {"node": "srv-002"}
         both = edits.checks("servers/srv-001", "admin")
         assert [x["title"] for x in both] == ["jobs (STATUS=FAILED)", "cpu_busy"] and measures[1][1][0][2]["only"] == [["STATUS", "=", ["FAILED"]]]
@@ -459,7 +459,7 @@ def test_the_chat_reads_them_with_the_panels_of_the_thing(hand, measures, monkey
     with acting():
         a = A.LightAgent("admin")
         said = a.ask("any problem on srv-001?", [])[0]
-    assert len(measures) == 1 and measures[0][2] and "1 of 3 panels needs attention** for srv-001" in said
+    assert len(measures) == 1 and measures[0][2] and "1 of 3 figures needs attention** for srv-001" in said
     assert said.index("cpu_busy**: 93%, usually 40%") < said.index("CPU busy, srv-001**: 20")
 
 

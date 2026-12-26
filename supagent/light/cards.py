@@ -74,8 +74,14 @@ def _broken(row: dict[str, Any], ex: BaseException, found: Found) -> dict[str, A
 
 
 def cut(text: Any, n: int) -> str | None:
+    """One line, cut between two words."""
     t = " ".join(str(text or "").split())
-    return (t[:n - 1] + "…" if len(t) > n else t) or None
+    if len(t) <= n:
+        return t or None
+    kept = t[:n - 1]
+    if not t[n - 1].isspace() and " " in kept[n // 2:]:
+        kept = kept.rsplit(" ", 1)[0]
+    return kept.rstrip(" ,;:(") + "…"
 
 
 def when(value: Any) -> dt.datetime | None:
@@ -117,7 +123,7 @@ def _dataset_tables(ds: Any) -> list[str]:
     if not getattr(ds, "sql", None):
         return [ds.table_name] if getattr(ds, "table_name", None) else []
     try:
-        from supagent.tools import _tables_read
+        from supagent.sources import _tables_read
 
         return [t for _s, t in sorted(_tables_read(ds.sql))]
     except Exception:  # pylint: disable=broad-except   (a template, another dialect)

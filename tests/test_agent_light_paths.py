@@ -139,7 +139,7 @@ def test_two_dashboards_of_the_same_words_are_a_choice(light, monkeypatch):  # n
     db.session.commit()
     finder._STATE.update(index=None, checked=0.0)
     gone, _t, agent = ask(monkeypatch, str(pick), earlier=[Said(trace)])
-    assert gone.startswith("I found no dashboard or metric") and not agent.read             # the one chosen is there no more
+    assert gone.startswith("I found nothing here about") and not agent.read             # the one chosen is there no more
 
 
 # ---- a metric by its name
@@ -171,7 +171,7 @@ def test_the_llm_reads_a_metric_and_a_panel_by_their_ids(named, monkeypatch):
 
 
 def test_what_the_llm_reads_again_is_not_counted_twice(named, monkeypatch):
-    """(Seen with a small model: "6 of 10 panels need attention" on a dashboard of 5, read a second time at its request.)"""
+    """(Seen with a small model: "6 of 10 figures need attention" on a dashboard of 5, read a second time at its request.)"""
     from supagent.light import agent as A
     from supagent.models import BoardCard
     from superset.extensions import db
@@ -187,7 +187,7 @@ def test_what_the_llm_reads_again_is_not_counted_twice(named, monkeypatch):
     told = [m["content"] for m in agent._llm.asked[-1][0] if m["role"] == "tool"]
     assert told[0] == "It is what you were given above: answer from it." and len(told) == 3
     first = ask(monkeypatch, "Analyse Shop overview", "Queue length: orders at 33, usual 6.")[0].split("\n")[0]
-    count = lambda x: int(re.search(r"of (\d+) panels", x).group(1))  # noqa: E731
+    count = lambda x: int(re.search(r"of (\d+) figures", x).group(1))  # noqa: E731
     assert count(answer.split("\n")[0]) == count(first) + 1, (answer, first)            # the panel of another dashboard, not the one of yesterday
 
 
@@ -230,7 +230,7 @@ def test_answered_from_the_teams_pages_alone(light, monkeypatch):  # noqa: F811
         fields = {n: "" for n in pages.Passage.__dataclass_fields__}
         fields.update(text="For the grid, call the grid desk: 4242.", **({"title": "On call"} if "title" in fields else {}))
         page = pages.Passage(**fields)
-    monkeypatch.setattr(pages, "find", lambda names, words: [page])
+    monkeypatch.setattr(pages, "find", lambda names, words, own=False: [page])
     monkeypatch.setattr(pages, "sources", lambda found: "On call")
     q = "whom do I call for the zorgblatt?"
     assert "4242" in ask(monkeypatch, q, "Call the grid desk: 4242.")[0]
@@ -267,15 +267,17 @@ def test_a_value_of_the_data_finds_the_panels_that_can_show_it(light, monkeypatc
     assert {t for t, _w in agent.read} == {"Late parcels by carrier", "Battery level"}
 
 
-def test_near_by_meaning_is_proposed_never_read(light, monkeypatch):  # noqa: F811
+def test_what_only_meaning_finds_is_shown_to_the_llm_and_never_proposed(light, monkeypatch):  # noqa: F811
     from supagent.light import agent as A
     from supagent.light import finder
 
     ident = metric(light, "voltage_of_the_grid")
     monkeypatch.setattr(A.LightAgent, "sources", lambda self: {light})
     monkeypatch.setattr(finder, "by_meaning", lambda q, n: [ident, 999999])
-    answer, _t, agent = ask(monkeypatch, "electricity zorg")
-    assert "- voltage_of_the_grid" in answer and not agent.read
+    from tests.test_asking_0150 import form
+
+    answer, _t, agent = ask(monkeypatch, "electricity zorg", form(source="none", calculate="count"))      # (its card is shown to the LLM, which says that it is not that)
+    assert answer.startswith("I found nothing here about") and "voltage" not in answer and "Teach" in answer and not agent.read
 
 
 # ---- made ready in the background
@@ -397,7 +399,7 @@ def test_the_headline_counts_what_the_llm_read_for_the_same_period(light, monkey
     """(0.14.2) "All normal: 4 panels read" stood above "the web services had a problem"."""
     first = ask(monkeypatch, "Analyse Shop overview", "Queue length: orders at 33, usual 6.")[0].split("\n")[0]
     then = ask(monkeypatch, "Analyse Shop overview", tool("read_dashboard", id=f"P{cards('Battery level')}", **({"period": period} if period else {})), "Queue length: orders at 33, usual 6.")[0].split("\n")[0]
-    count = lambda x: int(re.search(r"of (\d+) panels", x).group(1))  # noqa: E731
+    count = lambda x: int(re.search(r"of (\d+) figures", x).group(1))  # noqa: E731
     assert count(then) == count(first) + counted
     again = ask(monkeypatch, "Analyse Shop overview", tool("read_dashboard", id=f"P{cards('Queue length')}", **({"period": period} if period else {})), "Queue length: orders at 33, usual 6.")[2]
     told = [m["content"] for m in again._llm.asked[-1][0] if m["role"] == "tool"][0]

@@ -2,8 +2,8 @@
 
 Inside a question, everything runs in a request context whose g.user is the user who asks,
 loaded with roles and groups: Superset's permission checks (raise_for_access,
-can_access_database...) and Superset's MCP tools read g.user, so the agent can do exactly what
-that user can do in Superset. Outside a question (CLI, MCP server mode) the tools act as a
+can_access_database...) read g.user, so the agent can do exactly what
+that user can do in Superset. Outside a question (the command line, `superset supagent mcp`) the agent acts as a
 service user (setting mcp.user, else the config's MCP_DEV_USERNAME).
 """
 

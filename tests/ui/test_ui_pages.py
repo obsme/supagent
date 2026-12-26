@@ -5,8 +5,8 @@
 
 Skipped without those settings or without Playwright (pip install playwright; playwright install chromium). They
 open every page, every tab and sub-tab, every panel and every "i" explanation, check what each shows, and fail on any
-error of the page's scripts. They change nothing, except with SUPAGENT_UI_WRITE=1: then a team memory, a catalog
-entry and a note are made through the pages and removed again (use a test instance). No question is asked to the
+error of the page's scripts. They change nothing, except with SUPAGENT_UI_WRITE=1: then a catalog entry is
+made through the page and removed again (use a test instance). No question is asked to the
 LLM unless SUPAGENT_UI_ASK=1 (one short question, its answer drawn)."""
 from __future__ import annotations
 
@@ -89,29 +89,20 @@ def _explanations(pg) -> int:
 
 
 # ------------------------------------------------------------------------------------------------ the chat
-def test_the_chat_page_and_its_panels(page):
+def test_the_chat_welcomes_and_lists_the_reports(page):
     _open(page, "/supagent/")
-    for sel in ("#question", "#send", "#new-chat", "#toggle-convs", "#open-memory", "#open-notes", "#messages"):
+    for sel in ("#question", "#send", "#new-chat", "#toggle-convs", "#open-reports", "#messages"):
         assert page.locator(sel).count() == 1, sel
-    if page.locator("#open-reports").count():
-        pytest.skip("the light mode is on: it hides the memory and the notes (test_ui_light.py looks at its page)")
-    page.click("#open-memory")
-    page.wait_for_selector("#memory-drawer:not([hidden])", timeout=WAIT)
-    assert page.locator("#memory-text").is_visible() and page.locator("#memory-save").is_visible()
-    page.click("#memory-close")
-    assert page.locator("#memory-drawer").is_hidden()
-    page.click("#open-notes")
-    page.wait_for_selector("#notes-drawer:not([hidden])", timeout=WAIT)
-    page.click("#notes-close")
-    assert page.locator("#notes-drawer").is_hidden()
-    if page.locator("#toggle-convs").is_visible():          # (a narrow window: the conversations folded)
-        page.click("#toggle-convs")
-        page.click("#toggle-convs")
+    page.click("#new-chat")
+    page.wait_for_selector("text=Ask about production", timeout=WAIT)
+    assert page.locator("#question").is_editable()
     page.fill("#conv-search", "zzz-nothing-matches")
     page.wait_for_timeout(800)
     page.fill("#conv-search", "")
-    page.click("#new-chat")
-    assert page.locator("#question").is_editable()
+    page.click("#open-reports")
+    page.wait_for_selector("#reports-drawer:not([hidden]) #reports-list li", timeout=WAIT)
+    page.keyboard.press("Escape")
+    assert page.locator("#reports-drawer").is_hidden()
     _explanations(page)
     _no_errors(page)
 
@@ -131,25 +122,75 @@ def test_a_question_is_answered_on_the_page(page):
     _no_errors(page)
 
 
-# ------------------------------------------------------------------------------------------------ the dictionary
-TABS = ("review", "knowledge", "data", "search")
-SUBTABS = ("catalog", "memory", "docs", "notes", "context", "learned", "categories", "map", "browse", "relations",
-           "changes")
-
-
-def test_every_tab_of_the_data_dictionary(page):
-    _open(page, "/supagent/dictionary/")
-    for tab in TABS:
-        btn = page.locator(f'[role="tab"][data-tab="{tab}"]')
-        if not btn.count() or not btn.first.is_visible():
-            continue                                         # (To review: admins only)
-        btn.first.click()
-        page.wait_for_selector(f"#tab-{tab}:not([hidden])", timeout=WAIT)
+# ------------------------------------------------------------------------------------------------ teaching
+def test_a_sentence_is_understood_before_it_is_kept(page):
+    """The teaching page: its list, and a question typed there says where it goes; nothing is kept."""
+    _open(page, "/supagent/teach")
+    page.wait_for_selector("#teach-list", timeout=WAIT)
+    page.fill("#teach-text", "how many errors yesterday?")
+    page.locator("#teach-form").evaluate("f => f.requestSubmit()")
+    page.wait_for_selector(".teach-understood", timeout=WAIT)
     _no_errors(page)
 
 
-@pytest.mark.parametrize("sub", SUBTABS)
-def test_every_sub_tab_draws(page, sub):
+def test_several_lines_are_taught_at_once_and_what_is_not_understood_stays(page):
+    """(0.19.0) A list pasted in the box: the lines that are not understood, and the ones after the 60th, are still in the box. The server is played: nothing is kept."""
+    import json
+
+    def read(route):
+        t = json.loads(route.request.post_data)["text"]
+        route.fulfill(json={"error": "no such field"} if "BAD" in t else {"keep": {"t": t}, "words": [t.split(" = ")[0]], "means": "x", "kind": "figure"})
+
+    page.route("**/teach/read", read)
+    page.route("**/teach", lambda route: route.fulfill(json={"ok": True}) if route.request.method == "POST" else route.continue_())
+    _open(page, "/supagent/teach")
+    page.wait_for_selector("#teach-list .teach-head", timeout=WAIT)
+    page.fill("#teach-text", "\n".join([f"word {n} = documents in x" for n in range(59)] + ["wrong = BAD", "after = documents in x"]))
+    page.locator("#teach-form").evaluate("f => f.requestSubmit()")
+    page.get_by_role("button", name="Keep all (59)").click(timeout=WAIT)
+    page.wait_for_function("document.querySelector('.teach-done') !== null", timeout=WAIT)
+    assert page.input_value("#teach-text").split("\n") == ["after = documents in x", "wrong = BAD"] and "Still in the box: 2" in page.inner_text(".teach-done")
+
+
+# ------------------------------------------------------------------------------------------------ the map
+def test_the_map_is_drawn_searched_and_opens_one_thing(page):
+    """(0.14.0) A click on a kind, a name found, its neighbours, and the documentation: nothing breaks, nothing is empty."""
+    _open(page, "/supagent/map")
+    page.wait_for_selector(".atlas-box", timeout=WAIT)
+    assert page.locator(".atlas-box").count() >= 2
+    page.locator(".atlas-box.kind").first.click()
+    page.wait_for_selector(".atlas-chip", timeout=WAIT)
+    name = page.locator(".atlas-chip").first.inner_text().split("\n")[0].strip()
+    page.fill("#atlas-q", name)
+    page.wait_for_selector("#atlas-found li", timeout=WAIT)
+    page.press("#atlas-q", "Enter")
+    page.locator(".atlas-box.me", has_text=name).wait_for(timeout=WAIT)
+    page.click("#atlas-tab-doc")
+    page.wait_for_function("document.getElementById('atlas-doc').textContent.length > 200", timeout=WAIT)
+    _no_errors(page)
+
+
+def test_no_link_of_the_map_passes_behind_a_box(page):
+    """(0.14.0) Teams - Jobs drawn behind Applications read as Teams - Applications: a line touches its two ends only."""
+    _open(page, "/supagent/map")
+    page.wait_for_selector(".atlas-link", timeout=WAIT, state="attached")
+    hidden = page.evaluate("""() => {
+      const o = document.getElementById('atlas-stage').getBoundingClientRect(), bad = [];
+      const boxes = [...document.querySelectorAll('.atlas-box')].map(b => [b.innerText.split('\\n')[0], b.getBoundingClientRect()]);
+      document.querySelectorAll('.atlas-link').forEach(p => {
+        for (let i = 0, n = p.getTotalLength(); i <= n; i += 4) {
+          const q = p.getPointAtLength(i), x = q.x + o.left, y = q.y + o.top;
+          boxes.forEach(([name, r]) => { if (x > r.left + 2 && x < r.right - 2 && y > r.top + 2 && y < r.bottom - 2) bad.push(p.dataset.a + '-' + p.dataset.b + ' behind ' + name); });
+        }
+      });
+      return [...new Set(bad)];
+    }""")
+    assert hidden == []
+
+
+# ------------------------------------------------------------------------------------------------ the dictionary
+@pytest.mark.parametrize("sub", ("catalog", "docs", "dashboards", "notes", "browse"))
+def test_every_part_of_the_data_dictionary(page, sub):
     _open(page, f"/supagent/dictionary/#{sub}")
     page.wait_for_selector(f"#sub-{sub}:not([hidden])", timeout=WAIT)
     page.wait_for_timeout(1500)                              # its lists read
@@ -172,21 +213,6 @@ def test_the_catalog_entry_panel_and_the_import_panel(page):
     _no_errors(page)
 
 
-def test_a_context_page_opens_and_draws_its_relations(page):
-    _open(page, "/supagent/dictionary/#context")
-    page.wait_for_selector("#sub-context:not([hidden])", timeout=WAIT)
-    links = page.locator("#ctx-toc a, #ctx-toc button")
-    if not links.count():
-        pytest.skip("no Context page on this instance")
-    links.first.click()
-    page.wait_for_selector("#ctx-article .context-page", timeout=WAIT)
-    blocks = [c for c in page.locator("#ctx-article pre code").all() if c.text_content().startswith("diagram: relations")]
-    assert all(c.evaluate("c => !!c.closest('details')") for c in blocks)       # drawn, its text under a fold
-    if blocks:
-        assert page.locator("#ctx-article .relations-box svg").count() >= len(blocks)
-    _no_errors(page)
-
-
 def test_the_search_tab_answers(page):
     _open(page, "/supagent/dictionary/#search")
     page.wait_for_selector("#tab-search:not([hidden])", timeout=WAIT)
@@ -197,47 +223,10 @@ def test_the_search_tab_answers(page):
     _no_errors(page)
 
 
-def test_the_system_map_draws_and_fits(page):
-    _open(page, "/supagent/dictionary/#map")
-    page.wait_for_selector("#sub-map:not([hidden])", timeout=WAIT)
-    page.wait_for_timeout(2000)
-    if page.locator("#map-fit").is_visible():
-        page.click("#map-fit")
-    _no_errors(page)
-
-
-def test_the_overview_tab_draws(page):
-    """(0.12.0) Knowledge → Overview (an admin's): Draft my overview, or the overview's form with Save; read only."""
-    _open(page, "/supagent/dictionary/#overview")
-    page.wait_for_selector("#sub-overview:not([hidden])", timeout=WAIT)
-    page.wait_for_selector("#overview button:text-is('Draft my overview'), #overview button:text-is('Save')",
-                           timeout=WAIT)
-    _explanations(page)
-    _no_errors(page)
-
-
-def test_the_sorted_review_draws(page):
-    """(0.12.0) To review with a saved overview: the switch, Sorted by your overview shows the three piles; without
-    one, the invitation to draft it above today's list. Nothing decided, nothing sorted."""
-    _open(page, "/supagent/dictionary/#review")
-    page.wait_for_selector("#tab-review:not([hidden])", timeout=WAIT)
-    page.wait_for_selector("#review-sorted .seg, #review-sorted button:text-is('Draft my overview')", timeout=WAIT)
-    switch = page.locator("#review-sorted .seg button:text-is('Sorted by your overview')")
-    if switch.count():
-        switch.click()
-        for pile in ("fits", "contradicts", "unknown"):
-            page.wait_for_selector(f"#pile-{pile}", timeout=WAIT)
-        page.locator("#review-sorted .seg button:text-is('The list')").click()
-        page.wait_for_selector("#review:not([hidden])", timeout=WAIT)
-    else:
-        assert "Describe your system once" in page.locator("#review-sorted").inner_text()
-    _no_errors(page)
-
-
 # ------------------------------------------------------------------------------------------------ the settings
 def test_the_settings_page_every_section(page):
     _open(page, "/supagent/admin/")
-    for sec in ("#sec-llm", "#sec-learn", "#sec-backup", "#sec-agent", "#sec-budget", "#sec-search"):
+    for sec in ("#sec-check", "#sec-chat", "#sec-llm", "#sec-grafana", "#sec-osd", "#sec-docs", "#sec-learn", "#sec-backup", "#sec-agent", "#sec-tools", "#sec-search"):
         assert page.locator(sec).count() == 1, sec
     page.wait_for_selector(".fields[data-group] .field, .fields[data-group] label, .fields[data-group] input",
                            timeout=WAIT)
@@ -262,6 +251,7 @@ def test_the_restore_panel_opens_and_says_what_is_missing(page):
 def test_the_backups_and_runs_lists(page):
     _open(page, "/supagent/admin/")
     page.evaluate("document.getElementById('more-settings').open = true")      # (0.13.0) folded there
+    page.evaluate("document.getElementById('runs-box').open = true")
     page.wait_for_selector("#backups tbody tr", timeout=WAIT)
     page.wait_for_selector("#runs tbody tr, #runs tr", timeout=WAIT)
     assert page.locator("#backup-dir").text_content().strip()
@@ -319,23 +309,6 @@ def test_the_robot_opens_the_chat(page):
 
 # ------------------------------------------------------------------------------------------------ writing
 @pytest.mark.skipif(not WRITE, reason="SUPAGENT_UI_WRITE not set: nothing written")
-def test_a_team_memory_made_and_removed(page):
-    text = f"UI test memory {int(time.time())}: durations in minutes"
-    _open(page, "/supagent/dictionary/#memory")
-    page.wait_for_selector("#sub-memory:not([hidden])", timeout=WAIT)
-    page.fill("#mem-text", text)
-    page.click("#mem-add")
-    row = page.locator("#team-memory tr, #team-memory li", has_text=text).first
-    row.wait_for(timeout=WAIT)
-    row.locator("button", has_text=re.compile("Delete|Remove|Disable")).first.click()
-    sure = page.locator(".sure button, .pop button", has_text=re.compile("Delete|Remove|Yes|Disable"))
-    if sure.count():
-        sure.first.click()
-    page.wait_for_timeout(1500)
-    _no_errors(page)
-
-
-@pytest.mark.skipif(not WRITE, reason="SUPAGENT_UI_WRITE not set: nothing written")
 def test_a_catalog_entry_made_and_deleted(page):
     title = f"UI test entry {int(time.time())}"
     _open(page, "/supagent/dictionary/#catalog")
@@ -354,76 +327,3 @@ def test_a_catalog_entry_made_and_deleted(page):
     _no_errors(page)
 
 
-@pytest.mark.skipif(not WRITE, reason="SUPAGENT_UI_WRITE not set: nothing written")
-def test_values_changed_together_and_what_was_refused(page):
-    """(0.11.4) Three values made for the test are chosen in Categories (their boxes ticked): put in a subcategory
-    made for the test, then each linked to a fourth value with one description; the three links described together
-    from the fourth value's links; a value refused shows in To review's fold "Refused earlier" and is proposed
-    again from there. Everything made goes again with the test's subcategory."""
-    stamp = str(int(time.time()))[-6:]
-    sub, names = f"uitest {stamp}", [f"uitest-{stamp}-{k}" for k in ("a", "b", "c", "target")]
-    _open(page, "/supagent/dictionary/#categories")
-    page.wait_for_selector("#sub-categories:not([hidden])", timeout=WAIT)
-    call = "([api, m, p, b]) => window.supagent[api](m, p, b)"
-    made = page.evaluate(call, ["admin", "POST", "facets/categories", {"name": sub, "inside": "component"}])
-    assert not made.get("error"), made
-    ids = []
-    try:
-        for n in names:
-            r = page.evaluate(call, ["admin", "POST", "facets", {"facet": "component", "value": n}])
-            assert not r.get("error"), r
-            ids.append(r["id"])
-        page.fill("#fac-q", f"uitest-{stamp}-")                  # (the bar reads the new subcategory when it opens)
-        page.wait_for_function(f"document.querySelectorAll('#facets .fac-pick').length === 4", timeout=WAIT)
-        for n in names[:3]:
-            page.locator("#facets tr", has_text=n).locator(".fac-pick").check()
-        bar = page.locator("#fac-sel")
-        assert bar.is_visible() and "3 values chosen" in bar.inner_text()
-        page.select_option("#fac-sel select[aria-label='The category to put them in']", sub)
-        bar.locator("button", has_text="Put the 3 values there").click()
-        page.wait_for_function("(document.querySelector('#fac-sel .result') || {}).textContent && "
-                               "/Put 3 values in/.test(document.querySelector('#fac-sel .result').textContent)", timeout=WAIT)
-        page.wait_for_function("([sub, names]) => names.every(n => [...document.querySelectorAll('#facets tr')]"
-                               ".some(tr => tr.textContent.includes(n) && tr.textContent.includes(sub)))",
-                               arg=[sub, names[:3]], timeout=WAIT)        # the list read again: in the subcategory
-        for n in names[:3]:                                      # (the choice kept: the values still shown)
-            assert page.locator("#facets tr", has_text=n).locator(".fac-pick").is_checked()
-        pick = bar.locator(".pick-input")
-        pick.fill(names[3])
-        page.locator(".pick-opt", has_text=names[3]).first.click()
-        bar.locator("input[aria-label='What the link is']").fill("is watched by")
-        bar.locator("button", has_text="Link the 3 values").click()
-        page.locator(".pop-confirm button", has_text="Add the links").click()
-        page.wait_for_function("/Added 3 links/.test((document.querySelector('#fac-sel .result') || {}).textContent || '')",
-                               timeout=WAIT)
-        bar.locator("button", has_text="Clear the choice").click()
-        assert page.locator("#fac-sel").is_hidden()
-        row = page.locator("#facets tr", has_text=names[3])
-        row.locator("button", has_text="Links…").click()
-        box = row.locator(".links-box")
-        box.locator(".link-item").nth(2).wait_for(timeout=WAIT)
-        box.locator(".links-all input").check()
-        assert "3 links chosen" in box.locator(".links-bulk").inner_text()
-        box.locator(".links-bulk textarea").fill("check that the target still scrapes it")
-        box.locator(".links-bulk button", has_text="Write on the 3 links").click()
-        page.wait_for_function("[...document.querySelectorAll('.link-work')].filter(e => e.textContent.includes("
-                               "'still scrapes it')).length === 3", timeout=WAIT)
-        r = page.evaluate(call, ["admin", "POST", f"facets/{ids[2]}", {"status": "rejected"}])
-        assert r.get("status") == "rejected", r
-        _open(page, "/supagent/dictionary/#review")
-        page.wait_for_selector("#tab-review:not([hidden])", timeout=WAIT)
-        fold = page.locator("details.refused-fold")
-        fold.wait_for(timeout=WAIT)
-        assert fold.get_attribute("open") is None                # folded: out of the way
-        fold.locator("summary").click()
-        card = fold.locator(".rcard", has_text=names[2])
-        card.wait_for(timeout=WAIT)
-        card.locator("button", has_text="Propose again").click()
-        card.locator(".rdone", has_text="proposed again").wait_for(timeout=WAIT)
-        _no_errors(page)
-    finally:
-        for i in ids:                                            # every test value (a refused one too) in the
-            page.evaluate(call, ["admin", "POST", f"facets/{i}", {"status": "proposed"}])   # test's subcategory,
-        if ids:
-            page.evaluate(call, ["dict", "POST", "map", {"move_values": {"ids": ids, "facet": sub}}])
-        page.evaluate(call, ["admin", "POST", "facets/categories", {"name": sub, "remove": True}])   # then gone

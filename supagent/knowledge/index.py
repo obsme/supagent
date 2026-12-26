@@ -2,13 +2,12 @@
 
   metric / index   one piece per metric or index (its labels or fields summarised in it; one
                    piece per field would cost hundreds of thousands of embeddings on OTel data)
-  rule / note / glossary / formula   the catalog's text entries (notes cut into parts)
-  recipe           the learned answers (marked Helpful or confirmed by an admin)
-  memory           the preferences, rules and facts of a user or of the team (active ones)
+  rule / guide / glossary / formula   what the team wrote (long texts cut into parts)
+  teamnote         the notes, one's own or the team's
   doc              the parts of the documents and sites (page by page, each with its address)
 
 `sync()` writes the pieces whose text changed (and removes the ones whose origin is gone):
-cheap, done after a learning run, a catalog change, an answer. `embed_pending()` gives the new
+cheap, done after a learning run and after a change. `embed_pending()` gives the new
 or changed pieces their vector (the embedding model), a batch at a time.
 """
 
@@ -27,7 +26,7 @@ from sqlalchemy.orm import load_only
 from superset import db
 
 from supagent import settings
-from supagent.models import Chunk, Doc, Entry, KObject, Memory, Recipe
+from supagent.models import Chunk, Doc, Entry, KObject
 
 log = logging.getLogger(__name__)
 PART_CHARS = 1500
@@ -143,77 +142,35 @@ def split_sections(text: str, size: int | None = None, overlap: int = OVERLAP) -
     return out
 
 
-CODE_LANGS = {"python", "java", "kotlin", "scala", "groovy", "javascript", "typescript", "go", "rust", "csharp", "ruby",
-              "php", "shell", "powershell"}
-
-
-def split_code(text: str, symbols: list[dict[str, Any]], size: int = PART_CHARS) -> list[tuple[str, str]]:
-    """A source file cut at its declarations (0.10): its top-level functions, classes and methods (from its outline),
-    the lines before the first one (its imports, its constants) a part of their own; small neighbours go together
-    while they fit in `size`, a long one is cut as split_text cuts; each part named by the symbols it holds."""
-    lines = (text or "").split("\n")
-    starts = []
-    for sym in symbols or []:
-        ln = int(sym.get("line") or 0)
-        if sym.get("kind") in ("function", "class") and 1 <= ln <= len(lines):
-            indent = len(lines[ln - 1]) - len(lines[ln - 1].lstrip())
-            while ln > 1 and lines[ln - 2].lstrip().startswith(("@", "#", "//", "/*", "*", '"""')):
-                ln -= 1                                  # its decorators and the comment above it go with it
-            if indent <= 4:
-                starts.append((ln, sym["name"]))
-    starts = sorted(dict(sorted(starts, reverse=True)).items()) if starts else []
-    if not starts:
-        return [("", p) for p in split_text(text, size)]
-    blocks: list[tuple[str, str]] = []
-    if starts[0][0] > 1:
-        head = "\n".join(lines[:starts[0][0] - 1]).strip()
-        if head:
-            blocks.append(("", head))
-    for i, (ln, name) in enumerate(starts):
-        end = starts[i + 1][0] - 1 if i + 1 < len(starts) else len(lines)
-        body = "\n".join(lines[ln - 1:end]).rstrip()
-        if body.strip():
-            blocks.append((name, body))
-    out: list[tuple[str, str]] = []
-    cur_names: list[str] = []
-    cur: list[str] = []
-    for name, body in blocks:
-        if len(body) > size:
-            if cur:
-                out.append((", ".join(cur_names), "\n\n".join(cur)))
-                cur, cur_names = [], []
-            out += [(name, part) for part in split_text(body, size)]
-            continue
-        if cur and sum(len(x) + 2 for x in cur) + len(body) > size:
-            out.append((", ".join(cur_names), "\n\n".join(cur)))
-            cur, cur_names = [], []
-        cur.append(body)
-        if name:
-            cur_names.append(name)
-    if cur:
-        out.append((", ".join(cur_names), "\n\n".join(cur)))
-    return out
-
-
-def _unit_context(doc_id: int) -> dict[str, Any]:
-    """The units of a document as understood (0.10): their part and summary, by their key."""
-    try:
-        from supagent.models import KUnit
-
-        return {u.ukey: {"owner": u.owner, "summary": u.summary, "lang": u.lang, "symbols": (u.outline or {}).get("symbols")}
-                for u in db.session.query(KUnit).filter(KUnit.doc_id == doc_id)}
-    except Exception:  # pylint: disable=broad-except   (an older schema: the pieces as before)
-        db.session.rollback()
-        return {}
-
-
 # --------------------------------------------------------------------------- #
 # the pieces
 # --------------------------------------------------------------------------- #
+COUNTER_SUFFIXES = ("_total", "_count", "_sum", "_bucket")
+
+
+def counter_formulas(name: str) -> list[str]:
+    """The catalog's formulas for a metric (saved metrics), e.g. cpu_busy_pct = 100 * SUM(rate) ..."""
+    try:
+        from supagent.knowledge.catalog import load_catalog
+
+        spec = ((load_catalog().get("metrics") or {}).get("tables") or {}).get(name) or {}
+    except Exception:  # pylint: disable=broad-except
+        return []
+    out = [f"{k} = {v.get('sql')}" for k, v in (spec.get("saved_metrics") or {}).items()
+           if isinstance(v, dict) and v.get("sql")]
+    return out + [str(x) for x in spec.get("sql") or [] if isinstance(spec.get("sql"), list)][:2]
+
+
+def learned_whole(index_stats: dict[str, Any] | None) -> bool:
+    """(0.10.9) Was this index learned on all its documents? Else its fields' values are the ones a sample held: a rare
+    value (an error state of an incident's hours) may be missing from them, and no reader may take them as every value."""
+    st = index_stats or {}
+    docs, seen = st.get("docs"), st.get("sampled_docs")
+    return bool(docs) and seen is not None and seen >= docs
+
+
 def _object_pieces(only: set[int] | None = None) -> Iterator[dict[str, Any]]:
     """One piece per metric and index (`only`: of these ids)."""
-    from supagent.knowledge.experience import COUNTER_SUFFIXES, counter_formulas
-
     tops = db.session.query(KObject).filter(KObject.kind.in_(("metric", "index")), KObject.gone_at.is_(None))
     if only is not None:
         tops = tops.filter(KObject.id.in_(list(only) or [-1]))
@@ -239,26 +196,17 @@ def _object_pieces(only: set[int] | None = None) -> Iterator[dict[str, Any]]:
         # again): the text changes when the meaning does
         if st.get("time_field"):
             lines.append(f"time field {st['time_field']}")
-        if st.get("kind"):                   # logs and their shipper, spans... (0.9.5: found by what they are)
-            from supagent.knowledge.indexkinds import line as kind_line
-
-            lines.append(kind_line(st["kind"]))
         if st.get("data_stream"):
             lines.append("a data stream (rolled over into hidden backing indices)")
         others = [n["name"] for n in st.get("names") or []] + [p["name"] for p in st.get("parts") or []]
         if others:                           # its other names and the aliases on a part of it (0.9.5)
             lines.append("also reached as: " + ", ".join(others))
-        same = sorted({m.group(1) for s in st.get("same_events") or [] for m in [re.search(r'also in "([^"]+)"', s)] if m})
-        if same:
-            lines.append("the same events as: " + ", ".join(same))
         said = st.get("data_says") or {}
         if said.get("increases_only"):
             lines.append("its values only increase: it counts (its increase over a period, never its value)")
         if said.get("goes_down"):
             lines.append("a level, not a count (its values go up and down)")
         kid_word = "labels" if o.kind == "metric" else "fields"
-        from supagent.knowledge.values import learned_whole
-
         whole = learned_whole(st)
         described = []
         for k in sorted(kids, key=lambda x: x.name)[:120]:
@@ -305,25 +253,6 @@ def _entry_pieces() -> Iterator[dict[str, Any]]:
                    "title": _titled(e.title, where, f" ({e.category})" if e.category else ""), "text": part}
 
 
-def _recipe_pieces() -> Iterator[dict[str, Any]]:
-    from supagent.knowledge.experience import USED
-
-    for r in db.session.query(Recipe).filter(Recipe.status.in_(USED)):
-        yield {"ref": f"recipe:{r.id}", "kind": "recipe", "database_id": r.database_id or 0,   # unknown: nobody
-               "title": f"answered before ({r.status}): {(r.question or '')[:200]}",
-               "text": f"{r.question}\n{r.tool}: {(r.query or '')[:2500]}"}
-
-
-def _memory_pieces() -> Iterator[dict[str, Any]]:
-    for m in db.session.query(Memory).filter(Memory.status == "active"):
-        group = m.scope == "group" and m.group_id is not None
-        yield {"ref": f"memory:{m.id}", "kind": "memory",
-               "scope": f"g{m.group_id}" if group else m.scope,      # a group's: searched by its members (as notes)
-               "user_id": m.user_id if m.scope == "user" else None,
-               "title": f"{m.kind} ({'team' if m.scope == 'team' else 'group' if group else 'personal'})"
-               + (f", {m.category}" if m.category else ""), "text": m.text}
-
-
 def _doc_pages(d: Doc) -> list[tuple[str, str, str]] | None:
     """(address, title, text) of each page of a document read page by page (doc.pages with where each page's
     text starts in its content); None for an upload or a document read by an older version (one text)."""
@@ -336,6 +265,25 @@ def _doc_pages(d: Doc) -> list[tuple[str, str, str]] | None:
         if p["at"] < 0 or p["at"] + p["chars"] > len(content):
             return None                               # the text changed without its pages: one text
         out.append((str(p.get("url") or ""), str(p.get("title") or ""), content[p["at"]:p["at"] + p["chars"]]))
+    return out
+
+
+def units_of(doc: Any) -> list[dict[str, Any]]:
+    """The units of a document: its pages (a wiki's, a site's) or its files (a repository's), or itself (an upload)."""
+    meta = {str(p.get("url") or ""): p for p in (doc.pages or []) if isinstance(p, dict)}
+    pages = _doc_pages(doc)
+    out = []
+    if pages is None:
+        out.append({"ukey": f"doc:{doc.id}", "kind": "document", "title": doc.title or doc.url or "", "url": doc.url,
+                    "path": "", "text": doc.content or "", "meta": {}})
+        return out
+    for url, title, block in pages:
+        m = meta.get(url) or {}
+        head = f"# {title}\n" if title else ""
+        text = block[len(head):] if block.startswith(head) else block
+        path = str(m.get("path") or "")
+        out.append({"ukey": path or str(m.get("id") or url), "kind": "file" if path else "page", "title": title,
+                    "url": url, "path": path, "text": text, "meta": m})
     return out
 
 
@@ -357,25 +305,13 @@ def _doc_pieces(only: set[int] | None = None) -> Iterator[dict[str, Any]]:
             for i, (where, part) in enumerate(split_sections(d.content or "")):
                 yield {"ref": f"doc:{d.id}#{i}", "kind": "doc", "title": _titled(name, where, category), "text": part}
             continue
-        units = _unit_context(d.id)
         meta = {str(p.get("url") or ""): p for p in (d.pages or []) if isinstance(p, dict)}
         for url, title, text in pages:
             named = f"{name} \u203a {title}" if title and title != name else name
             key = hashlib.sha1((url or title).encode("utf-8")).hexdigest()[:10]
             m = meta.get(url) or {}
-            u = units.get(str(m.get("path") or m.get("id") or url)) or {}
-            head = text.split("\n", 1)[1] if text.startswith(f"# {title}\n") else text
-            # what the piece is part of, said in its text (the search reads it with the piece: its words and meaning)
-            about = []
-            if m.get("path"):
-                about.append(f"File {m['path']}" + (f" ({u['lang']})" if u.get("lang") and u["lang"] != "text" else "")
-                             + (f" of {name}" if name else "") + (f", the code of {u['owner']}" if u.get("owner") else ""))
-            elif u.get("owner"):
-                about.append(f"About {u['owner']}")
-            if u.get("summary"):
-                about.append(str(u["summary"]).strip().split("\n")[0][:300])
-            context = (". ".join(about) + ".\n") if about else ""
-            parts = split_code(head, u.get("symbols") or []) if u.get("lang") in CODE_LANGS else split_sections(text)
+            context = f"File {m['path']} of {name}.\n" if m.get("path") else ""      # what the piece is part of, read with it
+            parts = split_sections(text)
             for j, (where, part) in enumerate(parts):           # named after its page (0.9.6.1): a page changed
                 yield {"ref": f"doc:{d.id}#{key}-{j}", "kind": "doc",      # makes again its pieces only
                        "title": _titled(named, where, category),
@@ -391,273 +327,6 @@ def _titled(name: str, where: str, category: str = "") -> str:
     return full[:480 - len(category)] + category
 
 
-CATALOG_COPIES = ("glossary", "rules-and-facts")       # Context pages that gather catalog entries and memories
-LLM_CONTEXT_PAGES = ("llm-context", "llm-context-light")   # (0.10.9.1) given whole with every question: not searched
-
-
-def _context_pieces() -> Iterator[dict[str, Any]]:
-    """The Context pages (search filters them by the databases each one draws from)."""
-    from supagent.models import ContextPage
-
-    for p in db.session.query(ContextPage):
-        if p.kind == "facts" and p.slug in CATALOG_COPIES or p.slug in LLM_CONTEXT_PAGES:
-            continue                                    # the catalog's own pieces are searched; (0.10.9.1) the LLM
-        #                                                 context is given whole, its pieces are the others'
-        if p.kind == "rejected":
-            continue                                    # a new page a person refused: not searched
-        ai = p.kind == "summary" and (p.author or "agent") == "agent"
-        label = "Context (AI-written overview)" if ai else "Context"
-        for i, (where, part) in enumerate(split_sections(p.content or "")):
-            yield {"ref": f"context:{p.id}#{i}", "kind": "context", "title": _titled(f"{label}: {p.title}", where),
-                   "text": part}
-
-
-_MAP_CHANGED = [True]        # (0.10) a value or a link of the map changed since its pieces were written (at start: yes)
-MAP_KEY = "map_changed"      # (0.10.1) supagent_meta: when a value or a link last changed, for every process
-MAP_READ_S = 2.0             # the stamp read at most this often per process
-_MAP_SEEN: dict[str, Any] = {"stamp": None, "at": 0.0, "value": ""}
-
-
-def _mark_map(session: Any, _ctx: Any, _instances: Any) -> None:
-    """Before a flush: a value or a link of the System map added, changed or removed marks the map's pieces stale, in
-    this process at once and, once the change is committed, in every process (the stamp below)."""
-    try:
-        from supagent.models import Facet, Link
-
-        if any(isinstance(o, (Facet, Link)) for o in (*session.new, *session.dirty, *session.deleted)):
-            _MAP_CHANGED[0] = True
-            session.info["supagent_map_changed"] = True
-    except Exception:  # pylint: disable=broad-except
-        pass
-
-
-def _stamp_map(session: Any) -> None:
-    """After a commit that changed the map: the stamp written in a short transaction of its own (not in the change's:
-    a long learning run would hold the row and keep every approval waiting), so that the Celery workers, where the
-    chat's answers run, write the map's pieces again before their next search."""
-    if not session.info.pop("supagent_map_changed", False):
-        return
-    import time
-
-    import sqlalchemy as sa
-
-    value = f"{time.time():.6f}"
-    try:
-        bind = session.get_bind()
-        with bind.begin() as con:
-            done = con.execute(sa.text("UPDATE supagent_meta SET value = :v WHERE key = :k"),
-                               {"v": value, "k": MAP_KEY}).rowcount
-            if not done:
-                con.execute(sa.text("INSERT INTO supagent_meta (key, value) VALUES (:k, :v)"), {"k": MAP_KEY, "v": value})
-    except Exception as ex:  # pylint: disable=broad-except   (another process wrote it at the same time, or no table)
-        log.debug("supagent: the map's stamp: %s", ex)
-
-
-def _forget_map_mark(session: Any) -> None:
-    session.info.pop("supagent_map_changed", None)
-
-
-try:
-    from sqlalchemy import event as _event
-    from sqlalchemy.orm import Session as _Session
-
-    _event.listen(_Session, "before_flush", _mark_map)
-    _event.listen(_Session, "after_commit", _stamp_map)
-    _event.listen(_Session, "after_rollback", _forget_map_mark)
-except Exception:  # pylint: disable=broad-except
-    log.warning("supagent: the map's search pieces are refreshed at the indexing only", exc_info=True)
-
-
-def _map_stamp() -> str:
-    """The last change of the map ("" before any), as the database has it (read at most every MAP_READ_S)."""
-    import time
-
-    now = time.time()
-    if now - float(_MAP_SEEN["at"]) < MAP_READ_S:
-        return str(_MAP_SEEN["value"])
-    from supagent.models import Meta
-
-    try:
-        value = db.session.query(Meta.value).filter(Meta.key == MAP_KEY).scalar() or ""
-    except Exception:  # pylint: disable=broad-except   (tables not created yet)
-        db.session.rollback()
-        value = ""
-    _MAP_SEEN.update(at=now, value=value)
-    return value
-
-
-def refresh_map() -> dict[str, Any] | None:
-    """(0.10) The map's search pieces written again when a value or a link changed (an approval, an edit on the map,
-    a learning run), before the next search, for the map's pieces only (a few thousand at most): a change made in this
-    process at once, one made in another (the web server for a Celery worker) once its stamp is read (0.10.1)."""
-    stamp = _map_stamp()
-    if not _MAP_CHANGED[0] and stamp == _MAP_SEEN["stamp"]:
-        return None
-    _MAP_CHANGED[0] = False
-    _MAP_SEEN["stamp"] = stamp
-    try:
-        out = sync(("map:",))
-        embed_few(out)
-        return out
-    except Exception as ex:  # pylint: disable=broad-except   (the next indexing writes them)
-        db.session.rollback()
-        _MAP_CHANGED[0] = True
-        log.warning("supagent: the map's search pieces: %s", str(ex)[:300])
-        return None
-
-
-def _map_pieces() -> Iterator[dict[str, Any]]:
-    """(0.10) The System map in the search: each approved value of a category, with its description, its other names,
-    the category it is drawn inside, what it is part of, and every approved link it has, both ways, with the link's
-    short and long explanations, so that a search for a part, or for how parts connect, finds the map's own words."""
-    from supagent.knowledge.facets import PART_OF, inside, part_of_map
-    from supagent.models import Facet, Link
-
-    values = {f.id: f for f in db.session.query(Facet).filter(Facet.status == "approved")}
-    if not values:
-        return
-    nest = inside()
-    parents = part_of_map()
-    links: dict[int, list[tuple[Any, int, bool]]] = {}
-    for x in db.session.query(Link).filter(Link.status == "approved", Link.kind != PART_OF,
-                                           Link.a_ref.like("facet:%"), Link.b_ref.like("facet:%")).order_by(Link.id):
-        try:
-            a, b = int(x.a_ref.split(":", 1)[1]), int(x.b_ref.split(":", 1)[1])
-        except (ValueError, IndexError):
-            continue
-        if a in values and b in values and a != b:
-            links.setdefault(a, []).append((x, b, True))
-            links.setdefault(b, []).append((x, a, False))
-    for fid, f in values.items():
-        cat = f.facet
-        lines = [f"{cat} {f.value}" + (f" (a {cat} inside a {nest[cat]})" if nest.get(cat) else "")]
-        if (f.description or "").strip():
-            lines.append(f.description.strip())
-        others = [str(x) for x in (f.synonyms or []) if str(x).strip()]
-        if others:
-            lines.append("Also called: " + ", ".join(others[:20]))
-        ups = [values[i].value for i in parents.get(fid, []) if i in values]
-        if ups:
-            lines.append("Part of: " + ", ".join(ups[:20]))
-        downs = [values[i].value for i, ps in parents.items() if fid in ps and i in values]
-        if downs:
-            lines.append("Has as parts: " + ", ".join(sorted(downs)[:40]))
-        for x, other, out in links.get(fid, [])[:80]:
-            o = values[other]
-            verb = str(x.kind).replace("_", " ")
-            head = f"{f.value} {verb} {o.value}" if out else f"{o.value} {verb} {f.value}"
-            if x.both_ways:
-                head += " (both ways)"
-            words = " ".join(t for t in ((x.note or "").strip(), (x.detail or "").strip()) if t)
-            lines.append(f"- {head}" + (f": {words}" if words else ""))
-        yield {"ref": f"map:{fid}", "kind": "map", "title": f"System map: {cat} {f.value}", "text": "\n".join(lines)}
-    from supagent.knowledge.facets import about
-
-    said = about(True)                               # (0.10.6) each category with its values: "which applications..."
-    by_cat: dict[str, list[str]] = {}
-    for f in values.values():
-        by_cat.setdefault(f.facet, []).append(f.value)
-    for cat, names in sorted(by_cat.items()):
-        names = sorted(names, key=str.lower)
-        head = f"category {cat}" + (f" (inside a {nest[cat]})" if nest.get(cat) else "") + f": {len(names)} values"
-        lines = [head] + ([said[cat]] if said.get(cat) else []) + \
-            ["Its values: " + ", ".join(names[:30]) + (f" and {len(names) - 30} more (system_links of the category's "
-                                                       f"name lists them)" if len(names) > 30 else "")]
-        yield {"ref": f"map:category:{cat}", "kind": "map", "title": f"System map: the category {cat}",
-               "text": "\n".join(lines)}
-
-
-def _filters_text(params: dict) -> str:
-    out = []
-    for f in params.get("adhoc_filters") or []:
-        if isinstance(f, dict) and f.get("expressionType") == "SIMPLE":
-            out.append(f"{f.get('subject')} {f.get('operator')} {f.get('comparator')}")
-        elif isinstance(f, dict) and f.get("sqlExpression"):
-            out.append(str(f["sqlExpression"])[:120])
-    return "; ".join(out)
-
-
-def _metric_names(params: dict) -> list[str]:
-    out = []
-    for m in (params.get("metrics") or []) + ([params["metric"]] if params.get("metric") else []):
-        if isinstance(m, str):
-            out.append(m)
-        elif isinstance(m, dict):
-            out.append(str(m.get("label") or m.get("sqlExpression") or
-                           f"{m.get('aggregate')}({(m.get('column') or {}).get('column_name')})"))
-    return out
-
-
-def _superset_pieces() -> Iterator[dict[str, Any]]:
-    """Superset's charts and dashboards: what each shows (its dataset, metrics, dimensions, filters, time
-    range, the dashboards it is on), found for a question about a subject ("what is happening now with
-    the gateway"). Each piece is about one database: seen only by the users who may query it."""
-    import json
-
-    try:
-        from superset.connectors.sqla.models import SqlaTable
-        from superset.models.dashboard import Dashboard
-        from superset.models.slice import Slice
-    except Exception:  # pylint: disable=broad-except
-        return
-    from superset.models.core import Database
-
-    tables = {t.id: t for t in db.session.query(SqlaTable)}
-    db_names = {i: n for i, n in db.session.query(Database.id, Database.database_name)}
-    try:                                     # what the nightly look found and wrote (0.7): no figure here
-        from supagent.knowledge.charts import summary_line
-        from supagent.models import ChartScan
-
-        scans = {r.chart_id: r for r in db.session.query(ChartScan)}
-    except Exception:  # pylint: disable=broad-except   (the table comes with superset supagent init)
-        db.session.rollback()
-        scans, summary_line = {}, None
-    boards: dict[int, list[Any]] = {}
-    for d in db.session.query(Dashboard):
-        for sl in d.slices or []:
-            boards.setdefault(sl.id, []).append(d)
-    per_board: dict[tuple[int, int], list[str]] = {}
-    for sl in db.session.query(Slice):
-        t = tables.get(sl.datasource_id) if sl.datasource_type == "table" else None
-        if t is None:
-            continue
-        try:
-            params = json.loads(sl.params or "{}")
-        except ValueError:
-            params = {}
-        dims = [str(x if isinstance(x, str) else (x or {}).get("label") or "") for x in
-                (params.get("groupby") or []) + ([params["x_axis"]] if params.get("x_axis") else [])]
-        where = " (a query: " + " ".join((t.sql or "").split())[:300] + ")" if t.sql else ""
-        lines = [f"chart {sl.slice_name} ({sl.viz_type}) on the dataset {t.table_name} (id {t.id}) of database "
-                 f'{t.database_id} "{db_names.get(t.database_id, "")}"{where}',
-                 "metrics: " + ", ".join(_metric_names(params)[:8]) if _metric_names(params) else "",
-                 "by: " + ", ".join(d for d in dims if d)[:300] if any(dims) else "",
-                 "filters: " + _filters_text(params) if _filters_text(params) else "",
-                 f"time range: {params.get('time_range')}" if params.get("time_range") else "",
-                 "on the dashboards: " + ", ".join(sorted({b.dashboard_title for b in boards.get(sl.id, [])}))
-                 if boards.get(sl.id) else "",
-                 f"chart id {sl.id}"]
-        scan = scans.get(sl.id)
-        if scan is not None and scan.understanding:
-            lines.append("what it shows (AI-written): " + " ".join(scan.understanding.split())[:600])
-        if scan is not None and summary_line is not None and summary_line(scan):
-            lines.append(summary_line(scan))
-        yield {"ref": f"superset:chart:{sl.id}", "kind": "chart", "database_id": t.database_id,
-               "title": f"chart {sl.slice_name}", "text": "\n".join(x for x in lines if x)}
-        for b in boards.get(sl.id, []):
-            per_board.setdefault((b.id, t.database_id), []).append(f"{sl.slice_name} ({sl.viz_type}, "
-                                                                    f"{', '.join(_metric_names(params)[:3])})")
-    titles = {d.id: d for d in db.session.query(Dashboard)}
-    for (board_id, database_id), charts in per_board.items():
-        d = titles.get(board_id)
-        if d is None:
-            continue
-        yield {"ref": f"superset:dashboard:{board_id}:{database_id}", "kind": "dashboard", "database_id": database_id,
-               "title": f"dashboard {d.dashboard_title}",
-               "text": f"dashboard {d.dashboard_title} (dashboard id {board_id}), its charts on database {database_id} "
-                       f'"{db_names.get(database_id, "")}": ' + "; ".join(charts[:40])}
-
-
 def _note_pieces() -> Iterator[dict[str, Any]]:
     """The notes users write (0.7): the team's for everyone, a personal one for its author only."""
     from supagent.knowledge.notes import pieces as note_pieces
@@ -665,27 +334,14 @@ def _note_pieces() -> Iterator[dict[str, Any]]:
     yield from note_pieces()
 
 
-def _mcp_pieces() -> Iterator[dict[str, Any]]:
-    """The tools of the other MCP servers (mcp.servers): the decider routes questions to them."""
-    try:
-        from supagent import mcp_sources
-
-        if mcp_sources.servers():
-            yield from mcp_sources.pieces()
-    except Exception:  # pylint: disable=broad-except   (a server down: its pieces stay as they were)
-        log.warning("supagent index: MCP tools not read", exc_info=True)
-
-
-KINDS = (("object:", _object_pieces), ("entry:", _entry_pieces), ("recipe:", _recipe_pieces),
-         ("memory:", _memory_pieces), ("doc:", _doc_pieces), ("context:", _context_pieces),
-         ("superset:", _superset_pieces), ("mcp:", _mcp_pieces), ("note:", _note_pieces), ("map:", _map_pieces))
+KINDS = (("object:", _object_pieces), ("entry:", _entry_pieces), ("doc:", _doc_pieces), ("note:", _note_pieces))
 
 
 ONE_DOC = re.compile(r"^doc:(\d+)#$")   # (0.10.9.2) the refs of one document's pieces
 
 
 def pieces(prefixes: tuple[str, ...] | None = None) -> Iterator[dict[str, Any]]:
-    """Every piece (`prefixes`: only the kinds of these refs: a memory saved does not read the
+    """Every piece (`prefixes`: only the kinds of these refs: a note saved does not read the
     whole dictionary again; (0.10.9.2) "doc:<id>#": that document's pieces only)."""
     for prefix, make in KINDS:
         if prefixes is None or any(p.startswith(prefix) or prefix.startswith(p) for p in prefixes):
@@ -702,7 +358,7 @@ def pieces(prefixes: tuple[str, ...] | None = None) -> Iterator[dict[str, Any]]:
 def sync(prefixes: tuple[str, ...] | None = None, dry_run: bool = False,
          beat: Callable[..., None] | None = None) -> dict[str, Any]:
     """Write the pieces that changed, remove the ones whose origin is gone. `prefixes` limits
-    the work to some kinds of refs (e.g. ("recipe:",) after an answer); `dry_run`: only count
+    the work to some kinds of refs (e.g. ("note:",) after a note saved); `dry_run`: only count
     (and name a few of) what would be written (the knowledge check); `beat`: told how far it is (the reading's)."""
     q = db.session.query(Chunk)
     if prefixes is not None:                             # (0.10.9.2) only those pieces read from the database
@@ -789,9 +445,6 @@ def _write(existing: dict[str, Chunk], wanted: Iterator[dict[str, Any]], dry_run
         except Exception as ex:  # pylint: disable=broad-except
             log.warning("supagent: qdrant delete: %s", ex)
     if out["added"] or out["changed"] or out["removed"]:
-        from supagent.knowledge.facets import forget_live
-
-        forget_live()                                # this process's map: what exists read again at once
         _store_sync(tuple(sorted(scope)) if scope else
                     tuple(sorted({ref.split(":")[0] + ":" for ref in seen} | {c.ref.split(":")[0] + ":" for c in gone})))
     return out
@@ -917,8 +570,6 @@ def embed_pending(limit: int | None = None, deadline: float | None = None, beat:
 
 INDEX_LEASE, INDEX_AGAIN = "index:lease", "index:again"
 DOC_PIECES = "doc_pieces:{}"   # (0.11.8.3) supagent_meta: the text (content_hash) a document's search pieces were made of
-UNDERSTAND_SHARE = 0.5         # (0.11.8.3) the understanding's share of a reading's time (the rest: pieces, embeddings)
-UNDERSTAND_MIN_S = 300         # and at least this (a reading of 10 minutes: 5 for the understanding)
 LEASE_S = 1800                 # a reading's lease (a process that died with it: free after this many seconds)
 RENEW_S = 300                  # (0.11.1.1) the lease renewed this often while the reading runs
 BEAT_PIECES = 2000             # the pieces written between two beats of a reading
@@ -1112,30 +763,6 @@ def _index_once(deadline: float | None = None, progress: Callable[[str], None] |
         _time_limit(ex)
         db.session.rollback()
         log.warning("supagent: the pieces of the documents read: %s", ex)
-    try:                                       # what the documents state (0.10): the units whose text changed
-        from supagent.knowledge import understand
-        from supagent.light.learning import essential
-
-        if settings.get("knowledge.understand") and not essential():    # (0.13.0) the light mode reads no such fact
-            beat("what the documents state")
-            now = time.time()                  # (0.11.8.3) within its share of the reading's time: the units left
-            until = now + max(UNDERSTAND_MIN_S, UNDERSTAND_SHARE * ((deadline or now) - now)) if deadline else None
-            out["understand"] = understand.run(reason="index", until=until, beat=beat)   # read at the next one
-            if settings.get("knowledge.propose"):    # what they state, proposed for the categories and the map
-                from supagent.knowledge.proposals import propose
-
-                beat("what they state, proposed")
-                out["proposed"] = propose()
-                if str(settings.get("learn.merge_duplicates") or "propose") != "off":   # (0.10.9.2) its names written
-                    from supagent.knowledge.consolidate import run as merge_names    # differently: one value (no
-                                                                                     # LLM here: the learning asks it)
-                    beat("one value per thing")
-                    out["merged"] = {k: v for k, v in merge_names(llm_calls=0).items() if k != "examples"}
-    except Exception as ex:  # pylint: disable=broad-except   (the search's pieces go on)
-        _time_limit(ex)
-        db.session.rollback()
-        log.warning("supagent: the documents' facts: %s", ex)
-        out["understand"] = {"error": str(ex)[:300]}
     beat("the search's pieces")
     out["sync"] = sync(beat=beat)
     try:

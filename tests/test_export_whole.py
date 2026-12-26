@@ -48,16 +48,6 @@ def test_odd_and_long_pages_are_exported(make):
         assert z.testzip() is None and all(p in x for p in ("one and a half", "an item alone", "[the drawing]", "row 159", "column13", "Part 59")) and "javascript:" not in x
 
 
-def test_an_image_as_a_page():
-    from PIL import Image
-
-    for size, info in (((400, 100), {}), ((100, 2400), {"dpi": (300, 300)}), ((3000, 200), {"dpi": (0, 0)})):
-        b = io.BytesIO()
-        Image.new("RGBA", size, (200, 0, 0, 120)).save(b, "PNG", **info)
-        out = E.image_pdf(b.getvalue(), "A map", "read at 10:00")
-        assert out[:5] == b"%PDF-" and b"%%EOF" in out[-20:]
-
-
 def test_small_parts():
     assert E._share([], 10.0) == [] and abs(sum(E._share([1, 1000, 5], 300.0)) - 300) < 1 and E._safe_url("javascript:x") is False and E._safe_url("https://a.b") is True and not E._safe_url(None)
     assert E._wrun("") == "" and "<w:br/>" in E._wrun("a\nb") and "<w:tab/>" in E._wrun("a\tb")

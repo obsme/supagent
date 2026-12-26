@@ -13,78 +13,41 @@ A follow-up ("and yesterday?", "only for RISK") needs no LLM: the form is kept w
 
 from __future__ import annotations
 
+import datetime as dt
 import json
 import logging
 import re
-import time
 from collections import defaultdict
 from dataclasses import dataclass, field
 from typing import Any, Callable, Iterable
 
 from superset import db
 
-from supagent.knowledge.resolve import norm
+from supagent.knowledge.words import norm
 from supagent.light import finder, setting
 
+SAID = {"avg": "average", "sum": "sum", "max": "maximum", "min": "minimum"}      # a calculation as people write it (the forms, the pages, the titles)
+WRITTEN = {v: k for k, v in SAID.items()}                                         # and as the queries do
+
 log = logging.getLogger(__name__)
-SOURCES = 3                # cards given to the LLM
-FIELDS = (12, 7, 5)        # fields or labels of the first card, of the second, of the third
+SOURCES = 4                # cards given to the LLM
+STOPPED = dt.timedelta(days=3)      # without a record for so long when it was learned: this index had stopped
+FIELDS = (12, 9, 6, 5)     # fields or labels of the first card, of the second, of the others
 VALUES = 6                 # values shown of a field
-ENOUGH = 0.4               # the part of the question's words a source must hold to be proposed
-SECONDS = 30.0             # for the LLM to fill in the form, its correction included
+LEAST, LOW = 0.45, 0.12    # a source is offered from this part of the best one's score, and from this score
 
 NUMBER = {"long", "integer", "short", "byte", "double", "float", "half_float", "scaled_float", "unsigned_long", "bigint", "int"}
 DATE = {"date", "date_nanos", "timestamp"}
 WORD = {"keyword", "boolean", "ip", "constant_keyword", "wildcard", "text", "string", ""}
 
-SYSTEM = """You prepare a question for a monitoring database. You never write SQL or PromQL and you never answer the question: you call ask_data \
-with a form, a program writes the query, runs it for the period and for the same period of the weeks before, and compares.
-Rules:
-- Use only the sources, fields, labels and values of the message, written as they are there.
-- Choose the source whose description and fields fit the question best. The definitions of the team are \
-orders: what one says to leave out or to count alone is in "only" of every question about that thing (trades: STATUS!=CANCELLED). One about another \
-thing is left out (a rule on sales, for a number of orders).
-- The same things counted in an index and by a counter (runs, failures, orders): the index, each one is a record there.
-- "calculate" says what is computed; "only" keeps the records or series the question is about; "by" gives one line per value.
-- "which", "who", "the most", "per": fill in "by" with the field that holds these names.
-- Every condition of the question is in "only" (failed: the status that says failed), none that it does not ask.
-- A limit on a number field of an index (longer than, above, at most) is in "only" too, with > >= < <= and its unit as the question says it: DURATION>1h, AMOUNT<=5000.
-- Leave out what is empty; "period" only when the question gives one. Two different things are asked: call ask_data twice. Never more.
-- No source holds it, or only a field that is near but is not what is asked (a response time for a resolution time): call ask_data with source "none".
-HOW AN INDEX IS ASKED (OpenSearch): one document is one record.
-- how many: calculate = count, the conditions in only
-- a rate, a part in %: calculate = share, part = the records counted, only = the records they are a part of. "failure rate in PROD": part = the failed ones, only = PROD
-- a number field: average, median, maximum, minimum, sum, p95, with its name in field
-- how many different names: distinct, with the field
-HOW A METRIC IS ASKED (Prometheus): each label value has its own series.
-- a counter only grows: calculate = count (how many in the period) or per_second (a speed, a use of CPU or network)
-- a gauge is a level: average, maximum, minimum; sum adds up its series
-- a histogram (_bucket): average, median, p95, count; it has no maximum and no minimum
-- a rate, a part in %: calculate = share, part = the series counted, only = the series they are a part of"""        # (the same for every question: the LLM server keeps it read)
-
 CALCULATE = ["count", "share", "average", "sum", "maximum", "minimum", "p95", "median", "distinct", "per_second"]
-FORM = [{"type": "function", "function": {
-    "name": "ask_data", "description": "Ask one source of the message.",
-    "parameters": {"type": "object", "properties": {
-        "source": {"type": "string", "description": "S1, S2...; none: no source fits"},
-        "calculate": {"type": "string", "enum": CALCULATE},
-        "field": {"type": "string", "description": "the number field for average, median, sum, maximum, minimum, p95; the field for distinct; else empty"},
-        "only": {"type": "array", "items": {"type": "string"}, "description": "conditions, e.g. [\"STATUS=FAILED\", \"env!=DEV\", \"code=500|503\"]"},
-        "part": {"type": "array", "items": {"type": "string"}, "description": "for share only: what is counted, e.g. [\"STATUS=FAILED\"]; only then holds the rest of the conditions"},
-        "by": {"type": "string", "description": "one field or label: one line per value; empty: one total"},
-        "period": {"type": "string", "description": "e.g. \"last 24 hours\", \"yesterday\", \"last 7 days\"; empty: the period of the question"}},
-        "required": ["source", "calculate"]}}}]
 
-# the question names the data, not a dashboard
-# a figure, a rank or a split is asked: "how many", "which one the most", "per desk", "average"
-PRECISE = re.compile(r"\b(?:how many|how much|number of|count of|which|who|share|percent\w*|rate|ratio|average|mean|median|p\d\d|total|sum of|most|least|highest|lowest|biggest|smallest|top|per|by|"
-                     r"combien|nombre|quel(?:le)?s?|qui|part|pourcentage|taux|moyenne?|mediane|somme|plus|moins|par)\b|%")
 DIRECT = re.compile(r"\b(?:osagg|promagg|promql|prometheus|mimir|opensearch|elasticsearch|sql|index|indexes|indices|raw data|directly|without (?:a |the )?dashboards?|"
                     r"donnees brutes|directement|sans (?:les? )?tableaux?(?: de bord)?)\b")
 SAID_DIRECT = {finder.stem(w) for w in "osagg promagg promql prometheus mimir opensearch elasticsearch sql index indexes indices raw directly without query request "
                "brutes directement sans requete interroge interroger "
                "share percent percentage average mean median total sum number count top highest lowest most least maximum minimum "      # (what to calculate, not of what)
-               "pourcentage moyenne mediane somme nombre maximum minimum".split()}
+               "pourcentage moyenne mediane somme nombre maximum minimum p50 p90 p95 p99 percentile centile".split()}
 
 
 class Wrong(ValueError):
@@ -106,6 +69,10 @@ class Card:
     idents: dict[str, int] = field(default_factory=dict)     # field -> supagent_object id
     metric_type: str = ""
     units: dict[str, str] = field(default_factory=dict)      # (0.17.0) number field -> its unit, when it was learned
+    said: str = ""                                           # (0.19.0) its description, whole
+    docs: float = 0.0                                        # its records, and the panels of the team that read it: which one of two is the main one
+    shown: int = 0
+    keys: set[str] = field(default_factory=set)              # (0.19.0) the fields with one value for each record: RUN_ID, a JOB_ID of one run. They name nothing
 
 
 def words_asked(words: list[str]) -> list[str]:
@@ -115,72 +82,54 @@ def words_asked(words: list[str]) -> list[str]:
 # --------------------------------------------------------------------------------------------- #
 # 1. the sources of the question
 # --------------------------------------------------------------------------------------------- #
-def cards(q: str, words: list[str], sources: set[int], allowed: Callable[[int], bool], first: list[Any] = (), least: float = ENOUGH, before: list[int] = (), near: list[Any] = ()) -> list[Card]:
-    """The sources that hold the most of the question's words, in their name, their fields, their values and their descriptions.
-    `first`: the metrics or indices the question names, before all others. `least`: the part of the words a source must hold.
-    `before`: what the last answer of the chat read, always among them: the question may be about it (0.16.1). `near`: what a panel with
-    these words reads: it comes first, and hides no other (0.17.0)."""
-    from supagent.models import BoardCard, KObject
+def cards(q: str, words: list[str], sources: set[int], allowed: Callable[[int], bool], first: list[Any] = (), least: float = LEAST, before: list[int] = (), near: list[Any] = (),
+          most: int = SOURCES, also: Iterable[str] = (), since: dt.datetime | None = None) -> list[Card]:
+    """The sources a question is about, the best first (finder.Index.rank): by its words, by the values it names, and by meaning.
+    `first`: the metrics or indices the question names, before all others. `least`: the part of the best one's score a source must have.
+    `also`: these indices and no other. `before`: what the last answer of the chat read, always among them: the question may be about it (0.16.1). `near`: what a panel with
+    these words reads: it comes first, and hides no other (0.17.0). `since`: the start of the period; an index whose data had ended before it comes after the others (0.19.0)."""
+    from supagent.models import KObject
 
-    ix, words = finder.index(), list(dict.fromkeys(words_asked(words)))[:10]
+    ix, words = finder.index(), list(dict.fromkeys(words_asked(words)))[:12]
+    plain = norm(q)
+    words += [w for w in dict.fromkeys(finder.stem(x) for x in re.findall(r"[a-z0-9]+", plain)) if w in finder.ASKING and w in ix.index_words and w not in words]      # "the reports", of an index of reports
     meant = set(words) | {finder.stem(x) for w in words for x in finder.others(w)}      # (0.16.1) "échecs" is the value FAILED too
-    held: dict[tuple[int, str, str], set[str]] = defaultdict(set)           # (source, kind, name) -> the words it holds
-    marked: dict[tuple[int, str, str], set[str]] = defaultdict(set)         # -> its fields the question speaks of
-    bonus: dict[tuple[int, str, str], float] = defaultdict(float)
-    score: dict[tuple[int, str, str], float] = defaultdict(float)
-
-    def of(h: Any) -> tuple[int, str, str]:
-        return (h.source, "metric", h.name) if h.kind == "metric" else (h.source, "index", h.parent if h.kind == "field" else h.name)
-
-    for w in words:
-        for h in ix.search([w], ["metric", "field", "index"], sources, 60):
-            held[of(h)].add(w)
-            score[of(h)] = max(score[of(h)], h.score)                          # (of two databases with it, the one the dashboards use)
-            if h.kind == "field":
-                marked[of(h)].add(h.name)
-    said = 0
-    for value, found in ix.places(q, sources).items():
-        said += 1
+    named = ix.places(q, sources)
+    marked: dict[tuple[int, str, str], set[str]] = defaultdict(set)         # a source -> its fields the question speaks of
+    said: dict[tuple[int, str, str], list[str]] = defaultdict(list)         # -> the values it writes
+    for value, found in named.items():
         for how, source, name, parent, _v in found:
             key = (source, "index" if how == "field" else "metric", parent)
-            if parent:
-                held[key].add(f"={value}")
-                marked[key].add(name)
-    if not held and not first and not before and not near:
+            marked[key].add(name)
+            said[key].append(value)
+    if not words and not named and not first and not before and not near and not also:
         return []
-    for n, h in enumerate(first):
-        bonus[of(h)] += 2.0 - n / 10
-        held[of(h)] |= set()
-    shown = {of(h) for h in near}
-    for key in shown:
-        held[key] |= set()
-    for h in ix.search(words, ["panel"], None, 8, allowed) if words else []:      # what the team shows for these words
-        c = db.session.get(BoardCard, h.ident)
-        for u in (c.uses if c is not None else None) or []:
-            what, _s, name = str(u).partition(":")
-            for key in [k for k in held if k[1] == what and k[2].lower() == name.lower()]:
-                bonus[key] = max(bonus[key], 0.3 * h.share)
+    ranked = ix.rank(words, named, sources, finder.by_meaning(q, 8) if words or named else [], 12) if (words or named) and not also else []
+    own = [(h.source, "metric", h.name) if h.kind == "metric" else (h.source, "index", h.parent if h.kind == "field" else h.name) for h in [*near, *first]]
+    for h in [*near, *first]:
+        if h.kind == "field":
+            marked[(h.source, "index", h.parent)].add(h.name)
+    own += [(s, "index", n) for n in also for s in sorted(sources) if (s, "index", n) in ix.place_at]      # (0.19.0) these ones only
+    top = ranked[0][3] if ranked else 0.0
     told = {t.lower() for line in definitions(words) for t in re.findall(r"[A-Za-z_][\w@.]*", line)}      # the fields the team's definitions name
-    total = max(1, len(words) + said)
-    # the search gives a field name once, for one of the indices that have it: the best ones are looked at whole
-    for key in sorted(held, key=lambda k: -(len(held[k]) / total + bonus[k]))[:12]:
-        own = _own_words(key)
-        held[key] |= {w for w in words if w in own}
-    best = sorted(held, key=lambda k: (k not in shown, -round(len(held[k]) / total + bonus[k], 3), k[1] != "index", -score[k], k[2]))
     out: list[Card] = []
     seen: set[tuple[str, str]] = set()
-    top = max((len(held[k]) / total + bonus[k] for k in best), default=0.0)
-    for key in best:
-        source, kind, name = key
-        if len(out) >= SOURCES or key not in shown and len(held[key]) / total + bonus[key] < max(least, 0.5 * top):
+    turns, late = [*own, *((s, k, n) for s, k, n, v in ranked if v >= max(LOW, least * top))], set()
+    for at, (source, kind, name) in enumerate(turns):          # (`turns` grows by the ended ones, put at the end once)
+        if len(out) >= most:
             break
         if (kind, name.lower()) in seen or source not in sources:             # the same metric in two databases: the first one
             continue
         o = db.session.query(KObject).filter_by(source_id=source, kind=kind, name=name).filter(KObject.gone_at.is_(None)).first()
         if o is None:
             continue
+        key = (source, kind, name)
+        if at >= len(own) and key not in late and ended(o.stats, since):
+            late.add(key)
+            turns.append(key)
+            continue
         seen.add((kind, name.lower()))
-        card = _card(f"S{len(out) + 1}", o, marked[key], [v[1:] for v in held[key] if v.startswith("=")], meant, told)
+        card = _card(f"S{len(out) + 1}", o, marked[key], said[key], meant, told, since)
         if card is not None:
             out.append(card)
     for o in db.session.query(KObject).filter(KObject.id.in_(list(before)), KObject.gone_at.is_(None)) if before else ():
@@ -195,25 +144,25 @@ def cards(q: str, words: list[str], sources: set[int], allowed: Callable[[int], 
     return out
 
 
-def _own_words(key: tuple[int, str, str]) -> set[str]:
-    """The words of a source: of its name, its description, its fields or labels."""
-    from supagent.models import KObject
+def ended(stats: Any, since: dt.datetime | None) -> dt.date | None:
+    """(0.19.0) The day of the last record of an index that had stopped before this date: its period was learned days after its last record. None: it goes
+    on, or nobody knows."""
+    span, seen = (stats or {}).get("time_range") or [], str((stats or {}).get("profiled_on") or "")
+    try:
+        last, day = dt.date.fromisoformat(str(span[1])[:10]), dt.date.fromisoformat(seen[:10])
+    except (ValueError, IndexError, KeyError, TypeError):
+        return None
+    return last if since is not None and last + STOPPED < since.date() and last + STOPPED <= day else None
 
-    source, kind, name = key
-    out = set(finder.name_tokens(name))
-    for n, k, text in db.session.query(KObject.name, KObject.kind, KObject.description).filter(
-            KObject.source_id == source, KObject.gone_at.is_(None), (KObject.parent == name) | ((KObject.name == name) & (KObject.kind == kind))):
-        out |= set(finder.name_tokens(n)) | (set(finder.text_tokens(text or "")) if k == kind else set())
-    return out
 
-
-def _card(key: str, o: Any, marked: set[str], said: list[str], words: set[str], told: set[str]) -> Card | None:
+def _card(key: str, o: Any, marked: set[str], said: list[str], words: set[str], told: set[str], since: dt.datetime | None = None) -> Card | None:
     """`said`: the values the question writes; `words`: its words ("failed" is the value FAILED of a status); `told`: the names the
     team's definitions write."""
     from supagent.light.measures import labels_now
     from supagent.models import KObject
 
-    c = Card(key, o.kind, o.id, o.name, o.source_id, metric_type=str(o.metric_type or ""))
+    c = Card(key, o.kind, o.id, o.name, o.source_id, metric_type=str(o.metric_type or ""), said=str(o.description or o.backend_help or ""),
+             docs=float(d) if isinstance(d := (o.stats or {}).get("docs"), (int, float)) else 0.0, shown=len(finder.index().used.get(f"{o.kind}:{o.name}".lower(), ())))
     rows = db.session.query(KObject).filter(KObject.source_id == o.source_id, KObject.kind == ("field" if o.kind == "index" else "label"),
                                             KObject.parent == o.name, KObject.gone_at.is_(None)).all()
     time_field = (o.stats or {}).get("time_field")
@@ -221,17 +170,19 @@ def _card(key: str, o: Any, marked: set[str], said: list[str], words: set[str], 
     own = words - set(finder.name_tokens(o.name))              # (0.18.0) "the duration of the jobs", of an index of jobs: its field of a duration, before the ones that also speak of jobs
     for f in rows:
         kind = "word" if o.kind == "metric" else "number" if (t := str(f.data_type or "").lower()) in NUMBER else "date" if t in DATE else "word" if t in WORD else ""
-        if not kind or f.name == "le":
+        if not kind or f.name == "le" or f.name.startswith("__"):      # (__tenant_id__: of the storage, not of the thing measured)
             continue
         stats = f.stats or {}
-        values = [str(v) for v in stats.get("values") or []]
-        many = stats.get("cardinality")
+        values = [str(v) for v in stats.get("values") or []] or (["true", "false"] if str(f.data_type or "").lower() == "boolean" else [])      # (0.19.0) nothing to learn of it: LATE is yes or no
+        many = stats.get("cardinality") or (2 if str(f.data_type or "").lower() == "boolean" else None)
         many = int(many) if isinstance(many, (int, float)) or str(many or "").isdigit() else None
         c.fields[f.name], c.idents[f.name] = kind, f.id
         c.values[f.name] = values
         if f.unit:
             c.units[f.name] = str(f.unit)
         c.whole[f.name] = bool(values) and many is not None and many <= len(values)
+        if o.kind == "index" and _is_key(f.name, stats, many or 0, (o.stats or {}).get("docs")):
+            c.keys.add(f.name)
         if kind == "date":
             continue
         low = {v.lower() for v in said}
@@ -244,16 +195,38 @@ def _card(key: str, o: Any, marked: set[str], said: list[str], words: set[str], 
         lines.append((rank, text))
     if o.kind == "metric":
         for x in ((o.stats or {}).get("labels") or []) or ([] if c.fields else labels_now(o)):       # known by its name only
-            if x != "le" and x not in c.fields:
+            if x != "le" and x not in c.fields and not str(x).startswith("__"):
                 c.fields[str(x)] = "word"
                 lines.append(((True, True, True, True, True, 0), str(x)))
     if o.kind == "index" and not c.fields:
         return None
     said_ = " ".join(str(o.description or o.backend_help or "").split())[:180 if key == "S1" else 100]
     head = f"{key}: " + (f"index {o.name}" if o.kind == "index" else f"metric {o.name} ({o.metric_type or 'type not known'}{f', {o.unit}' if o.unit else ''})")
-    c.text = head + (f". {said_}" if said_ else "") + (f" Dated by {time_field}." if time_field else "") + "\n  " + (
+    size = ", ".join(x for x in (f"{c.docs:,.0f} records" if c.docs else "", f"read by {c.shown} panel{'s' if c.shown > 1 else ''} of the team" if c.shown else "") if x)
+    c.text = head + (f" ({size})" if size else "") + (f". {said_}" if said_ else "") + (f" Dated by {time_field}." if time_field else "") + (
+        f" Its records end on {last}." if (last := ended(o.stats, since)) else "") + "\n  " + (
         "fields: " if o.kind == "index" else "labels: ") + ("; ".join(t for _r, t in sorted(lines, key=lambda x: x[0])[:FIELDS[min(int(key[1:]), len(FIELDS)) - 1]]) or "none")
     return c
+
+
+def held(name: str, card: Card) -> str | None:
+    """The field of this source that names the same things as this label or word: "server" and `node` are NODE here. None: it has none."""
+    from supagent.light.measures import _alike
+    from supagent.light.several import akin
+
+    words = [f for f, k in card.fields.items() if k == "word"]
+    return next((f for f in words if f.lower() == name.lower()), None) or akin(name, card) or _alike(name, words) or _alike(name.rstrip("s"), words) or alone(name, words)
+
+
+def alone(name: str, fields: Iterable[str]) -> str | None:
+    """(0.19.0) The one field that holds this word, whatever is around it: STATUS_INFO for "status" or "statut", SALES_REGION for "region". JOB_TYPE is no "job"."""
+    own = {finder.stem(t) for t in finder.name_tokens(next(iter(finder.english(norm(name))), name))}
+    fit = []
+    for f in fields if own else ():
+        tokens = set(finder.name_tokens(f))
+        if all(t in tokens for t in own) and not (tokens - own) & {"type", "kind", "status", "mode", "class", "categori"}:
+            fit.append(f)
+    return fit[0] if len(fit) == 1 else None
 
 
 def card_of(o: Any) -> Card | None:
@@ -284,9 +257,6 @@ def definitions(words: list[str], some: list[Card] = (), split: list[str] = (), 
 # --------------------------------------------------------------------------------------------- #
 # 2. the form
 # --------------------------------------------------------------------------------------------- #
-EXAMPLE = '{"source":"S1","calculate":"count","field":"","only":["STATUS=FAILED","ENV=PROD"],"part":[],"by":"TEAM"}'
-
-
 _QUOTED = r"""['"\u2018\u2019\u201c\u201d]([^'"\u2018\u2019\u201c\u201d]{1,60})['"\u2018\u2019\u201c\u201d]"""
 _IN = re.compile(rf"(?<![\w-])([\w.@-]+)\s+(not\s+)?in\s*\(\s*({_QUOTED}(?:\s*,\s*{_QUOTED})*)\s*\)", re.I)
 _IS = re.compile(rf"(?<![\w-])([\w.@-]+)\s*(==|=|!=|<>)\s*{_QUOTED}")
@@ -301,57 +271,6 @@ def as_form(defined: list[str]) -> list[str]:
         line = _IS.sub(lambda m: f"{m[1]}{'!=' if m[2] in ('!=', '<>') else '='}{m[3]}", line)
         out.append(line)
     return out
-
-
-def message(q: str, some: list[Card], defined: list[str], period: str, before: str = "") -> str:
-    return "\n\n".join(["SOURCES:\n" + "\n".join(c.text for c in some)] + (["DEFINITIONS OF THE TEAM (to apply when the question is about that thing):\n" + "\n".join(as_form(defined))] if defined else []) +
-                       ([f"BEFORE IN THIS CHAT (what the question leaves out is there: the thing, the conditions, the source; what it says itself comes first):\n{before}"] if before else []) +
-                       [f"QUESTION: {q}\nITS PERIOD: {period}"])
-
-
-def plan(llm: Any, q: str, some: list[Card], defined: list[str], period: str, split: list[str] = (), told: Callable[[Any], None] = lambda usage: None,
-         before: str = "") -> list[dict[str, Any]]:
-    """The forms the LLM filled in, checked: [{"measure": [id, by, how], "period": text, "said": text}]; [] when no source fits."""
-    from supagent.llm import bounded
-
-    messages: list[dict] = [{"role": "system", "content": SYSTEM}, {"role": "user", "content": message(q, some, defined, period, before)}]
-    until = time.time() + SECONDS
-    kept: list[dict[str, Any]] = []                        # a right form, asked again for a rule it leaves out
-    for turn in range(2):
-        try:
-            with bounded(llm, max(5.0, until - time.time())):
-                msg = llm.form(messages, FORM, 300, EXAMPLE)
-        except Exception as ex:  # pylint: disable=broad-except   (the first form was right: a second call that fails takes nothing away)
-            from supagent.runner import Cancelled
-
-            if not kept or isinstance(ex, Cancelled):
-                raise
-            log.info("supagent: asking the data: the rule was not asked again: %s", ex)
-            return kept
-        told(getattr(llm, "last_usage", None))
-        forms = _forms(msg)
-        try:
-            if not forms:
-                raise Wrong("call ask_data with a form")
-            if kept and all(str(f.get("source") or "").strip().lower() in ("none", "") for f in forms):
-                return kept
-            if all(str(f.get("source") or "").strip().lower() in ("none", "") for f in forms):
-                return []
-            got = [checked(f, some, split if re.search(r"\b(?:per|par|each|chaque)\b", norm(q)) else [], q) for f in forms if str(f.get("source") or "").strip().lower() not in ("none", "")][:2]
-            said = completed(q, got)
-            rule = "" if turn else forgotten(got, defined) or said
-            if not rule or until - time.time() < 8:
-                return got
-            kept = got
-            messages += [{"role": "assistant", "content": json.dumps(forms, ensure_ascii=False)[:800]},
-                         {"role": "user", "content": f"This is not in the form. {rule}\nWhen it is about what is asked, call ask_data again with its condition; else call it again with the same form."}]
-        except Wrong as ex:
-            log.info("supagent: asking the data: the form was not right: %s", ex)
-            if turn or until - time.time() < 5:
-                return kept
-            messages += [{"role": "assistant", "content": json.dumps(forms, ensure_ascii=False)[:800] or "-"},
-                         {"role": "user", "content": f"Not right: {ex}. Call ask_data again with the whole form."}]
-    return []
 
 
 def definitions_of_each(parts: list[list[str]], words: list[str], some: list[Card], split: list[str], most: int = 6) -> list[str]:
@@ -383,9 +302,12 @@ def unsaid(q: str, forms: list[dict[str, Any]], spoken: str = "") -> dict[str, l
     """(0.18.0) {a word of the question: the (field, value) of the source it names} when no form uses it: "the servers with the most
     failures" asked without STATUS = FAILED counts everything. Only words that are values here, and no subject ("job", "order").
     `spoken`: the words of the figures known without the LLM: they are said already, by those."""
+    from supagent.light.steps import refused
+
     ix = finder.index()
     others_say = {finder.stem(w) for w in finder.words_of(spoken)}
-    used = {(c[0], v.lower()) for f in forms for c in f["only"] for v in c[2]}
+    no = re.search(r"\b(?:not|no|without|except\w*|exclud\w*|other than|sans|hors|sauf|pas|aucune?)\b|n't\b", norm(q)) is not None
+    used = {(c[0], v.lower()) for f in forms for c in f["only"] if c[1] != "!=" or no for v in c[2]}      # ("cancelled orders" are not STATUS != CANCELLED)
     out: dict[str, list[tuple[str, str]]] = {}
     for w in dict.fromkeys(words_asked(finder.words_of(without_limit(q)))):
         meant = {w} | {finder.stem(x) for x in finder.others(w)}
@@ -393,7 +315,8 @@ def unsaid(q: str, forms: list[dict[str, Any]], spoken: str = "") -> dict[str, l
             continue
         found = [(name, v) for f in forms for name, some in f["card"].values.items() if f["card"].fields.get(name) == "word" and name not in f["measure"][1]
                  for v in some[:200] if len(v) > 2 and finder.stem(norm(v)) in meant and (w not in CALCULATES or re.search(rf"\b{re.escape(v)}\b", q))]      # "the failure rate" is not RATES
-        said = " ".join(norm(f"{c[0]} {v}") for f in forms for c in f["only"] for v in c[2])
+        found = [(n, v) for n, v in found if not refused(q, v)]      # ("failed and not SUCCESS": never put in)
+        said = " ".join(norm(f"{c[0]} {v}") for f in forms for c in f["only"] if c[1] != "!=" or no for v in c[2])
         if found and not any((n, v.lower()) in used for n, v in found) and not any(m in said for m in meant):
             out[w] = list(dict.fromkeys(found))
     return out
@@ -403,16 +326,19 @@ def completed(q: str, forms: list[dict[str, Any]], spoken: str = "") -> str:
     """The records of one figure are counted and one field alone has the word: its condition is put in. Else what to tell the LLM; "": nothing."""
     for w, found in unsaid(q, forms, spoken).items():
         if len(forms) == 1 and len(found) == 1 and forms[0]["measure"][2].get("agg") == "count":
-            condition = [found[0][0], "=", [found[0][1]]]
-            forms[0]["measure"][2]["only"].append(condition)
-            forms[0]["only"] = [*forms[0]["only"], condition]
+            field, value = found[0]                            # ("in NORTH and SOUTH": one or the other, no record is in both)
+            only = forms[0]["measure"][2]["only"]
+            held = next((c for c in only if c[0] == field and c[1] == "="), None)
+            condition = [field, "=", [*(held[2] if held else []), value]]
+            forms[0]["measure"][2]["only"] = [c for c in only if c is not held] + [condition]
+            forms[0]["only"] = [c for c in forms[0]["only"] if held is None or c != held] + [condition]
             continue
         return f"The question says \u201c{w}\u201d: " + " or ".join(f"{n}={v}" for n, v in found[:4])
     return ""
 
 
 def _forms(msg: dict[str, Any]) -> list[dict[str, Any]]:
-    """The forms of an answer: tool calls, or JSON written as text (some models do)."""
+    """The forms of an answer: the arguments of its tool calls."""
     out = []
     for c in (msg.get("tool_calls") or [])[:2]:
         args = (c.get("function") or {}).get("arguments")
@@ -422,14 +348,6 @@ def _forms(msg: dict[str, Any]) -> list[dict[str, Any]]:
             continue
         if isinstance(args, dict):
             out.append(args)
-    if not out:
-        for text in re.findall(r"\{[^{}]*\}", str(msg.get("content") or ""))[:2]:
-            try:
-                got = json.loads(text)
-            except ValueError:
-                continue
-            if isinstance(got, dict) and "source" in got:
-                out.append(got)
     return out
 
 
@@ -441,16 +359,48 @@ def _named(name: Any, known: Any) -> str | None:
 
 TIME = {**dict.fromkeys(("ms", "millisecond", "milliseconde"), 0.001), **dict.fromkeys(("s", "sec", "second", "seconde"), 1.0), **dict.fromkeys(("m", "mn", "min", "minute"), 60.0),
         **dict.fromkeys(("h", "hr", "hour", "heure"), 3600.0), **dict.fromkeys(("d", "j", "day", "jour"), 86400.0)}
+SIZE = {**dict.fromkeys(("b", "byte", "octet"), 1.0), **{f"{p}{end}": 1024.0 ** n for n, p in enumerate("kmgtp", 1) for end in ("b", "ib", "o", "io")}}      # (0.19.0) as the answers write them: 1 GiB for 1 GB
 MANY = {"k": 1e3, "thousand": 1e3, "mille": 1e3, "m": 1e6, "million": 1e6, "bn": 1e9, "billion": 1e9, "milliard": 1e9}
 NUMBERS = {w: n for n, some in {0.5: "half", 1: "a an one un une", 2: "two deux", 3: "three trois", 4: "four quatre", 5: "five cinq", 6: "six", 7: "seven sept", 8: "eight huit", 9: "nine neuf", 10: "ten dix",
                               12: "twelve douze", 15: "fifteen quinze", 20: "twenty vingt", 30: "thirty trente", 45: "forty-five quarante-cinq", 60: "sixty soixante", 100: "hundred cent"}.items() for w in some.split()}
 NUMBER_SAID = r"(?:half an?\b|une demi[- ]?|(?:" + "|".join(sorted(NUMBERS, key=len, reverse=True)) + r")\b|\d(?:[\d.,]*\d)?)"
-SAID_LIMIT = re.compile(r"\b((?:more|greater|longer|higher|bigger|larger|less|fewer|lower|shorter|smaller) than|above|below|under|over|at least|at most|exceed(?:s|ed|ing)?|plus d[e']|moins d[e']|au moins|au plus|"
-                        r"(?:superieure?s?|inferieure?s?) a|au dela de|depass\w+)\s*(" + NUMBER_SAID + r"\s?(%|[a-z\u20ac$]+)?)")
+SAID_LIMIT = re.compile(r"\b((?:more|greater|longer|higher|bigger|larger|less|fewer|lower|shorter|smaller|older|newer|younger) than|above|below|under|over|at least|at most|exceed(?:s|ed|ing)?|plus d[e']|moins d[e']|au moins|au plus|"
+                        r"(?:superieure?s?|inferieure?s?) a|au dela de|(?:au[- ]desso?us|en[- ]dessous) d[e']|sous(?: les?| la)?(?= \d)|vieux de|vieilles? de|depass\w+)\s*(" + NUMBER_SAID + r"\s?(%|[a-z\u20ac$]+)?)")
+_ON_ITS_WAY = re.compile(r"(?:\b(?:has|have|had|was|were|is|are|went|goes?|gone|going|got|gets?|rose|climbed|passed|stayed|been|a|ont|est|sont|etait|etaient|ete|(?:mont|pass|rest)\w*)\s+)+$")      # ("went above 90%", "sont pass\u00e9s au-dessus de 90 %")
 
 
 UNITS = {*TIME, *MANY, "%", "\u20ac", "$", "week", "month", "year", "semaine", "mois", "an"} | set("eur euro usd dollar gbp pound chf jpy yen percent pourcent pct b kb mb gb tb kib mib gib tib byte octet ko mo go to core coeur ms "
                                                                                              "celsius degree degre rps qps".split())
+
+
+@dataclass
+class Age:
+    """How old the records are that the question asks for. `always`: "older than"; else only of what is under way ("open for more than 3 days")."""
+    long: dt.timedelta
+    said: str
+    at: tuple[int, int]
+    always: bool
+
+
+_LONG_AGO = {"week": 7, "semaine": 7, "month": 30, "mois": 30, "year": 365, "an": 365}
+_MORE = r"(?:more than|over|at least|longer than|plus d[e']|au moins)"
+_AGE = re.compile(rf"\b(?:(?P<old>(?:older than|(?:plus )?(?:vieux|vieilles?|anciens?|anciennes?) (?:de|que)(?: plus de)?)\s*(?P<a>{NUMBER_SAID})\s*(?P<ua>[a-z]+)|{_MORE}\s*(?P<b>{NUMBER_SAID})\s*(?P<ub>[a-z]+)\s+old)|"
+                  rf"(?P<since>(?:(?:for|since|depuis|de)\s+)?{_MORE}\s*(?P<c>{NUMBER_SAID})\s*(?P<uc>[a-z]+)))\b(?!\s+ago\b)")
+
+
+def age_said(q: str) -> Age | None:
+    """(0.19.1) "Older than 3 days", "open for more than a week": the records that began before that. "More than 3 days ago" is a period."""
+    text = norm(q)
+    m = _AGE.search(text)
+    if m is None:
+        return None
+    n, unit = next((n, u) for n, u in ((m.group("a"), m.group("ua")), (m.group("b"), m.group("ub")), (m.group("c"), m.group("uc"))) if n)
+    one = unit.rstrip("s") if unit.rstrip("s") in TIME or unit.rstrip("s") in _LONG_AGO else unit
+    each = TIME.get(one) or _LONG_AGO.get(one, 0) * 86400.0
+    number = NUMBERS.get(n.strip()) if n.strip() in NUMBERS else float(n.replace(",", ".")) if re.fullmatch(r"\d+(?:[.,]\d+)?", n.strip()) else 0.5 if n.startswith(("half", "une demi")) else None
+    if not each or not number or each * number < 60:
+        return None
+    return Age(dt.timedelta(seconds=each * number), " ".join(text[m.start():m.end()].split()), m.span(), m.group("old") is not None)
 
 
 def _limits(q: str) -> list[tuple[int, int, str]]:
@@ -458,11 +408,17 @@ def _limits(q: str) -> list[tuple[int, int, str]]:
     text, out = norm(q), []
     for m in SAID_LIMIT.finditer(text):
         unit = (m.group(3) or "").rstrip("s") or (m.group(3) or "")
-        if not (m.group(1) == "over" and (unit in TIME or unit in ("week", "month", "year"))) and not re.match(r"\s+ago\b", text[m.end():]):
+        if not (m.group(1) == "over" and (unit in TIME or unit in ("week", "month", "year")) and _ON_ITS_WAY.search(text[:m.start()]) is None) and not re.match(r"\s+ago\b", text[m.end():]):
             word = m.group(3) and m.group(3) not in UNITS and unit not in UNITS       # (0.18.0) "more than 90 killed jobs": killed is no unit
             out.append((m.start(), m.start(3) if word else m.end(), m.group(2)[:len(m.group(2)) - len(m.group(3))].rstrip() if word else m.group(2)))
             out[-1] = (out[-1][0], out[-1][0] + len(text[out[-1][0]:out[-1][1]].rstrip()), out[-1][2])
     return out
+
+
+def limits_of_figure(q: str) -> list[tuple[int, int, str]]:
+    """(0.19.1) The limits without the age: "older than 3 days" is no number of a figure (light.derived.older)."""
+    age = age_said(q)
+    return [x for x in _limits(q) if age is None or not age.always or x[0] >= age.at[1] or age.at[0] >= x[1]]
 
 
 def limits_said(q: str) -> str:
@@ -471,13 +427,47 @@ def limits_said(q: str) -> str:
     return ", ".join(" ".join(norm(q)[a:b].split()) for a, b, _n in _limits(q))
 
 
+_TOGETHER = re.compile(r"\b(?:on|in|during|within) the same (?:day|night|hour|week|month|morning|minute)\b(?! (?:last|of|as|the|next|a)\b)|\bin a row\b|\bconsecutive(?:ly)?(?: \w+)?|\bback to back\b|\ble meme (?:jour|mois)\b(?! (?:que|de))|"
+                       r"\b(?:only )?(?:on (?:a |any )?(?:week|working |business )days?|at (?:the )?weekends|on weekends|(?:during|in|outside(?: of)?|after) (?:business|working|office|opening) hours)\b|"
+                       r"\b(?:en semaine\b(?!\s+\d)|(?:les )?jours ouvre\w*|(?:pendant |en dehors d)?(?:les |es )?heures (?:de bureau|ouvre\w*)|le week-?end(?=\W*$)(?<!ce week-end))|"
+                       r"\bla meme (?:nuit|heure|semaine)\b(?! (?:que|de))|\bd'affilee\b|\b(?:fois|jours?|nuits?) de suite\b|\b\w+ consecuti\w+")
+
+
+def together_said(q: str) -> str:
+    """(0.19.1) "On the same day", "in a row", "on a weekday", "during office hours": which of the records, by their time, and no figure here can choose them. "": nothing of it."""
+    m = _TOGETHER.search(norm(q.replace("\u2019", "'")))
+    return m.group(0) if m else ""
+
+
+_NEARLY = re.compile(r"\bover ?load\w*|\btoo (?:busy|loaded)\b|\bsurcharg\w*|\btrop charge\w*|\bsatur\w*|\brunning (?:out|low|short)\b|\b(?:close|near|nearly|almost|approach\w*|proches?|presque|pres)\b.{0,30}\b"
+                     r"(?:limite?s?|max(?:imum)?|capacit\w*|full|quotas?|plafond|pleine?s?)\b|(?<!how )\bfull(?! (?:list|name|report|detail|text|day|week|month|picture|year)\w*)\b|\bpleine?s?\b")
+_FULL = re.compile(r"\b(?:ran|run|went|runs|are|is|were|was|we|get|got) out\b|\bexhausted\b|\bmaxed out\b|\ba court\b|\bepuise\w*|"
+                   r"\b(?:hit|hits|reach|reached|atteint\w*|atteindre)\b.{0,20}\b(?:limite?s?|max(?:imum)?|capacit\w*|quotas?|plafond)\b")
+_IN_THE_RED = re.compile(r"\b(?:los(?:e|es|t|ing)|perdu\w*|perd|perdent)\b.{0,12}\b(?:money|cash|argent)\b|\b(?:negati[vf]\w*|in the red|dans le rouge|en perte)\b")
+_ANY_OF = re.compile(r"\b(?:which|who|any|quels?|quelles?|qui|un des|une des)\b")
+PARTS = ("percent", "percentunit", "ratio", "%")              # units of a part of a whole
+_WHO_FIRST = re.compile(r"\b(?:closest|nearest|most|highest|busiest|fullest|top|le plus|la plus|les plus)\b")
+
+
+def meant_limit(q: str, unit: str | None) -> tuple[str, float, str] | None:
+    """(0.19.1) "Was a server overloaded?", "did we run out of licences?", "is a disk full?": yes or no, so a limit is meant: 90% of what there is, 99% when nothing is left ("ran out"). The answer says which
+    one was taken. Of a part of a whole only (a percentage); None: the question says no such thing, or says its own limit."""
+    text = norm(q)
+    if re.fullmatch(r"[A-Z]{3}", unit or "") and _IN_THE_RED.search(text) and _ANY_OF.search(text) and not _limits(q):      # "which desks lost money?": below zero
+        return "<", 0.0, "0"
+    said = "90%" if _NEARLY.search(text) else "99%" if _FULL.search(text) else ""
+    if not said or unit not in PARTS or _limits(q) or _WHO_FIRST.search(text):
+        return None
+    return ">=", float(amount(said, unit or "", "")), said
+
+
 _SMALL = set("in on of for per by en de sur par pour yesterday hier today now last this and et".split())
 
 
 def value_limit(q: str, unit: str | None, held: Iterable[str]) -> tuple[str, float, str] | None:
     """(0.18.0) ("more than", 80.0, "80%") when the one limit of the question fits a figure that was read: "more than 80% memory" one in %,
     "more than 100 failed jobs" a number of them. `held`: the words of the figure. None: it says something else."""
-    some = _limits(q)
+    some = limits_of_figure(q)
     if len(some) != 1:
         return None
     a, b, said = some[0]
@@ -490,7 +480,7 @@ def value_limit(q: str, unit: str | None, held: Iterable[str]) -> tuple[str, flo
         n = float(amount(said, unit or "", ""))
     except Wrong:
         return None
-    less = bool(re.match(r"(?:less|fewer|lower|shorter|smaller|below|under|moins|inferieur)", word))
+    less = bool(re.match(r"(?:less|fewer|lower|shorter|smaller|newer|younger|below|under|moins|inferieur|sous|au[- ]dessous|en[- ]dessous)", word))
     even = "<=" if re.match(r"at most|au plus", word) else ">=" if re.match(r"at least|au moins", word) else "<" if less else ">"
     return even, n, said
 
@@ -504,6 +494,8 @@ def without_limit(q: str) -> str:
     """The question without it: "above 5,000 EUR" says how much, never of what: no source is looked for by these words."""
     some, text = _limits(q), q if len(norm(q)) == len(q) else norm(q)
     for a, b, _n in reversed(some):
+        before = _ON_ITS_WAY.search(norm(text[:a]))
+        a = before.start() if before is not None and len(norm(text[:a])) == a else a
         text = f"{text[:a].rstrip()} {text[b:].lstrip()}".strip()
     return text if some else q
 
@@ -542,7 +534,9 @@ def amount(text: str, unit: str, name: str = "") -> float:
         if own in ("percent", "%") or re.search(r"pct|percent", name, re.I):
             return n
         raise NoUnit(f"{text}: the unit of {name or 'this field'} is not known")
-    if of in TIME and not (own and of in MANY):
+    if of in SIZE and (whole := SIZE.get("b" if own in ("bytes", "decbytes", "binbps") else own)) is not None:      # (0.19.0) "less than 5 GB" of a figure in bytes was 5 bytes
+        return n * SIZE[of] / whole
+    if of in TIME and not (own and of in MANY) or of in SIZE and of not in ("b", "go", "to", "mo", "ko"):
         raise NoUnit(f"{text}: the unit of {name or 'this field'} is not known")
     return n * MANY.get(of, 1)                                 # (EUR, tasks: what the field holds)
 
@@ -566,13 +560,38 @@ def _said_amount(q: str, written: str, unit: str, name: str) -> float:
     raise Wrong(f"{name}: {written} is not in the question; it says {' and '.join(said)}")
 
 
+# (0.19.0) what stands between "which" and the names: "which 5 servers", "which are the three slowest applications", "quels sont les 5 serveurs"
+_WHICH = re.compile(r"\b(which|quel(?:le)?s?)\s+((?:is|are|was|were|sont|est|[eé]taient|[eé]tait)\s+)?(?:(?:the|our|les?|la|nos)\s+|l['’])?(?:(?:top|first|last|worst|best|premi[eè]re?s?|derni[eè]re?s?|pires?|meilleure?s?)\s+)?"
+                    r"(?:(?:\d{1,3}|two|three|four|five|ten|deux|trois|quatre|cinq|dix)\s+)?(?:(?:top|first|last|worst|best|highest|lowest|biggest|largest|busiest|slowest|fastest|longest|shortest|premi[eè]re?s?|derni[eè]re?s?|pires?|meilleure?s?)\s+)?(?=[^\W\d])", re.I)
+
+
+def which_names(q: str) -> str:
+    """The question with its "which" right before the names it asks for: "which servers have the most" for "which are the 5 servers with the most"."""
+    q = _WHICH.sub(r"\1 ", q or "")
+    has = _HAVING.match(q)
+    return f"which {q[has.end():]}" if has and finder.stem(norm(has.group(1))) not in finder.index().subjects else q
+
+
+# (0.19.0) "pools with more than 90 killed jobs", "list the applications that have...": which ones
+_HAVING = re.compile(r"\W*(?:(?:show|list|give)(?: me)?\s+|listez?\s+|donnez?(?:[- ]moi)?\s+)?(?:(?:only\s+)?(?:the|all the|all|les|tous les|toutes les)\s+)?(?=([^\W\d_][\w-]+s)\s+(?:with|having|(?:that|which|who) ha(?:ve|d)|above|over|below|under|avec|ayant|qui (?:ont|avaient))\b)", re.I)
+
+
+def told_of_records(card: Card) -> set[str]:
+    """What the records are said to be (failed, late) and what they are (runs): "by failed runs" ranks, it splits by nothing."""
+    return finder.index().subjects | {finder.stem(t) for some in card.values.values() for v in some[:50] for t in re.findall(r"[a-z]+", norm(str(v)))}
+
+
+NO_PART = r"(?!(?:part|share|proportion|percentage|pourcentage|fraction)\s+(?:of|de|des|du)\b|(?:part|proportion|pourcentage|fraction)\s+d['\u2019])"      # (0.19.1) "quelle part des commandes": a result, no field
+
+
 def split_in(q: str, card: Card) -> str:
     """(0.17.0) The field the question writes after "by", "per" or "which", when the program knows it by its name: "by error category" is
     ERROR_CATEGORY, "which server" the field that names the servers, whatever the LLM chose."""
     from supagent.light.measures import _alike
 
     fields = {f: finder.name_tokens(f) for f, kind in card.fields.items() if kind == "word"}
-    for rx in (r"by|per|par|for each|each|pour chaque|chaque", r"which|quel(?:le)?s?"):
+    q = which_names(q)
+    for rx in (r"by|per|par|for each|each|pour chaque|chaque", rf"(?:which|quel(?:le)?s?)(?=\s+{NO_PART})"):
         said = [m.group(1).split() for m in re.finditer(rf"\b(?:{rx})\s+(?:the\s+|l[ea]s?\s+)?((?:[\w.-]+\s*){{1,5}})", q, re.I)]
         best, most = "", 1
         for some in said:
@@ -581,10 +600,117 @@ def split_in(q: str, card: Card) -> str:
                 if len(own) > most and set(told[:len(own)]) == set(own):
                     best, most = f, len(own)
         for some in said if not best else ():
-            best = best or _alike(some[0], list(fields)) or _alike(some[0].rstrip("s"), list(fields)) or ""
+            best = best or _alike(some[0], list(fields)) or _alike(some[0].rstrip("s"), list(fields)) or (alone(some[0], list(fields)) if finder.stem(norm(some[0])) not in told_of_records(card) else "") or ""
         if best:
             return best
     return ""
+
+
+_NO_NOUN = {finder.stem(w) for w in "is are was were do does did has have had there quand when how who why will est sont ont".split()}
+_NOUN = re.compile(r"^\W*(?:(?:show|list|give|tell)(?: me)?|what are|donne\w*(?: moi)?|liste\w*)?\s*(?:the|all|all the|which|what|les|quels?|quelles?)?\s*(?:top\s+)?(?:\d+\s+)?([a-z][\w-]+)")
+
+
+RANKED = re.compile(r"\btop \d{1,3}\s+([a-z][\w-]+)\s+(?:by|par)\b")
+
+
+_TOP = r"most|worst|highest|biggest|largest|longest|slowest|busiest|top one|top|first|le plus|la plus|les plus|pires?|plus (?:lente?s?|haute?s?|grande?s?|elevee?s?|gros\w*|longue?s?|longs?|chargee?s?)"
+_LOW = r"least|lowest|fewest|smallest|le moins|la moins|les moins|plus (?:basse?s?|petite?s?|faibles?)"
+_THEN = r"\s*(?:[,;]\s*(?:and\s+|et\s+)?|\s(?:and|et)\s+)(?:also\s+|aussi\s+)?"
+_HAS = (r"has|have|had|is|are|was|were|did|costs?|takes?|uses?|fails?|failed|makes?|sells?|sold|spends?|lasts?|runs?|ran|gets?|got"
+        r"|a|ont|est|sont|en a|en ont|avait|avaient|coutent?|prend|prennent|dure|durent|consomment?|utilisent?|vend|vendent")
+# "..., and which application has the most?": no figure of its own, the first one for each application
+_AND_WHO = re.compile(rf"{_THEN}(?:(?:by|for|in|on|from|dans|sur|pour|par)\s+)?(?:which|what|quel(?:le)?s?|laquelle|lequel|lesquels|lesquelles)\s+(?:(ones?|of (?:them|these|those)|d'entre \w+)\s+)?(?:([a-z_][\w-]*)\s+)?"
+                      rf"(?:(?:{_HAS})\s+)?(?:the\s+|les?\s+|la\s+)?(?:({_TOP})|({_LOW}))(?:\s+(?:of (?:them|all)|de (?:tous|toutes)))?\s*[?.!]*$")
+_AND_ALL = re.compile(rf"{_THEN}(?:(?:how (?:many|much)|combien)\s+(?:(?:are there|y en a[- ]t[- ]il|is it|is that)\s+)?(?:in total|overall|altogether|in all|au total|en tout)|(?:what (?:is|are)\s+|quel est\s+)?(?:the|le)\s+(?:overall\s+)?total)\s*[?.!]*$")
+
+
+def with_all(q: str) -> tuple[str, bool]:
+    """(0.19.0) (the question of one figure, its total is asked beside it): "how many jobs failed yesterday, and which application has the most?" is the
+    failed jobs by application, with their total. ("...", False): nothing of this."""
+    from supagent.light.entities import is_thing
+
+    plain = norm(q.replace("\u2019", "'"))
+    if len(plain) != len(q):
+        return q, False
+    if (m := _AND_ALL.search(plain)) is not None and m.start() > 5:
+        return q[:m.start()].rstrip(" ,;?") + "?", True
+    if (m := _AND_WHO.search(plain)) is None or m.start() < 5:
+        return q, False
+    one, thing, _top, low = m.groups()
+    if thing in ("one", "ones") or thing and re.fullmatch(_HAS, thing):
+        one, thing = "one", None
+    rest = q[:m.start()].rstrip(" ,;?")
+    if not thing and not re.search(r"\b(?:by|per|par|each|chaque)\b", norm(rest)) and not any(is_thing(w) or is_thing(w.rstrip("s")) for w in re.findall(r"[a-z_]+", norm(rest))):
+        return q, False                                        # ("the average time of the requests, and which one is the slowest?": nothing says which ones)
+    if thing and re.search(rf"\b(?:by|per|par|each|chaque)\s+(?:the\s+)?{re.escape(thing)}", norm(rest)):
+        thing = None
+    french = bool(re.search(r"\b(?:quel|laquelle|lequel|lesquel)", m.group(0)))
+    return rest + (f" {'par' if french else 'by'} {thing}" if thing else "") + ((", le plus bas" if french else ", the lowest") if low else "") + "?", True
+
+
+def noun_of(q: str) -> str:
+    """The things a question wants the names of: "jobs" for "which jobs did not run", "jobs that failed more than 3 times"."""
+    from supagent.light.entities import is_thing
+
+    subjects, plain = finder.index().subjects, norm(which_names(q))
+    if ranked := RANKED.search(plain):                         # "top 5 users by number of jobs": the users
+        return ranked.group(1)
+    asked = re.search(r"\b(?:which|quel(?:le)?s?|top \d{1,3}|(?:the|les) \d{1,3})\s+([a-z][\w-]+)(?:\s+([a-z][\w-]+))?", plain)      # (0.19.0) "which 2 pools had the most failed jobs": the pools
+    if asked and not ((after := asked.group(2) or "").endswith("s") and finder.stem(after) in subjects) and any(is_thing(x) for w in (asked.group(1), asked.group(1).rstrip("s")) for x in (w, *finder.english(w))):
+        return asked.group(1)
+    said = next((w for w in re.findall(r"[a-z][\w-]+", norm(q)) if w.endswith("s") and finder.stem(w) in subjects), "")      # ("which batch jobs", "the longest running jobs")
+    m = None if said else re.search(r"\b(?:which|what|quels?|quelles?)\s+([a-z][\w-]+)", plain) or _NOUN.search(norm(q))
+    return said or (m.group(1) if m and finder.stem(m.group(1)) not in finder.ASKING | _NO_NOUN else "")
+
+
+def _is_key(name: str, stats: dict[str, Any], many: int, docs: Any) -> bool:
+    """A number given to each record, not the name of a thing that comes back: "which run failed twice" has no answer by RUN_ID."""
+    if not {"id", "uuid", "guid", "key", "number", "num", "ref", "nr"} & set(re.split(r"[^a-z]+", re.sub(r"(?<=[a-z])(?=[A-Z])", "_", name).lower())):
+        return False
+    top = stats.get("top") or []
+    most = float(top[0][1] or 0) if top and isinstance(top[0], (list, tuple)) and len(top[0]) > 1 else None
+    return many >= 5000 or many > 5 and (most is not None and most <= 2 or isinstance(docs, (int, float)) and many >= 0.5 * docs > 0)
+
+
+def naming(noun: str, card: Card) -> str:
+    """The field of this source whose values are the names of these things: JOB, JOB_NAME for "jobs"; "": it has none (JOB_TYPE names no job)."""
+    from supagent.light.measures import _alike
+
+    own = finder.stem(norm(noun))
+    if not own:
+        return ""
+    usable = [f for f, k in card.fields.items() if k == "word" and f not in card.keys]
+    meant = {own} | {finder.stem(x) for x in finder.others(own)}
+    fields = {f: [t for t in finder.name_tokens(f) if t not in ("name", "id", "label", "nom")] for f in usable}
+    return next((f for f, t in fields.items() if t == [own]), "") or next((f for f, t in fields.items() if len(t) == 1 and t[0] in meant), "") or _alike(noun, usable) or _alike(noun.rstrip("s"), usable) or ""
+
+
+def _one_by_one(given: list[Any], usable: list[str]) -> list[str]:
+    """(0.19.0) The conditions as they are meant, however they are written: "A=x and B=y" are two; "A=x|A=y" and "A=x or A=y" are A=x|y. One condition is
+    about one field: "A=x|B=y" cannot be read, and is said."""
+    out: list[str] = []
+    starts = re.compile(r"\s*(\|+|&+|(?<=\s)(?:and|or|et|ou)(?=\s)|[,;](?=\s*[\w.@-]+\s*[=!<>]))\s*([\w.@-]+)\s*(!=|<>|>=|<=|==?|>|<)", re.I)
+    for text in given:
+        rest = re.sub(r"([\w.@-]+)\s+(not\s+)?in\s*\((.+?)\)(?=\s*(?:$|[|&,;]|(?:and|or|et|ou)\b))", lambda m: f"{m.group(1)}{'!=' if m.group(2) else '='}" + "|".join(  # (0.18.0) STATUS IN ('ERROR', 'TIMEOUT')
+            v.strip().strip("\"'") for v in m.group(3).split(",")), str(text), flags=re.I)
+        first = re.match(r"\s*([\w.@-]+)\s*(!=|<>|>=|<=|==?|>|<)", rest)
+        at = 0
+        while first and (m := starts.search(rest, at)):
+            field = _named(m.group(2), usable)
+            if field is None:                                  # (it is part of the value)
+                at = m.end()
+                continue
+            either, same = m.group(1).lower() not in ("and", "et", ",", ";") and not m.group(1).startswith("&"), field == _named(first.group(1), usable) and m.group(3)[0] == first.group(2)[0]
+            if same and m.group(3)[0] not in "<>":
+                rest, at = f"{rest[:m.start()]}|{rest[m.end():].lstrip()}", m.start() + 1
+            elif either:
+                raise Wrong(f"one condition is about one field, not {text}: either one or the other of two fields cannot be asked at once")
+            else:
+                out.append(rest[:m.start()].strip())
+                rest = rest[m.start(2):]
+                first, at = re.match(r"\s*([\w.@-]+)\s*(!=|<>|>=|<=|==?|>|<)", rest), 0
+        out.append(rest)
+    return out
 
 
 def checked(form: dict[str, Any], some: list[Card], asked: list[str] = (), q: str = "") -> dict[str, Any]:
@@ -614,9 +740,7 @@ def checked(form: dict[str, Any], some: list[Card], asked: list[str] = (), q: st
         given = form.get(where) or []
         if isinstance(given, list) and len(given) > 1 and not any(re.search(r"[=<>]|\bin\b", str(x), re.I) for x in given) and _named(given[0], usable):
             given = [f"{given[0]}=" + "|".join(str(x) for x in given[1:])]      # (0.18.0) ["STATUS", "ERROR", "TIMEOUT"]
-        for text in given if isinstance(given, list) else [given]:
-            if (some_ := re.match(r"\s*([^=!<>(]+?)\s+(not\s+)?in\s*\((.+)\)\s*$", str(text), re.I)):      # (0.18.0) STATUS IN ('ERROR', 'TIMEOUT')
-                text = f"{some_.group(1)}{'!=' if some_.group(2) else '='}" + "|".join(some_.group(3).split(","))
+        for text in _one_by_one(given if isinstance(given, list) else [given], usable):
             m = re.match(r"\s*([^=!<>]+?)\s*(!=|<>|>=|<=|=|>|<)=?\s*(.+?)\s*$", str(text))
             if not m:
                 raise Wrong(f"a condition is written NAME=value, not {text}")
@@ -630,7 +754,11 @@ def checked(form: dict[str, Any], some: list[Card], asked: list[str] = (), q: st
                     log.info("supagent: asking the data: %s", ex)
                 continue
             values = [v.strip().strip("\"'") for v in m.group(3).split("|") if v.strip().strip("\"'")]
+            if any(set(v) <= set("*%") for v in values):       # (0.19.0) ORDER_ID=*: no order has this name, and 0 would be the answer
+                raise Wrong(f"{m.group(3)} is no value: a condition holds the values of {name} that are asked; without it, all of them are counted")
             low = {v.lower(): v for v in card.values.get(name) or []}
+            if len(values) == 1 and values[0].lower() not in low and len(some_ := re.split(r"\s*,\s*|\s+(?:or|ou)\s+", values[0])) > 1 and all(v.lower() in low for v in some_):
+                values = some_                                 # (0.19.0) CHANNEL=WEB, APP; CHANNEL=WEB or APP
             for i, v in enumerate(values):
                 if v.lower() in low:
                     values[i] = low[v.lower()]
@@ -658,7 +786,7 @@ def checked(form: dict[str, Any], some: list[Card], asked: list[str] = (), q: st
             (f for f in usable if card.fields[f] == "word" and finder.stem(norm(asked[0])) in finder.name_tokens(f)), asked[0])]
     if split and card.fields.get(split[0]) == "number":
         raise Wrong(f"{split[0]} is a number: by needs a word field")
-    ident, agg = card.ident, {"average": "avg", "maximum": "max", "minimum": "min"}.get(calc, calc)
+    ident, agg = card.ident, WRITTEN.get(calc, calc)
     if card.kind == "index":
         if calc == "per_second":
             raise Wrong("per_second is for a counter metric; an index is counted: count")
@@ -667,6 +795,8 @@ def checked(form: dict[str, Any], some: list[Card], asked: list[str] = (), q: st
             if calc != "distinct" and card.fields.get(name) != "number":
                 raise Wrong(f"{name} is no number; the number fields: {', '.join(f for f, k in card.fields.items() if k == 'number') or 'none'}")
             ident = card.idents[name]
+            if calc == "distinct" and split in ([], [name]) and q and _WHO.search(norm(q)) and not _NUMBER.search(norm(q)):
+                ident, agg, split = card.ident, "count", [name]      # (0.19.0) "who receives it?": the names, not how many they are
     elif calc == "distinct":
         raise Wrong("distinct is for an index")
     elif calc in ("maximum", "minimum") and card.name.endswith("_bucket"):
@@ -675,29 +805,9 @@ def checked(form: dict[str, Any], some: list[Card], asked: list[str] = (), q: st
             "card": card, "only": only + part}
 
 
+_WHO = re.compile(r"\b(?:who|whom|which|what|list|qui|quel(?:le)?s?|liste)\b")
+_NUMBER = re.compile(r"\b(?:how many|how much|number|count|combien|nombre)\b")
 CAUSE = re.compile(r"(?:^|_)(?:error|failure|fail|cause|reason|exception)(?:_|$)|(?:error|failure)_?(?:category|type|class|code|message)", re.I)
-
-
-def causes(measures: list[Any], most: int = 2) -> list[tuple[int, list[str], dict[str, Any]]]:
-    """"Why?" after records were counted (the failed runs): the same records by the fields of their index that say a cause (an error
-    category, a reason), those with the fewest values first. The data's own answer, before any LLM's."""
-    from supagent.models import KObject
-
-    out: list[tuple[int, list[str], dict[str, Any]]] = []
-    for ident, by, how in [m for m in measures if isinstance(m[2], dict)][:1]:
-        o = db.session.get(KObject, int(ident))
-        if o is None or o.kind not in ("index", "field"):
-            continue
-        index = o.name if o.kind == "index" else o.parent
-        head = o if o.kind == "index" else db.session.query(KObject).filter_by(source_id=o.source_id, kind="index", name=index).first()
-        found = []
-        for f in db.session.query(KObject).filter(KObject.source_id == o.source_id, KObject.kind == "field", KObject.parent == index, KObject.gone_at.is_(None)):
-            many = (f.stats or {}).get("cardinality")
-            if CAUSE.search(f.name) and str(f.data_type or "").lower() in WORD and f.name not in (by or []) and isinstance(many, int) and 1 < many <= 200:
-                found.append((many, f.name))
-        for _many, name in sorted(found)[:most] if head is not None else ():
-            out.append((head.id, [name], {"agg": "count", "only": [*(how.get("only") or []), *(how.get("part") or [])], "part": []}))
-    return out
 
 
 def ready() -> bool:
@@ -716,7 +826,7 @@ def explained(database: Any, sql: str) -> str:
     back one by one. "": this version explains nothing (the query runs as it is)."""
     from superset.extensions import security_manager
 
-    from supagent.tools import _check_select, _db_connection, _rls_refusal
+    from supagent.sources import _check_select, _db_connection, _rls_refusal
 
     limited, _ = _check_select(sql, 100)
     security_manager.raise_for_access(database=database, sql=limited, schema="default")

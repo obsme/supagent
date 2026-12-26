@@ -9,8 +9,6 @@ import time
 
 import pytest
 
-from tests.test_overview_0120 import world  # noqa: F401  pylint: disable=unused-import
-from tests.test_triage_0120 import groups, parked  # noqa: F401  pylint: disable=unused-import
 
 
 class _Stub(http.server.BaseHTTPRequestHandler):
@@ -86,37 +84,6 @@ def test_probe_down_is_false_with_why(ctx, monkeypatch):
     t = time.monotonic()
     ok, why = L.reachable()
     assert ok is False and why and time.monotonic() - t < 5
-
-
-def test_probe_down_no_call(world, groups, monkeypatch):  # noqa: F811
-    from superset.extensions import db
-
-    from supagent import llm as L
-    from supagent.knowledge import overview, triage
-    from supagent.models import Triage
-
-    asked = []
-    monkeypatch.setattr(L.LLM, "chat", lambda self, *a, **k: asked.append(1) or {"content": "{}"})
-    _configure(monkeypatch, _refused())
-    t = time.monotonic()
-    out = overview.draft()
-    assert time.monotonic() - t < 10 and asked == [] and out["projects"]
-    L._PROBES.clear()
-    t = time.monotonic()
-    got = triage.sort()
-    assert time.monotonic() - t < 10 and asked == []
-    assert got["llm_calls"] == 0 and got["unknown"] == 30
-    rows = db.session.query(Triage).all()
-    assert len(rows) == 30 and all("not reachable (probe)" in r.reason for r in rows)
-
-
-def test_a_given_llm_is_not_probed(groups, monkeypatch):  # noqa: F811
-    from supagent.knowledge import triage
-    from tests.test_triage_0120 import FakeLLM
-
-    _configure(monkeypatch, _refused())
-    llm = FakeLLM("fits")
-    assert triage.sort(llm=llm)["fits"] == 30 and len(llm.asked) == 3
 
 
 def test_a_hanging_middleware_is_bounded_too(ctx, stub, monkeypatch):

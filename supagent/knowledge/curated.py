@@ -8,7 +8,6 @@ from typing import Any
 from superset import db
 
 from supagent.knowledge.catalog import load_catalog
-from supagent.knowledge.store import relate
 from supagent.models import KObject, Source
 
 
@@ -41,6 +40,17 @@ def _curate(obj: KObject, description: str | None, unit: str | None = None, syno
     return changed
 
 
+def _dated_by(index: KObject, field: str) -> bool:
+    """The time field a person wrote for an index counts at once (it must be a date field the index has)."""
+    if not field or (index.stats or {}).get("time_field") == field:
+        return False
+    known = db.session.query(KObject.data_type).filter_by(source_id=index.source_id, kind="field", parent=index.name, name=field, gone_at=None).first()
+    if known is None or str(known[0]) not in ("date", "date_nanos"):
+        return False
+    index.stats = {**(index.stats or {}), "time_field": field, "time_field_from": "catalog"}
+    return True
+
+
 def catalog_texts() -> dict[tuple[str, str, str], dict[str, Any]]:
     """(kind, parent, name) -> the description and synonyms the catalog gives that object (what
     apply_catalog writes again at every run)."""
@@ -61,10 +71,10 @@ def catalog_texts() -> dict[tuple[str, str, str], dict[str, Any]]:
 
 
 def apply_catalog(changed: set[int] | None = None) -> dict[str, int]:
-    """The catalog's descriptions, units, synonyms and relationships written on the dictionary's
+    """The catalog's descriptions, units and synonyms written on the dictionary's
     objects (`changed` gets the ids of the objects it changed)."""
     cat = load_catalog()
-    out = {"curated": 0, "relations": 0}
+    out = {"curated": 0}
     changed = set() if changed is None else changed
 
     def curate(obj: KObject, *args: Any) -> int:
@@ -76,18 +86,14 @@ def apply_catalog(changed: set[int] | None = None) -> dict[str, int]:
     for index, spec in (cat.get("indices") or {}).items():
         for obj in _objects("index", index):
             out["curated"] += curate(obj, spec.get("description"))
+            if _dated_by(obj, str(spec.get("time_field") or "")):
+                changed.add(obj.id)
+                out["curated"] += 1
         for fname, fspec in (spec.get("fields") or {}).items():
             fspec = fspec if isinstance(fspec, dict) else {"description": str(fspec)}
             for obj in _objects("field", fname, index):
                 out["curated"] += curate(obj, fspec.get("description") or fspec.get("label"),
                                          fspec.get("unit"), fspec.get("synonyms"))
-        for rel in spec.get("relationships") or []:
-            for a_field, b_field in (rel.get("keys") or {}).items():
-                for a in _objects("field", a_field, index):
-                    for b in _objects("field", b_field, rel.get("to", "")):
-                        relate(a, b, "curated", {"description": rel.get("description", ""), "join": True}, 1.0,
-                               origin="curated")
-                        out["relations"] += 1
     metrics = cat.get("metrics") or {}
     for name, spec in (metrics.get("tables") or {}).items():
         spec = spec or {}
@@ -97,18 +103,6 @@ def apply_catalog(changed: set[int] | None = None) -> dict[str, int]:
         for label, text in (spec.get("labels") or {}).items():
             for obj in _objects("label", label, name):
                 out["curated"] += curate(obj, str(text))
-    for rel in metrics.get("label_relationships") or []:
-        fields = _objects("field", rel.get("field", ""), rel.get("index", ""))
-        labels = _objects("label", rel.get("label", ""))
-        seen_sources: set[int] = set()
-        for lb in labels:                          # one label object per metrics source is enough
-            if lb.source_id in seen_sources:
-                continue
-            seen_sources.add(lb.source_id)
-            for f in fields:
-                relate(lb, f, "curated", {"description": rel.get("description", ""), "label": lb.name,
-                                          "field": f.name, "index": f.parent}, 1.0, origin="curated")
-                out["relations"] += 1
     if out["curated"]:
         from supagent.knowledge.freshness import touch
 

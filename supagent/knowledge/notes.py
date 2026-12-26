@@ -21,42 +21,10 @@ MAX_TAGS = 10
 MAX_VERSIONS = 20             # a note's states before its last changes: one can be put back
 SAME_SECONDS = 600            # the same text by the same author again within 10 minutes: the same note
 KIND = "teamnote"             # the pieces' kind ("guide" is the catalog's, named "note" before 0.8)
-COMMAND = re.compile(r"^\s*/(note|mynote)\b[ \t]*:?\s*", re.I)
 
 
 class NoteError(ValueError):
     pass
-
-
-def command(text: str) -> dict[str, str] | None:
-    """"/note <text>" (for the team) or "/mynote <text>" (for me) typed in the question box: the note to save,
-    else None."""
-    m = COMMAND.match(text or "")
-    if m is None:
-        return None
-    return {"scope": "user" if m.group(1).lower() == "mynote" else "team", "text": (text or "")[m.end():].strip()}
-
-
-WRITE = re.compile(             # "Note for the team: ...", "Make a personal note for me: ...", "Add a note: ..."
-    r"^\W*(?:please\s+|can you\s+|could you\s+)?(?:"
-    r"(?:make|add|take|write|save|create|keep)\s+(?:a\s+|this\s+|the\s+)?(?P<kind>personal\s+|private\s+|team\s+)?"
-    r"note(?:\s+(?:for|to)\s+(?P<who1>the\s+team|everyone|us|me|myself))?"
-    r"|note\s+(?:for|to)\s+(?P<who2>the\s+team|everyone|us|me|myself)"
-    r"|(?:prends|ajoute|cr[ée]e|[ée]cris)\s+une\s+note(?P<kind_fr>\s+personnelle|\s+priv[ée]e)?"
-    r"(?:\s+pour\s+(?P<who3>l'[ée]quipe|moi))?|note\s+pour\s+(?P<who4>l'[ée]quipe|moi))"
-    r"\s*:\s*(?P<text>\S.*)$", re.I | re.S)
-
-
-def asked_to_write(text: str) -> dict[str, str] | None:
-    """A message that asks in words to write a note, its text after a colon: {scope, text}, else None. A bare
-    "Note: ..." is not one (it may give context to a question)."""
-    m = WRITE.match(text or "")
-    if m is None:
-        return None
-    who = " ".join(x for x in (m.group("who1"), m.group("who2"), m.group("who3"), m.group("who4")) if x).lower()
-    kind = " ".join(x for x in (m.group("kind"), m.group("kind_fr")) if x).lower()
-    personal = bool(re.search(r"personal|private|personnelle|priv", kind)) or bool(re.search(r"\b(me|myself|moi)\b", who))
-    return {"scope": "user" if personal else "team", "text": m.group("text").strip()}
 
 
 def _title_of(text: str) -> str:
@@ -193,46 +161,6 @@ def update(n: Note, values: dict[str, Any], by: str) -> Note:
     n.updated_at = dt.datetime.utcnow()
     db.session.commit()
     return n
-
-
-def undo(n: Note, by: str) -> Note:
-    """The note as it was before its last change (that version is taken back from its list)."""
-    versions = list(n.versions or [])
-    if not versions:
-        raise NoteError("this note has no earlier version")
-    last = versions.pop()
-    n.text, n.title, n.tags, n.scope = last["text"], last["title"], list(last.get("tags") or []), _scope(last["scope"])
-    n.meeting_on = _day(last.get("meeting_on"))
-    n.versions = versions
-    n.updated_by = by
-    n.updated_at = dt.datetime.utcnow()
-    db.session.commit()
-    return n
-
-
-YES = re.compile(r"^\W*(yes|yep|yeah|y|ok|okay|sure|confirm(ed)?|go ahead|do it|delete it|remove it|please do|correct|"
-                 r"oui|d'accord|ok d'accord|vas-y|allez-y|confirm[ée]?|supprime[- ]la|c'est bon)\b", re.I)
-ASKS_DELETE = re.compile(r"\b(delete|deleting|remove|removing|erase|supprim\w*|effac\w*)\b", re.I)
-
-
-def delete_refusal(question: str, history: list[dict] | None, args: dict[str, Any]) -> str | None:
-    """A note is deleted by the agent only after the user's yes: the answer before asked to delete this note
-    (its title or number), and the user's message says yes. Else why not (the note is not deleted)."""
-    if not args.get("confirmed"):
-        return None                                        # without confirmed: the note is only shown
-    try:
-        note_id = int(args.get("note_id"))
-    except (TypeError, ValueError):
-        return None
-    before = next((str(h.get("content") or "") for h in reversed(history or []) if h.get("role") == "assistant"), "")
-    n = db.session.get(Note, note_id)
-    named = n is not None and ((n.title or "").lower()[:40] in before.lower() or
-                               re.search(rf"(?<![\w]){note_id}(?![\w])", before) is not None)
-    if YES.match(question or "") and ASKS_DELETE.search(before) and named:
-        return None
-    return ("tool error (not run: confirmation): a note is deleted only after the user said yes to deleting it: "
-            "show them the note (its title, author and day), ask whether to delete it, and stop; when their next "
-            "message says yes, call delete_note with confirmed=true.")
 
 
 def remove(n: Note) -> None:

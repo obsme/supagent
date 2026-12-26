@@ -5,95 +5,58 @@
   var $ = function (id) { return document.getElementById(id); };
   var specs = {};
   var LABELS = {
-    /* (0.10.11) Grafana (its MCP server) and OpenSearch Dashboards */
-    "grafana.mcp_url": "MCP server address", "grafana.mcp_token": "MCP server token",
-    "grafana.grafana_token": "Grafana service account token", "grafana.url": "Grafana address (for the links)",
-    "grafana.roles": "Roles that may use it", "grafana.writes": "Drafts may be created (each one approved)",
-    "grafana.alert_folder": "Folder of the alert rules", "grafana.rule_group": "Rule group",
-    "grafana.rule_labels": "Labels of every rule (JSON)", "grafana.label_keys": "Label keys a draft may set",
-    "grafana.datasource": "Datasource UID (Prometheus or Mimir)", "grafana.dashboard_folder": "Folder of new dashboards",
-    "grafana.dashboard_folders": "Folders new dashboards may go to", "grafana.cache_seconds": "Cache (s)",
-    "grafana.timeout": "Timeout (s)", "grafana.context": "Context pages", "grafana.learn": "Explained in the learning",
-    "grafana.max_llm_calls": "LLM calls per learning", "grafana.max_dashboards": "Dashboards read at most",
-    "grafana.read_new": "New dashboards read",
-    "osd.url": "Address (with its base path)", "osd.auth": "Sign-in", "osd.user": "User",
-    "osd.secret": "Password or token", "osd.header": "Header name (sign-in by header)", "osd.tenant": "Tenant",
-    "osd.verify_tls": "Check TLS certificates", "osd.ca_bundle": "CA bundle (PEM file)",
-    "osd.roles": "Roles that may use it", "osd.context": "Context pages", "osd.learn": "Explained in the learning",
-    "osd.max_llm_calls": "LLM calls per learning", "osd.max_objects": "Saved objects read at most",
-    "osd.timeout": "Timeout (s)", "osd.read_new": "New dashboards read",
-    "llm.base_url": "API base URL", "llm.model": "Model", "llm.auth": "Authentication", "llm.token": "Access token",
-    "llm.middleware.token_url": "Middleware token URL", "llm.middleware.consumer_key": "Consumer key",
+    "grafana.mcp_url": "MCP server address", "grafana.mcp_token": "MCP server token", "grafana.grafana_token": "Grafana service account token",
+    "grafana.url": "Grafana address (for the links)", "grafana.roles": "Roles that may use it", "grafana.datasource": "Datasource UID (Prometheus or Mimir)",
+    "grafana.cache_seconds": "Cache (s)", "grafana.timeout": "Timeout (s)", "grafana.max_dashboards": "Dashboards read at most",
+    "grafana.read_new": "New dashboards read", "osd.url": "Address (with its base path)", "osd.auth": "Sign-in", "osd.user": "User",
+    "osd.secret": "Password or token", "osd.header": "Header name (sign-in by header)", "osd.tenant": "Tenant", "osd.verify_tls": "Check TLS certificates",
+    "osd.ca_bundle": "CA bundle (PEM file)", "osd.roles": "Roles that may use it", "osd.max_objects": "Saved objects read at most",
+    "osd.timeout": "Timeout (s)", "osd.read_new": "New dashboards read", "llm.base_url": "API base URL", "llm.model": "Model", "llm.auth": "Authentication",
+    "llm.token": "Access token", "llm.middleware.token_url": "Middleware token URL", "llm.middleware.consumer_key": "Consumer key",
     "llm.middleware.consumer_secret": "Consumer secret", "llm.middleware.cert_path": "Client certificate (PEM file)",
-    "llm.middleware.key_path": "Client key (PEM file)", "llm.middleware.scope": "Scope",
-    "llm.middleware.renew_before": "Renew the token before expiry (s)", "llm.ca_bundle": "CA bundle (PEM file)",
-    "llm.verify_tls": "Check TLS certificates", "llm.timeout": "Timeout (s)", "llm.temperature": "Temperature",
-    "llm.thinking": "Reasoning (thinking) mode", "llm.extra_headers": "Extra HTTP headers (JSON)",
-    "agent.max_steps": "Tool calls per question", "agent.max_steps_big": "Tool calls of an investigation or a dashboard", "agent.general_answers": "General questions without the data", "agent.subjects": "Follow the subjects of a chat", "agent.now": "Fixed “now”", "agent.extra_instructions": "Extra instructions",
-    "agent.disabled_tools": "Disabled tools", "agent.check_numbers": "Check the numbers of the answers",
-    "usage.keep_days": "Keep the LLM calls (days)", "agent.launcher": "Open the chat with", "agent.executor": "Where answers run", "agent.celery_queue": "Celery queue",
-    "learn.enabled": "Learn once a day", "learn.hour": "Daily at (hour)", "learn.days": "On these days",
-    "learn.user": "Learn as user", "learn.profile_every_days": "Statistics refreshed every (days)",
+    "llm.middleware.key_path": "Client key (PEM file)", "llm.middleware.scope": "Scope", "llm.middleware.renew_before": "Renew the token before expiry (s)",
+    "llm.ca_bundle": "CA bundle (PEM file)", "llm.verify_tls": "Check TLS certificates", "llm.timeout": "Timeout (s)", "llm.temperature": "Temperature",
+    "llm.thinking": "Reasoning (thinking) mode", "llm.extra_headers": "Extra HTTP headers (JSON)", "agent.now": "Fixed “now”",
+    "agent.disabled_tools": "Disabled tools", "usage.keep_days": "Keep the LLM calls (days)", "agent.launcher": "Open the chat with",
+    "agent.executor": "Where answers run", "agent.celery_queue": "Celery queue", "learn.enabled": "Learn once a day", "learn.hour": "Daily at (hour)",
+    "learn.days": "On these days", "learn.user": "Learn as user", "learn.profile_every_days": "Statistics refreshed every (days)",
     "learn.max_requests_per_minute": "Requests per minute (each database)", "learn.request_timeout": "Request timeout (s)",
     "learn.stop_after_errors": "Stop after failures in a row", "learn.stats_max_series": "Statistics up to (series)",
     "learn.series_sample": "Series sampled per metric", "learn.sample_docs": "Documents sampled per index",
-    "learn.fields_per_request": "Field statistics per request", "learn.group_rollover": "Group dated / rolled-over indices",
-    "learn.databases": "Databases", "learn.indices": "Only these indices", "learn.indices_exclude": "Never these indices",
-    "learn.metrics": "Only these metrics", "learn.metrics_exclude": "Never these metrics",
-    "learn.max_minutes": "Time limit (minutes)", "learn.max_objects": "Metrics or indices per database at most",
-    "learn.profile_hours": "Statistics window (hours)", "learn.llm_descriptions": "LLM descriptions",
-    "learn.history_days": "Keep the learning's history (days)",
-    "backup.keep_days": "Remove backups older than (days)", "backup.upload_max_mb": "Largest backup file brought (MB)",
-    "mcp.user": "User of the MCP server mode", "mcp.token": "Token other agents must send",
-    "tools.export_dir": "Export directory", "tools.export_max_rows": "Excel rows at most",
+    "learn.fields_per_request": "Field statistics per request", "learn.group_rollover": "Group dated / rolled-over indices", "learn.databases": "Databases",
+    "learn.indices": "Only these indices", "learn.indices_exclude": "Never these indices", "learn.metrics": "Only these metrics",
+    "learn.metrics_exclude": "Never these metrics", "learn.max_minutes": "Time limit (minutes)",
+    "learn.max_objects": "Metrics or indices per database at most", "learn.profile_hours": "Statistics window (hours)",
+    "learn.history_days": "Keep the learning's history (days)", "backup.keep_days": "Remove backups older than (days)",
+    "backup.upload_max_mb": "Largest backup file brought (MB)", "mcp.user": "User of the MCP server mode", "mcp.token": "Token other agents must send",
     "tools.email_allowed_domains": "Allowed e-mail domains", "tools.keep_days": "Keep answer files (days)",
-    "tools.max_file_mb": "Largest file kept (MB)", "agent.celery_queue": "Celery queue",
-    "search.enabled": "Give the relevant knowledge with each question", "search.top_k": "Pieces of knowledge per question",
-    "search.prompt_chars": "Characters of knowledge per question", "embed.model": "Embedding model",
-    "embed.base_url": "Embedding API base", "embed.batch": "Texts per embedding request",
-    "embed.per_run": "Pieces embedded per run", "embed.max_minutes": "Minutes per reading of the documents",
-    "search.vector_store": "Vectors kept in",
-    "qdrant.url": "Qdrant server", "qdrant.api_key": "Qdrant API key", "qdrant.collection": "Qdrant collection",
-    "docs.allowed_domains": "Allowed domains for documents", "docs.max_kb": "Largest page or file (KB)",
-    "memory.enabled": "Learn from the chats", "memory.team_approval": "Team memories need approval",
-    "memory.prompt_chars": "Characters of memories per question", "chats.keep_days": "Keep chats (days, 0: always)",
-    "agent.queue_keep_days": "Keep delivered queue messages (days, 0: always)",
-    "context.enabled": "Context every night", "context.hour": "Context hour",
-    "context.max_llm_calls": "LLM calls per Context build",
-    /* (0.13.0) the light mode */
-    "light.enabled": "Dashboards and metrics only (fast)", "light.superset": "Read Superset", "light.superset_new": "New Superset dashboards read", "light.grafana": "Read Grafana",
-    "light.kibana": "Read Kibana", "light.status_boards": "Production dashboards (one title per line)", "reports.enabled": "Daily reports",
-    "light.metrics": "Single metrics and fields too", "light.ask_data": "Ask the data themselves", "light.prepare": "Read production when the chat opens",
-    "light.read_seconds": "Time to read the panels (s)", "light.max_panels": "Panels per question", "light.threads": "Panels read at once",
-    "light.max_llm_calls": "LLM calls per question", "light.llm_timeout": "Wait for the LLM (s)", "light.answer_tokens": "Length of an answer (tokens)",
-    "light.context_tokens": "Data given to the LLM (tokens)", "light.meaning": "Search by meaning too",
-    "map.kinds": "Boxes on the map", "map.show": "Always show as a kind (one per line)", "map.hide": "Never show as a kind (one per line)",
-    "map.seconds": "Time to read the links (s)", "light.refresh_minutes": "Dashboards read again every (minutes)", "reports.max_per_user": "Reports per person",
+    "embed.model": "Embedding model", "embed.base_url": "Embedding API base",
+    "embed.batch": "Texts per embedding request", "embed.per_run": "Pieces embedded per run", "embed.max_minutes": "Minutes per reading of the documents",
+    "search.vector_store": "Vectors kept in", "qdrant.url": "Qdrant server", "qdrant.api_key": "Qdrant API key", "qdrant.collection": "Qdrant collection",
+    "docs.allowed_domains": "Allowed domains for documents", "docs.max_kb": "Largest page or file (KB)", "chats.keep_days": "Keep chats (days, 0: always)",
+    "agent.queue_keep_days": "Keep delivered queue messages (days, 0: always)", "light.superset": "Read Superset",
+    "light.superset_new": "New Superset dashboards read", "light.grafana": "Read Grafana", "light.kibana": "Read Kibana",
+    "light.status_boards": "Production dashboards", "reports.enabled": "Daily reports", "light.metrics": "Single metrics and fields too",
+    "light.ask_data": "Ask the data themselves", "light.prepare": "Read production when the chat opens", "light.read_seconds": "Time to read the panels (s)",
+    "light.max_panels": "Panels per question", "light.threads": "Panels read at once", "light.max_llm_calls": "LLM calls per question",
+    "light.llm_timeout": "Wait for the LLM (s)", "light.answer_tokens": "Length of an answer (tokens)",
+    "light.context_tokens": "Data given to the LLM (tokens)", "light.meaning": "Search by meaning too", "map.kinds": "Boxes on the map",
+    "map.show": "Always show as a kind (one per line)", "map.hide": "Never show as a kind (one per line)", "map.seconds": "Time to read the links (s)",
+    "light.refresh_minutes": "Dashboards read again every (minutes)", "reports.max_per_user": "Reports per person",
     "reports.catch_up_hours": "A late report is still made within (hours)", "learn.step_minutes": "Time limit of one step (minutes)",
-    "learn.essential_only": "Only what the chat uses", "learn.one_table_each": "One table for names of the same documents",
-    "docs.single_page": "Only the page added", "docs.verify_tls": "Check TLS certificates", "docs.ca_bundle": "CA bundle (PEM file)"
+    "learn.one_table_each": "One table for names of the same documents", "docs.single_page": "Only the page added",
+    "agent.databases": "Databases the agent may read", "agent.osagg_max_scan_rows": "Rows read for one figure at most (OpenSearch)",
+    "llm.reasoning_effort": "Reasoning effort",
+    "knowledge.apply_background": "Apply a change in the background", "backup.enabled": "Back up once a day", "backup.hour": "Daily at (hour)",
+    "backup.days": "On these days", "backup.keep": "Backups kept", "backup.dir": "Directory on the server", "backup.vectors": "The vectors too",
+    "search.spelling": "Read misspelled words", "search.store": "Search store in PostgreSQL", "search.store_uri": "Its database (empty: Superset's)",
+    "search.store_schema": "Its schema", "search.bm25": "Rank words by BM25", "search.chats": "Chats in the search box", "roles.simple": "Three roles: Admin, Editor, Viewer", "roles.viewer_data": "What a viewer may read",
+    "search.chat_days": "Chats searched (days)",
+    "search.chat_box_similarity": "Closeness of a chat found by meaning", "embed.query_instruction": "Text put before a question",
+    "docs.repo_files": "Files read from a repository", "docs.skip_titles": "Pages never read (titles)", "api.callers": "Programs that may call",
+    "api.at_once": "Questions at once", "api.seconds": "Time for one question (s)",
+    "docs.verify_tls": "Check TLS certificates", "docs.ca_bundle": "CA bundle (PEM file)"
   };
-
-  function status() {
-    S.admin("GET", "status").then(function (s) {
-      var box = $("status");
-      box.innerHTML = "";
-      [["supagent " + (s.version || "?") + " (tables v" + (s.schema_version || "?") + ")", !!s.schema_version],
-       [s.executor === "thread" ? "answers run in the web server (agent.executor = thread)" :
-        s.celery_workers ? "Celery workers answer" + (s.workers ? " (" + s.workers + ")" : "") :
-        s.executor === "celery" ? "no Celery worker: questions wait for one (agent.executor = celery)" :
-        "no Celery worker: answers run in the web server", !!s.celery_workers || s.executor === "thread"],
-       [s.superset_mcp ? "Superset MCP tools (charts, dashboards)" : "Superset MCP service not installed: no chart saving", !!s.superset_mcp],
-       [s.daily_tick_scheduled ? "daily learning in the beat schedule" : "daily learning not scheduled", !!s.daily_tick_scheduled]
-      ].forEach(function (x) { box.appendChild(el("span", { class: x[1] ? "ok" : "no", text: x[0] })); });
-      var last = s.last_scheduled_run ? new Date(String(s.last_scheduled_run).replace(" ", "T") + "Z") : null;
-      var fresh = last && (Date.now() - last.getTime()) < 26 * 3600 * 1000;
-      box.appendChild(el("span", { class: fresh ? "ok" : "no",
-        text: last ? "last daily run " + S.when(s.last_scheduled_run) + " (" + s.last_scheduled_status + ")" +
-                     (fresh ? "" : ": none in the last day, is Celery beat running?")
-                   : "no daily run yet (Celery beat starts it at the chosen hour)" }));
-    });
-  }
 
   var BY_LINE = ["light.status_boards"];
   function input(spec) {
@@ -126,28 +89,10 @@
     return node;
   }
 
-  /* (0.10.9.1) what the agent gives the LLM, per context profile: budget.short.<size>, budget.long.<size> */
-  var SIZE_LABELS = {
-    compact_at: "Cut older results from (prompt tokens)", search_chars: "Knowledge per question",
-    piece_chars: "Each piece of knowledge", context_chars: "Each Context section", llm_context_chars: "LLM context",
-    tool_chars: "A tool's result", describe_chars: "A description of the data", compare_chars: "A comparison of groups",
-    history_chars: "Each earlier message", rules_near_chars: "The team's rules in full", rule_chars: "One rule",
-    group_chars: "A comparison of logs", shrunk_first: "An older result after the first cut",
-    shrunk_second: "An older result after the second cut"
-  };
-  LABELS["budget.long_from_tokens"] = "Big model's sizes from (tokens per request)";
-  LABELS["budget.long_cut_share"] = "Big model: cut older results from (share of the window)";
-  LABELS["budget.long_assumed_tokens"] = "Big model forced on an unknown window: window assumed (tokens)";
-
-  function labelOf(key) {
-    var m = /^budget\.(short|long)\.(.+)$/.exec(key);
-    return LABELS[key] || (m && SIZE_LABELS[m[2]]) || key;
-  }
-
   /* a setting: its name, an "i" with what it does (shown on demand), its box */
   function fieldRow(spec) {
     var inp = input(spec);
-    var name = labelOf(spec.key);
+    var name = (LABELS[spec.key] || spec.key);
     var label = el("label", { for: inp.id }, [document.createTextNode(name), el("span", { class: "key", text: spec.key })]);
     var head = el("span", { class: "field-head" }, [label, spec.help ? S.info(spec.help, name) : null]);
     if (spec.kind === "bool") {
@@ -157,25 +102,20 @@
   }
 
   /* only: the groups of the card just saved (0.11.0): the other cards keep what is typed in them and not saved yet */
-  function renderSettings(list, budget, only) {
+  function renderSettings(list, only) {
     specs = {};
     list.forEach(function (s) { specs[s.key] = s; });
     document.querySelectorAll(".fields[data-group]").forEach(function (box) {
-      var groups = box.dataset.group.split(" "), pre = box.dataset.prefix || "";
+      var groups = box.dataset.group.split(" ");
       if (only && !groups.some(function (g) { return only.indexOf(g) >= 0; })) return;
       box.innerHTML = "";
-      var mine = list.filter(function (s) { return groups.indexOf(s.key.split(".")[0]) >= 0 && s.key.indexOf(pre) === 0; });
-      if (box.dataset.prefix) { mine.forEach(function (s) { box.appendChild(fieldRow(s)); }); return; }      // the sizes: whole
-      // (0.13.0) the basics, then the others folded (in the page all the same: values() reads them); the ones the light
-      // mode never reads apart
-      var light = (specs["light.enabled"] || {}).value !== false;
+      var mine = list.filter(function (s) { return groups.indexOf(s.key.split(".")[0]) >= 0; });
+      // (0.13.0) the basics, then the others folded (in the page all the same: values() reads them)
       mine.filter(function (s) { return s.basic; }).forEach(function (s) { box.appendChild(fieldRow(s)); });
-      fold(box, "Advanced", mine.filter(function (s) { return !s.basic && (!light || s.light); }));
-      fold(box, "Full agent only (not used now)", mine.filter(function (s) { return !s.basic && light && !s.light; }));
+      fold(box, "Advanced", mine.filter(function (s) { return !s.basic; }));
     });
     addBoard();
     authVisibility();
-    renderBudget(budget);
   }
 
   var opened = {};                                     // the folds opened, kept when a card is drawn again
@@ -211,19 +151,29 @@
     });
     addBoard();
   }
+  /* (0.19.0) the titles chosen, each with its ×, and one box to add another; the text box under them (one title per line) is what is saved */
   function addBoard() {
     var area = $("s-light-status_boards");
-    if (!area || !(boards.titles || []).length) return;
-    var old = $("board-add"), sel = el("select", { id: "board-add", "aria-label": "Add a production dashboard" },
-      [el("option", { value: "", text: "Add a dashboard…" })].concat(boards.titles.map(function (t) { return el("option", { value: t, text: t }); })));
+    if (!area) return;
+    var old = $("board-pick"), box = el("div", { id: "board-pick", class: "board-pick" });
+    function have() { return area.value.split("\n").map(function (x) { return x.trim(); }).filter(Boolean); }
+    function put(list) { area.value = list.join("\n"); draw(); }
+    function draw() {
+      var mine = have(), left = (boards.titles || []).filter(function (t) { return mine.indexOf(t) < 0; });
+      box.replaceChildren.apply(box, mine.map(function (t) {
+        var gone = (boards.titles || []).length && boards.titles.indexOf(t) < 0;
+        return el("span", { class: "board-chip" + (gone ? " bad" : ""), title: gone ? "No dashboard has this title any more" : t }, [t,
+          el("button", { type: "button", text: "\u00D7", "aria-label": "Remove " + t, onclick: function () { put(have().filter(function (x) { return x !== t; })); } })]);
+      }));
+      if (!left.length) return;
+      var sel = el("select", { id: "board-add", "aria-label": "Add a production dashboard" }, [el("option", { value: "", text: mine.length ? "Add another\u2026" : "Choose a dashboard\u2026" })].concat(left.map(function (t) { return el("option", { value: t, text: t }); })));
+      sel.addEventListener("change", function () { if (sel.value) put(have().concat([sel.value])); });
+      box.appendChild(sel);
+    }
     if (old) old.remove();
-    sel.addEventListener("change", function () {
-      var have = area.value.split("\n").map(function (x) { return x.trim(); }).filter(Boolean);
-      if (sel.value && have.indexOf(sel.value) < 0) have.push(sel.value);
-      area.value = have.join("\n");
-      sel.value = "";
-    });
-    area.parentNode.appendChild(sel);
+    area.hidden = !!(boards.titles || []).length;
+    area.parentNode.appendChild(box);
+    draw();
   }
   $("boards-refresh").addEventListener("click", function () {
     var btn = this, res = $("boards-result");
@@ -236,34 +186,6 @@
       if (r.boards) renderBoards(r.boards);
     });
   });
-
-  /* (0.10.9.1) the profile in use, the model's window, the estimate and its warnings; each size box shows its
-     profile's own size in grey, and what is in use when a setting for both profiles decides it */
-  function renderBudget(b) {
-    var now = $("budget-now");
-    if (!now || !b) return;
-    now.innerHTML = "";
-    var est = b.estimate || {};
-    now.appendChild(document.createTextNode("In use: the " + (b.profile === "long" ? "big" : "small") + " model's sizes (" +
-      b.profile + "); the model reads " + (b.window ? S.num(b.window) + " tokens per request" : "a number of tokens its server does not state") +
-      "; an answer starts with about " + S.num(est.start_tokens || 0) + " tokens, of which " + S.num(est.instructions_tokens || 0) +
-      " for the instructions and the tools (an estimate)."));
-    (est.warnings || []).forEach(function (t) { now.appendChild(el("span", { class: "warn", text: " Warning: " + t + "." })); });
-    ["short", "long"].forEach(function (p) {
-      var head = $("budget-h-" + p);
-      if (head) head.textContent = (p === "short" ? "Small model (short)" : "Big model (long)") + (p === b.profile ? ": in use" : "");
-      (b.names || []).forEach(function (n) {
-        var key = "budget." + p + "." + n;
-        var node = document.querySelector('[data-key="' + key + '"]:not(.field)');
-        var row = document.querySelector('.field[data-key="' + key + '"]');
-        if (!node || !row) return;
-        node.placeholder = S.num(b.defaults[p][n]);
-        var from = b.set[p][n], said = row.querySelector(".in-use");
-        if (said) said.remove();                         // (0.11.0) a card not drawn again: said once
-        if (from && from !== key) row.appendChild(el("span", { class: "in-use", text: "in use: " + S.num(b.sizes[p][n]) + " (set in " + from + ")" }));
-      });
-    });
-  }
 
   function authVisibility() {
     var mode = ($("s-llm-auth") || {}).value;
@@ -292,29 +214,22 @@
     return out;
   }
 
-  function loadSettings() { return S.admin("GET", "settings").then(function (d) { renderSettings(d.settings || [], d.budget); renderBoards(d.boards); }); }
+  function loadSettings() { return S.admin("GET", "settings").then(function (d) { renderSettings(d.settings || []); renderBoards(d.boards);
+    if (specs["llm.base_url"] && !specs["llm.base_url"].value) $("sources-settings").open = true;      // (0.19.0) the first thing to set
+  }); }
 
-  var STEP_WORDS = { listed: "listed", "new": "new", due: "due", profiled: "profiled", not_due: "not due", metrics: "metrics",
-    indices: "indices", labels: "labels", fields: "fields", families: "families", requests: "requests", errors: "errors",
-    history: "history done", history_pending: "history left", gone: "gone", written: "written by the LLM",
-    copied: "copied from the same name", tokens: "LLM tokens", left: "left", same_values: "relations",
-    categories: "categories", added: "added", changed: "changed", removed: "removed", unchanged: "unchanged",
-    "sync.added": "search pieces added", "sync.changed": "search pieces changed", "sync.removed": "search pieces removed",
-    "sync.unchanged": "search pieces unchanged", "embed.embedded": "embedded", "embed.left": "left to embed",
-    answers: "Helpful answers checked", hit_at_1: "share found first", hit_at_3: "share found in the first 3",
-    mrr: "mean reciprocal rank", curated: "catalog descriptions", relations: "catalog relations",
-    "documents.documents_read": "documents read", "documents.refused": "definitions refused",
-    values_read: "values read", fields_read: "fields and labels read", proposed: "proposed (To review)",
-    to_classify: "to classify", calls: "LLM calls", items: "items", tags: "categories given", links: "relations",
-    values: "values", texts: "texts read", subject: "subjects", application: "applications", component: "components" };
+  var STEP_WORDS = { not_due: "not due", history: "history done", history_pending: "history left", "embed.embedded": "embedded", "embed.left": "left to embed",
+    curated: "descriptions the team wrote", "documents.documents_read": "documents read", to_confirm_examples: "to look at first" };
   var STEP_SKIP = ["step", "at", "database", "seconds", "phase", "fallbacks", "changes", "interrupted", "last_error",
-    "complete", "error", "stopped"];
+    "complete", "error", "stopped", "of"];
   function stepText(x) {
     var bits = [];
     Object.keys(x).forEach(function (k) {
       var v = x[k];
       if (STEP_SKIP.indexOf(k) >= 0 || v === null || v === undefined || typeof v === "object" || v === 0) return;
-      bits.push((typeof v === "number" ? S.num(v) : String(v)) + " " + (STEP_WORDS[k] || k.replace(/_/g, " ")));
+      var word = STEP_WORDS[k] || k.replace(/^(sync|embed|documents)\./, "").replace(/_/g, " ");
+      if (/search index/.test(x.step) && /^(added|changed|removed|unchanged)$/.test(word)) word = "search pieces " + word;
+      bits.push(typeof v === "number" ? S.num(v) + " " + word : word + ": " + v);
     });
     Object.keys(x.fallbacks || {}).forEach(function (k) {
       var f = x.fallbacks[k];
@@ -377,28 +292,14 @@
           S.num(st.during.requests) + " calls (" + S.num(st.during.tokens) + " tokens), " + S.num(st.during.copied) +
           " copied from the same name");
         Object.keys(st.skipped || {}).forEach(function (name) {
-          if (st.mode === "light" && /^not in /.test(st.skipped[name])) return;      // (0.13.0) left out by an admin's own list
+          if (/^not in /.test(st.skipped[name])) return;      // (0.13.0) left out by an admin's own list
           parts.push(name + ": not learned: " + st.skipped[name]); });
-        if (r.kind === "classify") {                         // a classification run: what it read, what it proposed
-          var cl = st.classified || {}, seed = cl.seeded || {};
-          if (seed.values_read) parts.push(S.num(seed.values_read) + " values read in the data (" + S.num(seed.fields_read || 0) + " fields and labels)");
-          if (seed.proposed) parts.push(S.num(seed.proposed) + " new value" + (seed.proposed > 1 ? "s wait" : " waits") + " in To review");
-          if (cl.items) parts.push(S.num(cl.items) + " items classified in " + S.num(cl.calls || 0) + " LLM calls: " + S.num(cl.tags || 0) +
-            " categories given, " + S.num(cl.proposed || 0) + " values proposed, " + S.num(cl.links || 0) + " relations");
-          else if (!cl.error) parts.push("no item changed");
-          if (cl.left) parts.push(S.num(cl.left) + " items left (the next run goes on)");
-          if (cl.error) parts.push("error: " + cl.error);
-          var inter = st.interactions;
-          if (inter && (inter.texts || inter.proposed || inter.error)) parts.push("interactions: " + S.num(inter.texts || 0) + " texts read, " +
-            S.num(inter.proposed || 0) + " proposed" + (inter.error ? " (" + inter.error + ")" : ""));
-        }
         if (r.kind === "backup" && st.name) parts.push("file " + st.name + (st.bytes ? " (" + (S.bytes ? S.bytes(st.bytes) : S.num(st.bytes)) + ")" : "") +
           ((st.removed || []).length ? " · " + st.removed.length + " older removed" : ""));
         if (r.kind === "restore" && st.name) parts.push("of " + st.name + (st.saved_first ? " · the present state saved first in " + st.saved_first : "") +
           (st.error ? " · " + st.error : ""));
         if (st.llm_use) parts.push("LLM: " + S.num(st.llm_use.calls) + " calls, " + S.num((st.llm_use.prompt_tokens || 0) + (st.llm_use.completion_tokens || 0)) +
           " tokens, " + S.num(Math.round(st.llm_use.seconds || 0)) + " s" + (st.llm_use.failed ? ", " + S.num(st.llm_use.failed) + " failed" : ""));
-        if (st.relations) parts.push("relations: " + (st.relations.same_values || 0) + " measured");
         if (st.llm) parts.push("AI descriptions: " + (st.llm.written || 0) + (st.llm.left ? ", " + st.llm.left +
           " left (the next run goes on)" : "") + (st.llm.error ? " (" + st.llm.error + ")" : ""));
         if (r.error && !/^stop asked at /.test(r.error)) parts.push(r.error);
@@ -436,7 +337,7 @@
         var errs = Object.keys(r.errors || {}).map(function (k) { return k + ": " + r.errors[k]; });
         res.textContent = errs.length ? errs.join("; ") : "saved " + (r.saved || []).length + " setting(s)";
         res.className = "result " + (errs.length ? "bad" : "good");
-        if (r.settings) renderSettings(r.settings, r.budget, groups);   // (0.11.0) this card only
+        if (r.settings) renderSettings(r.settings, groups);   // (0.11.0) this card only
       });
     });
   });
@@ -495,14 +396,6 @@
       setTimeout(runs, 1500);
     });
   });
-  $("classify-now").addEventListener("click", function () {
-    var res = $("learn-result");
-    S.admin("POST", "classify", {}).then(function (r) {
-      res.textContent = r.error || "classification started (" + r.started + "): it is listed below with its steps";
-      res.className = "result " + (r.error ? "bad" : "good");
-      setTimeout(runs, 1500);
-    });
-  });
   $("learn-stop").addEventListener("click", function () {
     var res = $("learn-result"), btn = $("learn-stop");
     btn.disabled = true;
@@ -514,9 +407,8 @@
     });
   });
   // ---------------------------------------------------------------- the backups of the knowledge
-  var PART_WORDS = { categories: "categories and System map", catalog: "catalog", memory: "memory", documents: "documents",
-    notes: "notes", context: "Context", learned: "learned answers and paths", dictionary: "descriptions of the data",
-    settings: "settings", vectors: "vectors" };
+  var PART_WORDS = { catalog: "what the team wrote", documents: "documents", notes: "notes", reports: "daily reports",
+    dictionary: "descriptions of the data", settings: "settings", vectors: "vectors" };
   var listed = [];        /* (0.11.0) the backups listed: the Restore panel's choices */
   function backups() {
     return S.admin("GET", "backups").then(function (d) {
@@ -651,15 +543,8 @@
   var dictUrl = document.body.dataset.dictionaryUrl || "";
   var mapUrl = (document.body.dataset.chatApi || "").replace(/api\/$/, "") + "map";
   document.querySelectorAll("a[data-go]").forEach(function (a) {
-    a.href = a.dataset.go === "map" ? mapUrl : a.dataset.go === "teach" ? mapUrl.replace(/map$/, "teach") : a.dataset.go === "names" ? mapUrl + "#names-to-confirm" : dictUrl + "#" + a.dataset.go;
+    a.href = a.dataset.go === "map" ? mapUrl : a.dataset.go === "teach" ? mapUrl.replace(/map$/, "teach") : dictUrl + "#" + a.dataset.go;
   });
-  if ($("go-review")) S.admin("GET", "review?limit=1").then(function (d) {
-    if (d.waiting) $("go-review").textContent = "What waits for review (" + S.num(d.waiting) + ")";
-  });
-  if ($("go-names")) S.chat("GET", "map/names?which=confirm").then(function (d) {      // (0.16.1) the names of the map that wait for a word
-    if (d && d.to_confirm) $("go-names").textContent = "Names to confirm (" + S.num(d.to_confirm) + ")";
-  }).catch(function () {});
-  status();
   loadSettings();
   runs();
 })();

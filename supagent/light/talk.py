@@ -9,8 +9,7 @@ from __future__ import annotations
 import re
 from typing import Any
 
-from supagent.knowledge.describe import stem
-from supagent.knowledge.resolve import norm
+from supagent.knowledge.words import norm, stem
 
 THINGS = 6                 # the last things named in the chat, kept with the answer
 TURNS = 3                  # exchanges the LLM is given
@@ -23,7 +22,17 @@ _OF_COMPARING = {stem(w) for w in "higher lower bigger smaller larger highest lo
                  "them they their same server servers also then".split()} | {stem(w) for w in "haut bas eleve elevee grand petit deux difference entre meme lequel laquelle serveur serveurs aussi alors pire meilleur".split()}
 _ASKED = re.compile(r"\bwhat (?:did|have|had) i (?:just )?(?:ask|say|said)(?:ed)?\b|\bwhat (?:was|were) (?:my|the) (?:\w+ )?questions?\b|\bmy (?:first|last|previous) question\b|"
                     r"\b(?:qu'est[- ]ce que|que) (?:je t'ai|je vous ai|t'ai[- ]je|vous ai[- ]je) (?:\w+ )?demande\w*|\bma (?:premiere|derniere) question\b|\bquelles? (?:etait|etaient|sont) mes? questions?\b")
-RECAP = re.compile(r"\b(?:summar\w+|recap\w*|sum up|resume[rz]?|synthese)\b.{0,40}\b(?:chat|conversation|discussion|we (?:said|found|saw|looked)|so far|this talk|echange|jusqu'ici|qu'on a)\b")
+_SUM_UP = r"\b(?:summar\w+|recap\w*|sum(?: (?:it|this|that|all|everything))? up|resume[rz]?|synthese)\b"
+_ALL_OF_IT = r"(?:\W*\b(?:it|this|that|these|all|everything|the|of|me|for|please|findings|results|answers|figures|tout|cela|ca|moi|stp|svp|les|des|du|resultats|reponses|chiffres)\b)*\W*"
+_LINKED = re.compile(r"\b(on|of|with|for|about|to|sur|de|avec|pour) (?:it|this|that|them|lui|elle|\u00e7a|celui-ci|celle-ci)\b", re.I)
+RECAP = re.compile(_SUM_UP + r".{0,40}\b(?P<chat>chat|conversation|discussion|we (?:have )?(?:said|found|saw|seen|looked)|this talk|echange|qu'on a)\b|"
+                   + _SUM_UP + _ALL_OF_IT + r"(?P<far>so far|jusqu'ici|until now)?\W*$")        # (0.19.0) "a summary of the failed jobs so far today" is asked of the data
+
+
+def of_chat(plain: str, begun: bool = True) -> bool:
+    """The conversation itself is asked to be summed up. `begun`: False, nothing was asked before: "a summary" alone is then one of the production."""
+    m = RECAP.search(plain)
+    return m is not None and (begun or bool(m.group("chat") or m.group("far"))) and not re.search(r"\w", re.sub(r"\b(?:can|could|would|will|you|please|now|and|then|ok|give|make|write|me|a|an|short|quick|brief|the|peux|tu|pouvez|vous|fais|faites|donne|donnez|moi|un|une|le|petit|bref|s'il|te|plait|maintenant)\b", " ", plain[:m.start()]))
 
 
 def subject(words: list[str]) -> list[str]:
@@ -34,16 +43,60 @@ def subject(words: list[str]) -> list[str]:
 def asked_before(q: str, history: list[dict], french: bool) -> str | None:
     """"What did I ask you first?": from the chat itself. None: another question."""
     plain = norm(q)
-    if not _ASKED.search(plain):
-        return None
     mine = [" ".join(str(m.get("content") or "").split())[:300] for m in history if m.get("role") == "user" and m.get("content")]
+    summed = of_chat(plain, bool(mine))
+    if not summed and not _ASKED.search(plain):
+        return None
     if not mine:
         return "C'est votre première question dans cette conversation." if french else "This is your first question in this chat."
+    if summed:
+        return summary(history, french)
     first, last = re.search(r"\b(?:first|premiere?|debut)\b", plain), re.search(r"\b(?:last|previous|just|before|derniere?|precedente?|avant)\b", plain)
     if first or last or len(mine) == 1:
         said = mine[0] if first else mine[-1]
         return (f"Votre {'première' if first else 'dernière'} question : « {said} »" if french else f"Your {'first' if first else 'last'} question: \"{said}\"")
     return ("Vos questions dans cette conversation :" if french else "Your questions in this chat:") + "\n\n" + "\n".join(f"{n}. {x}" for n, x in enumerate(mine[-15:], 1))
+
+
+def _listed(block: str, most: int = 3) -> str:
+    """The first lines of a list or of a table, in one: "Failed jobs STOCK: 810; average duration: 5.46 min"."""
+    rows = [x.strip() for x in block.strip().split("\n")]
+    if rows and all(x.startswith(("- ", "* ")) for x in rows):
+        out = [x[2:].strip() for x in rows]
+    elif len(rows) > 2 and all(x.startswith("|") for x in rows):
+        out = [f"{cells[0]}: {', '.join(x for x in cells[1:] if x)}" for cells in ([c.strip() for c in x.strip("|").split("|")] for x in rows[2:])]
+    else:
+        return ""
+    return "; ".join(out[:most]) + (" \u2026" if len(out) > most else "")
+
+
+def _result(answer: str) -> str:
+    """What an answer says first, that is its result, and what it found unusual: neither its table, its titles nor its notes."""
+    blocks = re.split(r"\n\s*\n", answer or "")
+    parts = [" ".join(p.split()) for p in blocks]
+    said = [p for p in parts if p and not re.match(r"[|#>`]|[-*] |\*[^*]|(?:\*\*)?(?:Not read|Non lu|Source)\b", p)]
+    first = next((re.sub(r"\s*\*\*[^*]+\*\*\s*:$", "", p) for p in said if not p.endswith(":") or "**" in p), "") or next((_listed(b) for b in blocks if _listed(b)), "")
+    odd = next((p for p in said if p != first and re.match(r"\*\*(?:Unusual|Inhabituel)", p)), "")
+    out = " ".join(x if len(x) <= 300 else x[:300].rsplit(" ", 1)[0] + "\u2026" for x in (first, odd) if x)
+    return out + "**" * (out.count("**") % 2)                 # (a bold name cut in two)
+
+
+def summary(history: list[dict], french: bool, most: int = 12) -> str:
+    """(0.19.0) The conversation in short: each question with the result it got, as they were written. The LLM took 28 seconds for it, and added conclusions of its own."""
+    done, asked = [], ""
+    for m in history:
+        text = str(m.get("content") or "")
+        if m.get("role") == "user":
+            asked = " ".join(text.split())[:200]
+        elif asked and not of_chat(norm(asked)) and not _ASKED.search(norm(asked)) and (got := _result(text)):
+            done.append((asked, got))
+            asked = ""
+    if not done:
+        return "Aucune r\u00e9ponse dans cette conversation pour l'instant." if french else "No question of this chat has an answer yet."
+    head = "**Cette conversation, en bref**" if french else "**This conversation in short**"
+    left = len(done) - most
+    more = "" if left <= 0 else (f" (les {most} derni\u00e8res questions)" if french else f" (the last {most} questions)")
+    return f"{head}{more}:\n\n" + "\n".join(f"- *{q}*: {got}" for q, got in done[-most:])
 
 
 def alike(a: tuple[str, str], b: tuple[str, str]) -> bool:
@@ -64,6 +117,159 @@ def alike(a: tuple[str, str], b: tuple[str, str]) -> bool:
 def replaced(old: dict[str, str], new: dict[str, str]) -> dict[str, str]:
     """What the last answer was limited to, with the things now asked in the place of those of their kind."""
     return {**{k: v for k, v in old.items() if not any(alike((k, v), n) for n in new.items())}, **new}
+
+
+_KINDS = r"(?:server|host|machine|node|application|app|pool|queue|database|db|instance|disk|one|serveur|hote|h\u00f4te|noeud|n\u0153ud|base|file|disque)"
+_ITS = re.compile(r"\b(?:its|son|sa|ses)\s+(?=\w)", re.I)
+_THEIR = re.compile(r"\b(?:their|leurs?)\s+(?=\w)", re.I)
+_IT = re.compile(rf"\b(?P<at>on|of|with|for|about|to|in|sur|de|avec|pour|dans)\s+(?:it|him|lui|elle|celui[- ]ci|celle[- ]ci|(?:this|that|ce|cet|cette)\s+{_KINDS})\b(?!\s+\w+\s+(?:is|was)\b)"
+                 rf"|\b(?P<is>is|was|how is|how was|est)\s+(?:it|he|(?:this|that|ce|cet|cette)\s+{_KINDS})\b(?=\s+(?:down|up|slow|slower|full|busy|blocked|alive|healthy|fine|reachable|back|still(?!\s+(?:increas|decreas|ris|grow|go|high|low|normal|unusual)\w*)|lente?|bloqu\w+|satur\w+)\b|\W*$)"
+                 rf"|\b(?P<bare>)(?:this|that|cet?|cette)\s+(?P<kind>{_KINDS})\b", re.I)      # "who uses this pool"
+_SO = re.compile(r"\s+(?:so|that|too|this|such|si|aussi|tellement|trop)\s+(?:long|high|low|slow|big|large|small|full|busy|bad|many|much|late|old|few|hot|"
+                 r"longue?s?|haute?s?|bass?e?s?|lente?s?|[e\u00e9]lev[e\u00e9]e?s?|gros(?:se)?s?|pleine?s?|mauvaise?s?|nombreu(?:x|ses?))\b(?=\W*$)", re.I)
+# "split it by channel", "break it down per team", "same but by robot", "how much is that per order?": "by channel", whatever the verb is
+_SPLIT_IT = re.compile(r"^\W*(?:(?:and|now|then|ok|so|et|puis|alors|please|can you|could you|(?:peux|pouvez)[- ](?:tu|vous))\b[\s,]+)*(?:split|break|breakdown|group|divide|cut|slice|sort|detail|show|give|display|"
+                       r"r[e\u00e9]parti\w*|ventile\w*|d[e\u00e9]coupe\w*|groupe\w*|d[e\u00e9]taille\w*|montre\w*|donne\w*|same|the same|pareil|la m[e\u00ea]me chose|how much|how many|combien)"
+                       r"(?:[\s-]+(?:it|that|this|them|these|those|all|me|us|is|are|does|make|makes|the same|down|up|again|but|thing|le|la|les|\u00e7a|ca|cela|moi|fait|mais|the (?:answer|result|figure|number)s?))*\s+(?=(?:by|per|par)\s)", re.I)
+_LINK_WORD = re.compile(r"^\W*(?:and|et|also|aussi|then|now|puis|alors|ok|so)\b[\s,]+", re.I)
+_THEM = re.compile(rf"\b(?P<at>on|of|with|for|about|to|in|sur|de|avec|pour|dans)\s+(?:them|eux|elles|(?:these|those|ces)\s+{_KINDS}s)\b", re.I)
+
+
+def _of_kind(word: str, key: str) -> bool:
+    """"this machine" is a node, "this app" an application; "this pool" is no server."""
+    from supagent.light.finder import english, others
+    from supagent.light.linked import ASKED
+    from supagent.light.reading import said_by
+
+    kind, own = stem(norm(said_by(key))), stem(norm(word))
+    said = {own, *(stem(x) for x in english(own))}
+    return own == "one" or kind.startswith(own) or bool(said & {kind, *others(kind)}) or any({norm(word), norm(said_by(key))} <= set(names) for names in ASKED.values())
+
+
+def _of_this_kind(word: str, first: list[str], last: dict[str, Any]) -> list[str]:
+    """"Is that pool full?" after the pools of SHOP: the first pool of that answer, never SHOP. []: nothing of this kind was spoken of."""
+    held = [(str(v), k) for t in [last.get("where") or {}, *reversed(remembered(last, {}))] for k, v in t.items()]
+    key = next((k for v, k in held if v.lower() == first[0].lower()), "")
+    by = next((str(m[1][0]) for m in last.get("measures") or [] if len(m) > 1 and m[1]), "") or str((last.get("plan") or {}).get("by") or "")
+    if not key or _of_kind(word, key):
+        return first
+    if by and by[0] not in "@+" and _of_kind(word, by) and last.get("names"):
+        return [str(last["names"][0])]
+    return [v for v, k in held if _of_kind(word, k)][:1]
+
+
+_RANKS = ("first|1st|premier|premiere|1er|1ere", "second|2nd|deuxieme|2e|2eme", "third|3rd|troisieme|3e|3eme", "fourth|4th|quatrieme|4e|4eme", "fifth|5th|cinquieme|5e|5eme")
+_NTH = re.compile(rf"\b(?:the|le|la)\s+(?P<nth>{'|'.join(_RANKS)})(?:\s+(?:one|line|{_KINDS}))?(?=\s*(?:$|[?!.,]|(?:is|was|has|had|does|did|slow|down|full|doing|now|today|yesterday|est|a|hier|maintenant)\b))")
+
+
+_FIRST_FEW = re.compile(r"\b(?:compare|of|for|between|entre|de|pour)\s+(?P<all>(?:the|les)\s+(?:(?:top|first|premiere?s?)\s+(?P<n>\w+)|(?P<n2>\w+)\s+(?:first|premiere?s?))(?:\s+ones)?)(?=\s*(?:$|[?!.,]))")
+
+
+def of_the_list(q: str, names: list[str]) -> str:
+    """"Show me the first one", "what runs on the second?" after a list: the name of this line. The LLM wrote it one time "the first application with problems", which is no name."""
+    from supagent.light.several import top_of
+
+    m = _NTH.search(norm(q)) if len(names) > 1 and len(norm(q)) == len(q) else None
+    if len(names) > 1 and m is None and len(norm(q)) == len(q) and (few := _FIRST_FEW.search(norm(q))):      # ("the top 3" alone stays a shorter list of the same)
+        many = top_of(f"top {few.group('n') or few.group('n2')}")
+        return f"{q[:few.start('all')]}{' and '.join(names[:many])}{q[few.end('all'):]}" if 2 <= many <= len(names) else q
+    n = next((i for i, some in enumerate(_RANKS) if m and m.group("nth") in some.split("|")), len(names))
+    return f"{q[:m.start()]}{names[n]}{q[m.end():]}" if m and n < len(names) else q
+
+
+_WHO_HAS_MOST = re.compile(r"^\W*(?:(?:and|et)\s+)?(?:which|what|quel(?:le)?s?)\s+(?P<by>[\w.]+)\s+(?:has|have|had|is|are|was|a|ont|est|sont)\s+(?:the\s+|le\s+|la\s+|les\s+)?"
+                           r"(?:most|highest|biggest|largest|top|first|plus(?:\s+(?:haute?|elevee?|\u00e9lev\u00e9e?|grande?))?|(?P<low>least|lowest|smallest|fewest|moins))\W*$", re.I)
+_WHICH_ONE = re.compile(r"\b(?:which ones?|lequel|laquelle|lesquels|lesquelles)\b(?=\s+(?!of\b|d['e]|parmi\b)\w)", re.I)
+_WHICH_FR = {"lequel": "quel", "laquelle": "quelle", "lesquels": "quels", "lesquelles": "quelles"}
+
+
+def _each(last: dict[str, Any]) -> str:
+    """What each line of the last answer was: "application". "": it gave one figure, or one per day."""
+    from supagent.light.reading import said_by
+
+    by = next((str(m[1][0]) for m in last.get("measures") or [] if len(m) > 1 and m[1]), "") or str((last.get("plan") or {}).get("by") or "")
+    return "" if not by or by[0] in "@+" else said_by(by, bool(last.get("french")))
+
+
+_TOPS = re.compile(r"highest|worst|most|biggest|largest|longest|slowest|top|first|pire|mauvaise?|haute?|elevee?|grande?|longue?|lente?|premiere?")
+_TIMED = re.compile(r"slowest|longest|longue?|lente?")
+_IS_TIME = re.compile(r"\b(?:\w*duration\w*|\w*time\w*|\w*latency\w*|delays?|durees?|temps|delais?|\w*seconds\w*)\b")
+
+
+def _rank_again(rest: str, last: dict[str, Any]) -> bool:
+    """"Which one is the slowest?" after a ranking of durations: its first line is the answer, no other figure is looked for."""
+    said = [w for w in re.findall(r"[a-z]+", norm(rest)) if w not in ("is", "are", "was", "were", "the", "est", "sont", "etait", "la", "le", "les", "plus", "one")]
+    named = " ".join([str(last.get("question") or ""), *((last.get("plan") or {}).get("names") or []), *(str(m[2].get("called") or m[2].get("field") or "") for m in last.get("measures") or [] if isinstance(m[2], dict))])
+    return bool(said) and all(_TOPS.fullmatch(w) for w in said) and (not any(_TIMED.fullmatch(w) for w in said) or _IS_TIME.search(norm(named)) is not None)
+
+
+# "who receives it?", "was it late yesterday?": the thing. "Is it normal?", "when did it start?", "since when is it so high?": what was read of it
+_IT_ALONE = re.compile(r"(?<!sum )(?<!make )(?<!got )(?<!how is )\b(?:it|(?<=est-)(?:il|elle))\b(?!\s+(?:\w+\s+)?(?:normal|usual|unusual|abnormal|strange|expected|high|low|bad|worse|better|more|less|possible|true|enough|because|"
+                       r"start\w*|beg[aiu]n\w*|happen\w*|occur\w*|mean\w*|increas\w*|decreas\w*|r[io]se\w*|drop\w*|chang\w*|go\w*|come|seem\w*|look\w*|matter\w*|inhabituel\w*|habituel\w*|anormal\w*|bizarre|grave)\b)", re.I)
+
+
+_PRODUCTION = re.compile(r"\b(?:production|prod|everything|all|platform|plateforme|tout|systems?|systemes?)\b")
+_AND_THIS = re.compile(r"^\W*(?:and|et|what about|how about|and what about|et pour)\s+(?:the |le |la |l'|les )?([\w.:/-]+(?: [\w.:/-]+)?)\W*$", re.I)
+
+
+_IS_IT_WELL = re.compile(r"^\W*(?:(?:and|so|et|ok)\W+)*(?:(?:is|are) (?:it|he|she|they) (?:all )?(?:ok|okay|fine|good|well|right|alright|normal|healthy|stable|working)|(?:est[- ]ce )?qu'?(?:il|elle) va bien|(?:il|elle) va bien|(?:comment )?ca va|c'est ok|tout va bien)\W*$")
+
+
+def same_link(q: str, last: dict[str, Any], known: Any) -> str:
+    """(0.19.1) "What is SHOP?", "what runs on srv-3?", then "and STOCK?", "and srv-4?": the same question of the other one, and not how it goes."""
+    m, before = _AND_THIS.match(q) if last.get("linked") else None, str(last.get("question") or "").split("; ")[-1]
+    if m is None or not known(m.group(1)) or not (at := re.search(rf"(?<!\w){re.escape(str(last['linked']))}(?!\w)", before, re.I)):
+        return q
+    return before[:at.start()] + m.group(1).strip() + before[at.end():]
+
+
+def meant(q: str, last: dict[str, Any], status: bool, words_of: Any) -> str:
+    """(0.19.0) The question whole: a pronoun is the name it stands for, before anything is looked for. "Which application failed most?", then "show me its errors": the first of
+    that answer's ranking; "and their memory?": the few that it showed. After an answer about one thing, "any problem on it?" (`status`) is asked of this thing: a figure ("and its
+    memory?") finds it by itself. A word of data before the pronoun is what it stands for ("the failed jobs and their duration")."""
+    from supagent.light.linked import LINKS
+
+    if last.get("linked") and _LINKED.search(q):               # (else "how is it?" is of the thing the map was asked about, below)
+        return _LINKED.sub(lambda m: f"{m.group(1)} {last['linked']}", q)
+    if last.get("linked") and (status or _IS_IT_WELL.search(norm(q))) and not words_of(q) and not _PRODUCTION.search(norm(q)) and str(last["linked"]).lower() not in q.lower():      # (0.19.1) "what is SHOP?", then "is it ok?", "any problem?": of it
+        return f"comment va {last['linked']} ?" if last.get("french") else f"how is {last['linked']}?"
+    q = of_the_list(q, [str(x) for x in last.get("names") or []])
+    q = _SPLIT_IT.sub("", q) if last.get("measures") else q
+    q = _SO.sub("", q) if last else q                          # ("since when is it so long?": of what was just read, no new subject)
+    m = _WHICH_ONE.search(q) if len(last.get("things") or []) < 2 and (by := _each(last)) else None
+    if m and not _rank_again(q[m.end():], last):
+        from supagent.light.several import top_of
+
+        few = [str(x) for x in last.get("names") or []][:top_of(str(last.get("question") or ""))]
+        of = f" {'de' if last.get('french') else 'of'} {', '.join(few[:-1])} {'et' if last.get('french') else 'and'} {few[-1]}" if len(few) > 1 and not LINKS.search(norm(q)) else ""      # ("top 5 servers by memory", "which one has the most failed jobs?": of the five)
+        end = re.search(r"[\s?!.]*$", q).start()
+        q, m = f"{q[:m.start()]}{_WHICH_FR.get(m.group(0).lower(), 'which')} {by}{q[m.end():end]}{of}{q[end:]}", None
+    if m and _rank_again(q[m.end():], last):
+        return "pareil" if last.get("french") else "same"
+    if last.get("measures") and (m := _WHO_HAS_MOST.match(q)) and (split := m.group("by")) and not re.match(r"ones?$", split, re.I):      # ("which country has the most?" after the revenue: of it)
+        low = " (lowest)" if m.group("low") else ""
+        return f"et par {split}{low} ?" if last.get("french") or m.group(0).lower().lstrip().startswith("quel") else f"and by {split}{low}?"
+    first = [str(x) for x in last.get("first") or []]
+    if not first and (things := remembered(last, {})) and (status or last.get("linked") and _IT_ALONE.search(q) and LINKS.search(norm(q)) or (m := _IT.search(q)) and (_of_kind(m.group("kind"), next(iter(things[-1]))) if m.group("kind") else LINKS.search(norm(q)) or words_of(q))):
+        first = [str(next(iter(things[-1].values())))]
+    if first and (kind := re.search(rf"\b(?:this|that|these|those|ce|cet|cette|ces)\s+({_KINDS})s?\b", q, re.I)):
+        first = _of_this_kind(kind.group(1), first, last)
+    if not first:
+        return q
+    many = f"{', '.join(first[:-1])} and {first[-1]}" if len(first) > 1 else first[0]
+    french = bool(re.search(r"\b(?:son|sa|ses|leurs?|lui|eux|elles?|ce|cet|cette|ces)\b", q, re.I))
+    for rx, who in ((_ITS, first[0]), (_THEIR, many)):
+        if (m := rx.search(q)) and not words_of(q[:m.start()]):
+            rest = f"{q[:m.start()]}{q[m.end():]}".rstrip()
+            end = re.search(r"[\s?!.]*$", rest)
+            return _LINK_WORD.sub("", f"{rest[:end.start()]} {'de' if french else 'of'} {who}{rest[end.start():]}")      # (whole now: no more the follow-up of anything)
+    for rx, who in ((_IT, first[0]), (_THEM, many), (_IT_ALONE, first[0])):
+        if m := rx.search(q):
+            if rx is _IT_ALONE:
+                return f"{q[:m.start()]}{who}{q[m.end():]}"
+            at = m.group("at") or m.groupdict().get("is") or ""
+            return f"{q[:m.start()]}{at}{' ' if at else ''}{who}{q[m.end():]}"
+    return q
 
 
 def remembered(last: dict[str, Any], where: dict[str, str]) -> list[dict[str, str]]:
@@ -91,11 +297,10 @@ def compared(plain: str, last: dict[str, Any], where: dict[str, str]) -> dict[st
     return {key: names} if len(names) > 1 else None
 
 
-def for_llm(history: list[dict], chars: int = 420, whole: bool = False) -> str:
-    """The last exchanges in short: what the question may refer to. Of the answers the last one only (`whole`: all): the figures of an
-    older one were given again as those of now."""
-    some = [m for m in history if m.get("role") in ("user", "assistant") and isinstance(m.get("content"), str) and m["content"].strip()][-(12 if whole else 2 * TURNS):]
-    some = [m for m in some if whole or m["role"] == "user" or m is some[-1]]
+def for_llm(history: list[dict], chars: int = 420) -> str:
+    """The last exchanges in short: what the question may refer to. Of the answers the last one only: the figures of an older one were given again as those of now."""
+    some = [m for m in history if m.get("role") in ("user", "assistant") and isinstance(m.get("content"), str) and m["content"].strip()][-2 * TURNS:]
+    some = [m for m in some if m["role"] == "user" or m is some[-1]]
     return "\n".join(f"{'user' if m['role'] == 'user' else 'you'}: {' '.join(m['content'].split())[:chars]}" for m in some)
 
 

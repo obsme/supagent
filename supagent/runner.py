@@ -1,29 +1,25 @@
 """Answering a question stored in supagent_message: the agent runs as the user who owns the
-conversation, its steps are saved as they happen (the chat page shows them), then the answer
-and the files it made (kept in the database: a Celery worker may run on another host)."""
+conversation, its steps are saved as they happen (the chat page shows them), then the answer."""
 
 from __future__ import annotations
 
+import contextlib
 import datetime as dt
-import json
 import logging
-import mimetypes
-import os
-import re
+import threading
 import time
-import traceback
-from typing import Any
+from typing import Any, Iterator
 
+import sqlalchemy as sa
 from superset import db
 
 from supagent import settings
-from supagent.agent import Cancelled
+from supagent.common import Cancelled
 from supagent.llm import llm_task
 from supagent.models import Conversation, File, Message
 from supagent.pagekeep import fit_results
 
 log = logging.getLogger(__name__)
-FILE_TOOLS = ("export_excel", "chart_from_sql", "chart_image")
 
 
 LIVE = ("pending", "running")
@@ -57,266 +53,98 @@ def _save(message_id: int, live: tuple[str, ...] = LIVE, **values: Any) -> bool:
     return bool(n)
 
 
-def _steps_for_page(trace: list[dict], agent: Any = None) -> list[dict]:
-    out = []
-    understood = getattr(agent, "understood", None) if agent is not None else None
-    if isinstance(understood, dict) and (understood.get("as") or understood.get("similar") or understood.get("general")):
-        out.append({"tool": "understood", "status": "done", "seconds": 0, "args": understood, "result": ""})
-    for t in trace:
-        out.append({"tool": t.get("called") or t["tool"], "status": t.get("status"), "seconds": t.get("seconds"),
-                    "args": t.get("args"), "result": (t.get("result") or "")[:1500],
-                    **({"ledger": t["ledger"]} if isinstance(t.get("ledger"), dict) else {}),   # the work plan
-                    **({"found": t["found"]} if isinstance(t.get("found"), list) else {}),      # a search's items
-                    **({"read": t["read"]} if isinstance(t.get("read"), list) else {})})        # its words read otherwise
-    return out          # (0.10.11.2) kept whole: Helpful keeps a step's SQL as an example; the page cuts its own copy
+# --------------------------------------------------------------------------------------------- #
+# (0.19.0) an answer whose process died (a worker killed for its memory, a server restarted) is begun again by itself
+# --------------------------------------------------------------------------------------------- #
+SIGN_S = 10.0               # an answer being written says so this often, whatever it waits for (the LLM, a slow source)
+SILENT_S = 40.0             # no sign for this long, while the page looks at it: its process is gone
+AGAIN_S = 180.0             # an answer asked less than this ago is begun again; later (or its question kills every process), it is said lost
+UNSEEN_S, UNSEEN_AGAIN_S = 180.0, 720.0      # the same for the answers nobody looks at (a daily report), seen by the tick of every five minutes
+LOST = "This answer was lost (the process that wrote it was stopped). Ask again."
+LOST_TWICE = "This answer was lost: the process that wrote it stopped twice. Ask for a shorter period or for fewer things, and tell the administrator: a worker may be short of memory."
 
 
-def _files_of(trace: list[dict]) -> list[dict]:
-    """Files the tools wrote (path, and for extracts the row count)."""
-    import json
+@contextlib.contextmanager
+def alive(message_id: int) -> Iterator[None]:
+    """While the answer runs, a thread writes that it does, with a connection of its own: the answer itself may wait a minute for the LLM."""
+    from flask import current_app
+    from sqlalchemy.pool import NullPool
 
-    out: list[dict] = []
-    for t in trace:
-        if (t.get("called") or t["tool"]) not in FILE_TOOLS or t.get("status") != "done":
+    config, stop, t = current_app.config, threading.Event(), Message.__table__
+
+    def sign() -> None:
+        engine = sa.create_engine(config["SQLALCHEMY_DATABASE_URI"], poolclass=NullPool, connect_args=(config.get("SQLALCHEMY_ENGINE_OPTIONS") or {}).get("connect_args") or {})
+        while not stop.wait(SIGN_S):
+            try:
+                with engine.begin() as conn:
+                    conn.execute(t.update().where(t.c.id == message_id, t.c.status == "running").values(updated_at=dt.datetime.utcnow()))
+            except Exception as ex:  # pylint: disable=broad-except   (the database away: the next time)
+                log.info("supagent: answer %s: no sign written (%s)", message_id, str(ex)[:200])
+        engine.dispose()
+
+    thread = threading.Thread(target=sign, name=f"supagent-alive-{message_id}", daemon=True)
+    thread.start()
+    try:
+        yield
+    finally:
+        stop.set()
+
+
+def begin_again(m: Message, within: float) -> bool:
+    """The answer of a process that died is given to another one, whatever the number of pages and servers that see it. False: it was asked too long ago,
+    or it was begun again already: a question that kills its process (its memory) must not kill the next ones too. `finished_at`, empty until the
+    end of an answer, keeps when its first process was lost."""
+    from supagent.models import Report
+    from supagent.tasks import dispatch_answer
+
+    now = dt.datetime.utcnow()
+    if m.finished_at is not None or (now - (m.created_at or now)).total_seconds() > within:
+        return False
+    report = db.session.query(Report.id).filter(Report.conversation_id == m.conversation_id, Report.last_status == "running").first()
+    steps = [{"tool": "report", "status": "pending", "args": {"report": report[0]}}] if report else []
+    n = (db.session.query(Message).filter(Message.id == m.id, Message.status == "running", Message.updated_at == m.updated_at)
+         .update({"status": "pending", "content": "", "steps": steps, "updated_at": now, "finished_at": now}, synchronize_session=False))
+    db.session.commit()
+    if n:
+        log.warning("supagent: the process that wrote answer %s is gone: begun again", m.id)
+        dispatch_answer(m.id)
+    return True
+
+
+def lost(m: Message) -> str:
+    """What is said of an answer that is not begun again."""
+    return LOST_TWICE if m.finished_at is not None and m.status == "running" else LOST
+
+
+def recover() -> int:
+    """The answers that nobody looks at and whose process died: begun again, or said lost. Every five minutes, with the daily reports."""
+    from supagent.light import reports
+
+    now, n = dt.datetime.utcnow(), 0
+    for m in db.session.query(Message).filter(Message.status == "running", Message.updated_at < now - dt.timedelta(seconds=UNSEEN_S)).limit(50).all():
+        n += 1
+        if begin_again(m, UNSEEN_AGAIN_S):
             continue
-        try:
-            res = json.loads(t.get("result") or "{}")
-        except ValueError:
-            continue
-        path = res.get("path") if isinstance(res, dict) else None
-        if path and os.path.isfile(path) and all(f["path"] != path for f in out):
-            out.append({"path": path, "rows": res.get("rows"), "truncated": res.get("truncated")})
-    return out
+        if _save(m.id, live=("running",), status="error", content=lost(m), finished_at=now):
+            reports.lost(m.conversation_id)
+    return n
+
+
+def _steps_for_page(trace: list[dict]) -> list[dict]:
+    return [{"tool": t["tool"], "status": t.get("status"), "seconds": t.get("seconds"), "args": t.get("args"),
+             "result": (t.get("result") or "")[:1500]} for t in trace]
 
 
 RESULT_ROWS = 5000        # rows of one query result kept for the page (table, chart, CSV / Excel)
 RESULTS_KEPT = 6
-QUERIES_ANSWERS = 2       # the next questions see the queries behind the last two answers
-QUERIES_PER_ANSWER = 2
-
-
-def queries_of(results: list | None) -> list[dict]:
-    """The queries that gave the rows an answer showed (the last ones that returned rows), with the
-    database and the time window: what "that finding" is for the next question."""
-    out = []
-    for r in [r for r in results or [] if r.get("row_count")][-QUERIES_PER_ANSWER:]:
-        q = {k: r[k] for k in ("tool", "database", "database_id", "start", "end", "step") if r.get(k)}
-        q.update(query=str(r.get("sql") or "")[:700], columns=list(r.get("columns") or [])[:10],
-                 rows=r.get("row_count"))
-        out.append(q)
-    return out
-
-
-def _promql_rows(res: dict) -> tuple[list[str], list[list]]:
-    """promql_query series -> long rows (time, series, value): a line chart per series."""
-    rows: list[list] = []
-    for s in res.get("series") or []:
-        labels = s.get("labels") or {}
-        name = ", ".join(f"{k}={v}" for k, v in sorted(labels.items())) or res.get("expr", "value")
-        for t, v in s.get("values") or []:
-            rows.append([t, name, v])
-    return ["time", "series", "value"], rows
 
 
 def _results_of(trace: list[dict]) -> list[dict]:
-    """The rows of the queries the agent ran (successful ones), newest last."""
-    import json
-
-    out = []
-    for t in trace:
-        if isinstance(t.get("table"), dict):             # (0.13.0) the figures the light mode read, a row per series
-            rows = t["table"]["rows"]
-            out.append({"tool": t["tool"], "title": t["table"].get("title"), "columns": t["table"]["columns"],
-                        "rows": rows[:RESULT_ROWS], "row_count": len(rows), "truncated": len(rows) > RESULT_ROWS,
-                        "sql": "\n\n".join(t.get("queries") or [])[:8000] or None})
-            continue
-        full = t.get("full")
-        if not full:
-            continue
-        try:
-            res = json.loads(full)
-        except ValueError:
-            continue
-        if not isinstance(res, dict) or res.get("error") or res.get("success") is False:
-            continue
-        args = t.get("args") or {}
-        tool = t.get("called") or t["tool"]
-        if tool == "execute_sql":
-            req = args.get("request") or args
-            columns = [c.get("name") if isinstance(c, dict) else str(c) for c in res.get("columns") or []]
-            rows = [[r.get(c) for c in columns] if isinstance(r, dict) else list(r) for r in res.get("rows") or []]
-            item = {"tool": tool, "sql": req.get("sql"), "database": res.get("database"),
-                    "database_id": req.get("database_id")}
-        elif tool == "promql_query":
-            columns, rows = _promql_rows(res)
-            item = {"tool": tool, "sql": args.get("expr") or res.get("expr"), "database": res.get("database"),
-                    "database_id": res.get("database_id")}
-            item.update({k: res[k] for k in ("start", "end", "step") if res.get(k)})   # the finding's window
-        else:
-            continue
-        if not columns:
-            continue
-        item.update(columns=columns, rows=rows[:RESULT_ROWS], row_count=len(rows),
-                    truncated=bool(res.get("truncated")) or len(rows) > RESULT_ROWS)
-        out.append(item)
-    if any(r["row_count"] for r in out):          # empty probes only clutter the page
-        out = [r for r in out if r["row_count"]]
-    out = latest_tries(out)
-    name_results(out)
-    return fit_results(out[-RESULTS_KEPT:])[0]          # bounded for the page (0.10.11.1)
-
-
-DATE_LIT = re.compile(r"'(\d{4}-\d{2}-\d{2}(?:[ T]\d{1,2}:\d{2}(?::\d{2})?)?)'")
-MONTHS = ("Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec")
-
-
-def _sql_parts(item: dict) -> tuple[set[str], list[str], list[str]]:
-    """(tables, conditions that are not about time, time literals) of a result's query."""
-    text = str(item.get("sql") or "")
-    times = DATE_LIT.findall(text)
-    if item.get("tool") == "promql_query":
-        metrics = set(re.findall(r"\b([a-zA-Z_:][a-zA-Z0-9_:]*)\s*(?:\{|\[)", text)) - {"by", "without"}
-        return metrics, sorted(re.findall(r"\{([^}]*)\}", text)), [str(item.get(k) or "") for k in ("start", "end")]
-    try:
-        import sqlglot
-        from sqlglot import exp
-
-        tree = sqlglot.parse_one(text, read="duckdb")
-        tables = {t.name for t in tree.find_all(exp.Table) if t.name}
-        conds = []
-        for where in tree.find_all(exp.Where):
-            for node in where.find_all(exp.EQ, exp.NEQ, exp.In, exp.Like, exp.Is):
-                if not DATE_LIT.search(node.sql()):
-                    conds.append(node.sql(dialect="duckdb"))
-        return tables, sorted(set(conds)), times
-    except Exception:  # pylint: disable=broad-except
-        return set(), [], times
-
-
-def latest_tries(results: list[dict]) -> list[dict]:
-    """A query run again in the same shape (the same tool, database, tables, columns and time window)
-    with the same conditions or more (fixed after an error, a check or a rule: "... AND ENV <> 'UAT'")
-    replaces the earlier try: the page shows what the answer is based on (the tries stay in the
-    answer's tool calls). Other conditions ("ENV = 'PROD'" then "ENV = 'UAT'") are a comparison: both
-    are kept, each named with its filter."""
-    keys, conds = [], []
-    for r in results:
-        tables, c, times = _sql_parts(r)
-        keys.append((r.get("tool"), r.get("database_id"), tuple(sorted(tables)),
-                     tuple(c.lower() for c in r.get("columns") or []), tuple(times)))
-        conds.append(set(c))
-    return [r for i, r in enumerate(results)
-            if not any(keys[j] == keys[i] and conds[i] <= conds[j] for j in range(i + 1, len(results)))]
-
-
-def _window(times: list[str]) -> str:
-    """'23 Sep', '23 Sep 00:00-06:00', '20-24 Sep' from the time literals of a query."""
-    stamps = []
-    for t in times:
-        try:
-            stamps.append(dt.datetime.fromisoformat(str(t).replace("T", " ")))
-        except ValueError:
-            continue
-    if not stamps:
-        return ""
-    a, b = min(stamps), max(stamps)
-
-    def day(x: dt.datetime) -> str:
-        return f"{x.day} {MONTHS[x.month - 1]}"
-
-    if a == b:
-        return day(a)
-    if a.time() == dt.time() and b.time() == dt.time():          # whole days
-        last = b - dt.timedelta(days=1)
-        if last.date() <= a.date():
-            return day(a)
-        return f"{a.day}-{day(last)}" if a.month == last.month else f"{day(a)} - {day(last)}"
-    if b - a < dt.timedelta(days=1):
-        return f"{day(a)} {a:%H:%M}-{b:%H:%M}"
-    return f"{day(a)} {a:%H:%M} - {day(b)} {b:%H:%M}"
-
-
-def _title(r: dict) -> str:
-    """What a result shows: its measures by its dimensions (over time), and its window."""
-    cols, rows = r.get("columns") or [], r.get("rows") or []
-    numeric = [c for k, c in enumerate(cols)
-               if any(isinstance(row[k], (int, float)) and not isinstance(row[k], bool)
-                      for row in rows[:50] if k < len(row) and row[k] is not None)]
-    dims = [c for c in cols if c not in numeric]
-    timed = [c for c in dims if str(c).lower() in ("t", "ts", "time", "timestamp", "@timestamp", "date", "day", "hour",
-                                                     "bucket", "datetime") or re.search(r"(time|date)$", str(c), re.I)]
-    by = [d for d in dims if d not in timed][:2]
-    text = ", ".join(map(str, numeric[:2])) or ", ".join(map(str, cols[:2]))
-    text += (f" by {', '.join(map(str, by))}" if by else "") + (" over time" if timed else "")
-    window = _window(_sql_parts(r)[2]) if r.get("tool") != "promql_query" else ""
-    return f"{text} · {window}" if window else text
-
-
-def name_results(results: list[dict]) -> None:
-    """Each result gets a title; results of the same title say what differs (their filters)."""
-    for r in results:
-        r["title"] = _title(r)
-    by_title: dict[str, list[dict]] = {}
-    for r in results:
-        by_title.setdefault(r["title"], []).append(r)
-    for same in by_title.values():
-        if len(same) < 2:
-            continue
-        conds = [set(_sql_parts(r)[1]) for r in same]
-        common = set.intersection(*conds)
-        for r, c in zip(same, conds):
-            own = sorted(c - common)
-            r["title"] += " · " + ("; ".join(own)[:80] if own else "no other filter")
-
-
-def _keep_files(message_id: int, files: list[dict]) -> list[dict]:
-    limit = int(settings.get("tools.max_file_mb")) * 1024 * 1024
-    out = []
-    for item in files:
-        path = item["path"]
-        size = os.path.getsize(path)
-        name = os.path.basename(path)
-        extra = {k: item[k] for k in ("rows", "truncated") if item.get(k) is not None}
-        if size > limit:
-            out.append({"name": name, "size": size, **extra,
-                        "note": f"too big to keep here ({size // 1048576} MB): {path}"})
-            continue
-        with open(path, "rb") as fh:
-            data = fh.read()
-        mime = mimetypes.guess_type(name)[0] or "application/octet-stream"
-        f = File(message_id=message_id, name=name, mime=mime, size=size, data=data)
-        db.session.add(f)
-        db.session.flush()
-        out.append({"id": f.id, "name": name, "mime": mime, "size": size, **extra})
-    db.session.commit()
-    return out
-
-
-def _name_chat(conversation_id: int, question: str, earlier: list, trace: list[dict]) -> str | None:
-    """After the first answer of a chat: a short generic name for it, written by the LLM (one
-    short call, after the answer is saved: the user already has it). A chat renamed by its
-    user is left alone."""
-    from supagent.knowledge.experience import final_query
-    from supagent.knowledge.generic import generalize
-
-    if any(m.role == "assistant" and m.status == "done" for m in earlier):
-        return None
-    conv = db.session.get(Conversation, conversation_id)
-    if conv is None or (conv.title or "") != (question or "")[:120]:
-        return None
-    try:
-        tool, query = final_query(trace)
-        db.session.commit()                              # no metadata connection held during the LLM call
-        title = generalize(question, [], query, tool).get("title")
-        conv = db.session.get(Conversation, conversation_id)
-        if title and conv is not None and (conv.title or "") == (question or "")[:120]:
-            conv.title = title[:255]
-            db.session.commit()
-        return title
-    except Exception:  # pylint: disable=broad-except   (never breaks an answer)
-        db.session.rollback()
-        log.warning("supagent: naming the chat failed", exc_info=True)
-        return None
+    """(0.13.0) The figures read, a row per series, for the page's tables."""
+    out = [{"tool": t["tool"], "title": t["table"].get("title"), "columns": t["table"]["columns"], "rows": t["table"]["rows"][:RESULT_ROWS],
+            "row_count": len(t["table"]["rows"]), "truncated": len(t["table"]["rows"]) > RESULT_ROWS,
+            "sql": "\n\n".join(t.get("queries") or [])[:8000] or None} for t in trace if isinstance(t.get("table"), dict)]
+    return fit_results([r for r in out if r["row_count"]][-RESULTS_KEPT:] or out[-RESULTS_KEPT:])[0]          # bounded for the page (0.10.11.1)
 
 
 def _record_usage(message_id: int, user_id: int | None, seconds: float, llm: dict[str, Any],
@@ -335,41 +163,6 @@ def _record_usage(message_id: int, user_id: int | None, seconds: float, llm: dic
     except Exception:  # pylint: disable=broad-except   (table not created yet: superset supagent init)
         db.session.rollback()
         log.info("supagent: usage of answer %s not recorded", message_id)
-
-
-def _subject_history(earlier: list, asked: Any, answer_msg: Any, agent: Any) -> list[dict]:
-    """The subject of the question (knowledge.topics: its messages get it) and what the answer is given of the chat:
-    the messages of that subject, the queries behind its last answers ("that finding"). Never breaks an answer: on
-    an error, the last exchanges as before."""
-    from supagent.knowledge import topics
-
-    previous = [m for m in earlier if asked is None or m.id < asked.id]
-    try:
-        if asked is None:
-            raise ValueError("no question")
-        decision, hist = topics.assign(previous, asked, answer_msg, llm=getattr(agent, "llm", None))
-        db.session.query(Message).filter(Message.id.in_([asked.id, answer_msg.id])).update(
-            {"topic": decision.topic}, synchronize_session=False)
-        db.session.commit()
-        log.info("supagent: answer %s: subject %s (%s)", answer_msg.id, decision.topic, decision.how)
-        agent.subject = decision                         # the governed pipeline and the tests read it
-    except Exception:  # pylint: disable=broad-except
-        db.session.rollback()
-        log.warning("supagent: the subject of answer %s: not decided", getattr(answer_msg, "id", None), exc_info=True)
-        agent.subject = None
-        done = [m for m in previous if m.status == "done" and m.content][-topics.LEGACY_MESSAGES:]
-        hist = [{"role": m.role, "content": str(m.content or "")[:topics.HISTORY_CHARS], "message": m} for m in done]
-    out = [{"role": h["role"], "content": h["content"]} for h in hist]
-    with_rows = [(o, h["message"]) for o, h in zip(out, hist) if h["role"] == "assistant" and h["message"].results]
-    for o, m in with_rows[-QUERIES_ANSWERS:]:            # "that finding": the queries behind the last answers
-        o["queries"] = queries_of(m.results)
-    answers = [(o, h["message"]) for o, h in zip(out, hist) if h["role"] == "assistant"]
-    if answers:                                          # "continue": the work plan of the last answer
-        plan = next((s.get("ledger") for s in reversed(answers[-1][1].steps or [])
-                     if isinstance(s, dict) and isinstance(s.get("ledger"), dict)), None)
-        if plan:
-            answers[-1][0]["ledger"] = plan
-    return out
 
 
 def run_answer(message_id: int, taking_over: bool = False) -> bool:
@@ -403,7 +196,7 @@ def run_answer(message_id: int, taking_over: bool = False) -> bool:
 
     def on_step(trace: list[dict]) -> None:
         early = {"content": agent.partial} if getattr(agent, "partial", "") else {}    # (0.13.0) the figures, before the
-        if not _save(message_id, steps=_steps_for_page(trace, agent), **early):         # LLM's words
+        if not _save(message_id, steps=_steps_for_page(trace), **early):         # LLM's words
             raise Cancelled("stopped by the user")
 
     def should_stop() -> bool:
@@ -414,101 +207,37 @@ def run_answer(message_id: int, taking_over: bool = False) -> bool:
         db.session.commit()
         return status != "running"
 
-    from supagent.governed.pipeline import make_agent
+    from supagent.light import reports
+    from supagent.light.agent import LightAgent
 
     agent = None
-    report_id = _report_of(msg)                              # (0.13.0) the answer of a daily report
+    report_id = reports.of_message(msg)                      # (0.13.0) the answer of a daily report
     trace: list[dict] = []
     started = time.time()
-    remembered = None
-    db.session.close()           # (0.14.1) the rows read above on their own: a rollback of what follows empties the rows
-    try:                         # still held, and an answer that read one of them again was lost
-        from supagent.knowledge.memory import remember_now
-
-        remembered = remember_now(user_id, question)    # (0.10.9.1) "remember that X": kept as written before the
-    except Exception:  # pylint: disable=broad-except   # answer, which is given it already
-        db.session.rollback()
     db.session.close()           # (0.11.0) the rows read above stay readable; no transaction of this session left open
     #                              while the answer runs in its own context (Flask-SQLAlchemy 3: a session per context)
     try:
-        with acting_as(username):
-            agent = make_agent(username, on_step=on_step, rich_results=True, should_stop=should_stop)
-            light = bool(getattr(agent, "light", False))
+        with alive(message_id), acting_as(username):
+            agent = LightAgent(username, on_step=on_step, rich_results=True, should_stop=should_stop)
             try:
                 with llm_task("answer", user_id=user_id, message_id=message_id):
-                    if light:                            # (0.13.0) no LLM call to tell the subject: the last exchanges
-                        previous = [m for m in earlier if asked is None or m.id < asked.id]
-                        agent.before(previous)
-                        history = [{"role": m.role, "content": str(m.content or "")[:1000]} for m in previous
-                                   if m.status == "done" and m.content][-40:]      # (what is given to the LLM is chosen by light.talk)
-                    else:
-                        history = _subject_history(earlier, asked, msg, agent)
+                    previous = [m for m in earlier if asked is None or m.id < asked.id]
+                    agent.before(previous)
+                    history = [{"role": m.role, "content": str(m.content or "")[:2000]} for m in previous
+                               if m.status == "done" and m.content][-40:]          # (what is given to the LLM is chosen by light.talk)
                     if report_id:
-                        from supagent.light import reports
-
                         answer, trace = reports.answer(agent, report_id, previous)
                     else:
                         answer, trace = agent.ask(question, history)
             finally:
                 agent.close()
-            if light:
-                _finish_light(message_id, conv.id, user_id, question, answer, trace, agent, time.time() - started, should_stop)
-                return True
-            if not hasattr(agent, "second_opinion"):     # the classic pipeline's figures: a second computation
-                try:                                     # (test); the governed one checked its plan already
-                    from supagent.crosscheck import check as cross_check
-
-                    with llm_task("answer", user_id=user_id, message_id=message_id):
-                        answer, found = cross_check(username, question, history, answer, trace, should_stop)
-                    if found is not None:
-                        trace.append({"tool": "cross_check", "called": "cross_check", "status": "done", "args": {},
-                                      "seconds": 0, "result": json.dumps(found, default=str)[:4000]})
-                except Cancelled:
-                    raise
-                except Exception:  # pylint: disable=broad-except   (the answer as it was)
-                    db.session.rollback()
-                    log.warning("supagent: the cross-check of answer %s failed", message_id, exc_info=True)
-            try:
-                from supagent.tools_superset import drop_unused_datasets
-
-                dropped = drop_unused_datasets(trace)       # datasets of tries that did not make the chart
-                if dropped:
-                    log.info("supagent: answer %s: unused datasets %s deleted", message_id, dropped)
-            except Exception:  # pylint: disable=broad-except
-                db.session.rollback()
             if should_stop():
                 raise Cancelled("stopped by the user")
-            files = _keep_files(message_id, _files_of(trace))
-            if not _save(message_id, content=answer, status="done", steps=_steps_for_page(trace, agent), files=files,
-                         results=_results_of(trace), finished_at=dt.datetime.utcnow()):
-                kept = [f["id"] for f in files if f.get("id")]    # stopped meanwhile: nothing of it stays
-                if kept:
-                    db.session.query(File).filter(File.id.in_(kept)).delete(synchronize_session=False)
-                    db.session.commit()
-                return True
-            _record_usage(message_id, user_id, time.time() - started, getattr(agent, "usage", None) or {}, trace)
-            if hasattr(agent, "after_saved"):
-                agent.after_saved(message_id)            # the governed pipeline: its route knows its answer
-            from supagent.knowledge.ranking import record as record_uses
-
-            record_uses(message_id, user_id, getattr(agent, "given_refs", None), trace,
-                        route_id=getattr(agent, "route_id", None))      # what it was given and used: the ranking
-            from supagent.knowledge.experience import learn_from_answer
-
-            learn_from_answer(message_id, user_id, question, trace)      # query timings
-            with llm_task("names", user_id=user_id, message_id=message_id):
-                _name_chat(conv.id, question, earlier, trace)
-            try:
-                from supagent.knowledge.memory import asked_back, learn_from_message, worth_learning
-
-                asked = db.session.query(Message).filter(Message.conversation_id == conv.id, Message.role == "user",
-                                                         Message.id < message_id).order_by(Message.id.desc()).first()
-                if remembered is None and (worth_learning(question) or
-                                           (asked is not None and asked_back(asked) is not None)):
-                    learn_from_message(message_id)    # "always...", or what a word meant ("remember that X": kept as
-                    #                                   written before the answer, never written again by an LLM)
-            except Exception:  # pylint: disable=broad-except
-                db.session.rollback()
+            if _save(message_id, content=answer, status="done", steps=_steps_for_page(trace), files=[],
+                     results=_results_of(trace), finished_at=dt.datetime.utcnow()):
+                usage = getattr(agent, "usage", None) or {}
+                _record_usage(message_id, user_id, time.time() - started, usage, trace)
+                log.info("supagent: answer %s: %.1f s, %d LLM call(s)", message_id, time.time() - started, getattr(agent, "calls", 0))
     except Cancelled:
         db.session.rollback()
         _save(message_id, live=LIVE + ("cancelling",), status="cancelled", content="(stopped)",
@@ -516,14 +245,13 @@ def run_answer(message_id: int, taking_over: bool = False) -> bool:
     except Exception as ex:  # pylint: disable=broad-except
         db.session.rollback()
         log.exception("supagent: answer %s failed", message_id)
-        detail = "".join(traceback.format_exception_only(type(ex), ex)).strip()[-1500:]
-        _save(message_id, status="error", content=f"The agent could not answer: {detail}",
+        from supagent.light import say
+
+        _save(message_id, status="error", content=say.crashed(ex, bool(getattr(agent, "french", False)), message_id),
               finished_at=dt.datetime.utcnow())
     finally:
         if report_id:
             try:
-                from supagent.light import reports
-
                 reports.after(report_id, message_id)
             except Exception:  # pylint: disable=broad-except
                 db.session.rollback()
@@ -532,27 +260,9 @@ def run_answer(message_id: int, taking_over: bool = False) -> bool:
     return True
 
 
-def _report_of(msg: Any) -> int | None:
-    from supagent.light import enabled, reports
-
-    return reports.of_message(msg) if enabled() else None
-
-
-def _finish_light(message_id: int, conversation_id: int, user_id: int | None, question: str, answer: str, trace: list[dict],
-                  agent: Any, seconds: float, should_stop: Any) -> None:
-    """(0.13.0) The end of a light answer: saved with its table; no LLM call after it (the chat keeps the question as its
-    name, nothing is learned from it)."""
-    if should_stop():
-        raise Cancelled("stopped by the user")
-    if _save(message_id, content=answer, status="done", steps=_steps_for_page(trace, agent), files=[],
-             results=_results_of(trace), finished_at=dt.datetime.utcnow()):
-        _record_usage(message_id, user_id, seconds, getattr(agent, "usage", None) or {}, trace)
-        log.info("supagent: light answer %s: %.1f s, %d LLM call(s)", message_id, seconds, getattr(agent, "calls", 0))
-
-
 def purge_old_chats() -> int:
     """Chats nobody used for chats.keep_days days (0: never) go, 100 at a time, with their messages,
-    files and usage; what they taught stays (learned answers, memory, associations)."""
+    files and usage; what the team was taught from them stays."""
     from sqlalchemy import func
 
     from supagent.models import Usage

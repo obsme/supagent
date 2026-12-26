@@ -20,7 +20,7 @@ from typing import Any
 
 from superset.extensions import db
 
-from supagent.knowledge.resolve import norm
+from supagent.knowledge.words import norm
 from supagent.light import asking, finder, routing
 
 log = logging.getLogger(__name__)
@@ -33,7 +33,7 @@ VERB = re.compile(r"\s+(?:is|are|c['\u2019]est|ce sont|est|sont)\s+", re.I)
 OR = re.compile(r"\s*(?:,|/|\bor\b|\bou\b)\s*", re.I)
 CALC = {"count": "how many", "distinct": "how many different", "average": "average", "sum": "sum", "maximum": "maximum", "minimum": "minimum", "p95": "95th percentile", "median": "median", "per_second": "per second"}
 OWN = re.compile(rf"(?P<calc>{'|'.join(sorted((re.escape(x) for x in CALC.values()), key=len, reverse=True))})(?:\s+(?P<field>\S+))?\s+in\s+(?P<name>\S+)(?:\s+where\s+(?P<only>.+?))?(?:\s+by\s+(?P<by>\S+))?", re.I)
-MEANINGS = ("rule", "guide", "formula")                      # the entries of the catalog the light mode reads as what a word means
+MEANINGS = ("rule", "guide", "formula")                      # the entries read as what a word means
 
 
 # --------------------------------------------------------------------------------------------- #
@@ -109,7 +109,7 @@ def _figure(words: list[str], rest: str, username: str) -> tuple[routing.Route |
     named = ix.named(rest, agent.sources())
     target = agent._asked_of_data(q, agent._own_words(q), ix.places(rest, agent.sources()), None, lambda _d: False, named,
                                   hint=f"- A colleague explains what \"{words[0]}\" means: \"{rest[:400]}\". Fill in the calculation this explanation describes, with all its conditions; by only when it says one line for each.")
-    if target is None or not target.measures:
+    if target is None or isinstance(target, str) or not target.measures:
         return None, "the LLM did not answer" if agent._silent else "no metric and no index says it"
     if len(target.measures) > 1 or target.plan is not None:
         return None, "it is made of several figures"
@@ -119,11 +119,12 @@ def _figure(words: list[str], rest: str, username: str) -> tuple[routing.Route |
 
 def route_of(words: list[str], measure: Any, why: str = "", split: bool = False) -> routing.Route | None:
     """What was read for a question, as a figure to keep; None: it cannot be written as one."""
+    from supagent.light.measures import form_of
     from supagent.models import KObject
 
     ident, by, how = measure
-    o, how = db.session.get(KObject, int(ident)), how if isinstance(how, dict) else {"agg": how}
-    calc = {"avg": "average", "max": "maximum", "min": "minimum"}.get(how.get("agg"), how.get("agg"))
+    o, how = db.session.get(KObject, int(ident)), form_of(how)
+    calc = asking.SAID.get(how.get("agg"), how.get("agg"))
     if o is None or calc not in CALC or how.get("part") or how.get("resource"):
         return None
     try:
@@ -287,6 +288,16 @@ def take_out(ident: str, by: str) -> dict[str, Any]:
             db.session.rollback()
             raise Refused(str(ex)) from ex
         return back
+    if ident.startswith("chosen:"):
+        from supagent.light import known
+
+        if ident.startswith("chosen:word:"):
+            if not known.forget_word(ident[12:]):
+                raise Refused("it is not in the list any more: reload the page")
+            return {}
+        if not known.forget_figure(ident[7:]):
+            raise Refused("it is not in the list any more: reload the page")
+        return {}
     if re.fullmatch(r"said:\d+", ident) and (m := db.session.get(Message, int(ident[5:]))) is not None and m.feedback_reason:
         m.feedback_reason = None
         db.session.commit()
@@ -302,16 +313,18 @@ def listed() -> dict[str, Any]:
     out: list[dict[str, Any]] = []
     for r in routing.current()[1]:
         out.append({"id": f"route:{r.words[0]}", "kind": "dashboard" if r.kind == "dashboard" else "figure", "words": r.words, "means": sentence(r), "why": r.why, "who": r.who, "when": r.when, "off": r.off,
-                    "edit": f"{', '.join(r.words)} = {sentence(r)}", "ask": f"{r.words[0]} yesterday?"})
+                    "edit": f"{', '.join(r.words)} = {sentence(r)}", "ask": f"{r.words[0]} yesterday?", "bad": routing.lost(r)[:SHOWN]})
     for e in db.session.query(Entry).filter(Entry.deleted_at.is_(None), Entry.classification.in_(MEANINGS)).order_by(Entry.id):
         text = " ".join((e.content or "").split())
         same = norm(text).startswith(norm(e.title.rstrip("\u2026 "))) and len(e.title) > 30      # (a sentence kept under its first words)
-        out.append({"id": f"entry:{e.id}", "kind": "meaning", "words": [e.title], "means": ("" if same and len(text) <= len(e.title) + 1 else text[:SHOWN] + ("\u2026" if len(text) > SHOWN else "")), "who": e.updated_by or "", "when": f"{e.updated_at:%Y-%m-%d}" if e.updated_at else "",
+        if e.fmt == "yaml":                                  # (the catalog's own keys: read and changed there)
+            continue
+        out.append({"id": f"entry:{e.id}", "kind": "meaning", "words": [e.title], "same": same or norm(text).startswith(norm(e.title.rstrip("\u2026 "))), "means": ("" if same and len(text) <= len(e.title) + 1 else text[:SHOWN] + ("\u2026" if len(text) > SHOWN else "")), "who": e.updated_by or "", "when": f"{e.updated_at:%Y-%m-%d}" if e.updated_at else "",
                     "off": not e.enabled, "edit": f"{e.title} = {text}" if len(text) + len(e.title) < LONG and cut(f"{e.title} = {text}")[1] == text and e.fmt != "yaml" else ""})
     for d in db.session.query(Doc.id, Doc.title, Doc.url, Doc.kind, Doc.status, Doc.error, Doc.fetched_at, Doc.created_by, Doc.enabled).order_by(Doc.id):
         out.append({"id": f"page:{d.id}", "kind": "page", "words": [d.title or d.url or f"page {d.id}"], "means": d.url or "a file", "who": d.created_by or "", "when": f"{d.fetched_at:%Y-%m-%d}" if d.fetched_at else "", "off": not d.enabled,
                     "bad": (d.error or "not read")[:SHOWN] if d.status == "error" else "", "waits": d.kind == "url" and d.fetched_at is None and not d.error})
-    out.sort(key=lambda x: x["when"], reverse=True)
+    out.sort(key=lambda x: (bool(x.get("bad")), x["kind"] in ("figure", "dashboard"), x["when"]), reverse=True)      # (0.19.0) what is broken, what words mean, then the explanations; the newest first
     since = dt.datetime.utcnow() - dt.timedelta(days=SAID_DAYS)
     said = []
     for m in db.session.query(Message).filter(Message.feedback == -1, Message.feedback_reason.isnot(None), Message.feedback_reason != "", Message.created_at > since).order_by(Message.id.desc()).limit(20):
@@ -319,7 +332,24 @@ def listed() -> dict[str, Any]:
         said.append({"id": f"said:{m.id}", "kind": "said", "words": [" ".join((q[0] if q else "").split())[:SHOWN]], "means": m.feedback_reason[:SHOWN], "when": f"{m.created_at:%Y-%m-%d}", "edit": f"{short(q[0]) if q else ''} = {m.feedback_reason}"[:LONG]})
     elsewhere = {"terms": db.session.query(Entry.id).filter(Entry.deleted_at.is_(None), Entry.enabled.is_(True), Entry.classification == "glossary").count(),
                  "notes": db.session.query(Note.id).filter(Note.scope == "team").count()}
-    return {"taught": out[:LISTED], "total": len(out), "said": said, "elsewhere": {k: v for k, v in elsewhere.items() if v}}
+    return {"taught": out[:LISTED], "total": len(out), "said": said, "chosen": _chosen(), "elsewhere": {k: v for k, v in elsewhere.items() if v}}
+
+
+def _chosen() -> list[dict[str, Any]]:
+    """(0.19.0) The figures the chat chose a source for by itself (light.known): every question about them is answered from there. A person says that it is
+    right (it is taught then), or what it should be."""
+    from supagent.light import known
+
+    taught, out = routing.current()[1], []
+    for word, means, when in known.words_kept():               # (0.19.1) a word that somebody explained when the chat asked
+        out.append({"id": f"chosen:word:{word}", "kind": "chosen", "words": [word], "means": means, "when": when, "edit": f"{word} = {means}", "bad": "", "keep": {"title": word, "text": means}})
+    for r in known.figures():
+        name = r.called.get("en") or r.called.get("fr") or r.words[0]
+        if _same([name, r.words[0]], taught):
+            continue
+        out.append({"id": f"chosen:{r.words[0]}", "kind": "chosen", "words": [name], "means": sentence(r), "when": r.when, "edit": f"{name} = {sentence(r)}", "bad": routing.lost(r)[:SHOWN],
+                    "keep": {"route": {**{k: v for k, v in r.kept().items() if k in ("ask", "calculate", "field", "only", "by")}, "words": [name]}}})
+    return out
 
 
 def to_correct(question: str, steps: list[dict[str, Any]]) -> str:

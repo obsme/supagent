@@ -5,12 +5,12 @@ declares a DOCTYPE never read; every page's secrets masked."""
 
 from __future__ import annotations
 
+import pytest
+
 import base64
-import json
 import urllib.parse
 import zlib
 
-import pytest
 
 from test_docs_readers import _doc, env, servers  # noqa: F401  (the fixtures)
 
@@ -26,35 +26,6 @@ def _drawio(cells: list[tuple[str, str]], edges: list[tuple[str, str, str]], com
     z = zlib.compressobj(9, zlib.DEFLATED, -15)
     packed = z.compress(urllib.parse.quote(model, safe="").encode()) + z.flush()
     return f'<mxfile><diagram name="p">{base64.b64encode(packed).decode()}</diagram></mxfile>'
-
-
-def test_the_diagrams_are_read_from_their_source(ctx):
-    from supagent.knowledge import diagrams as G
-
-    cells = [("a", "web &lt;b&gt;tier&lt;/b&gt;"), ("b", "api"), ("c", "ledger db"), ("d", "")]
-    edges = [("a", "b", "HTTPS"), ("b", "c", "SQL"), ("b", "d", "nothing")]
-    for compressed in (True, False):
-        d = G.drawio(_drawio(cells, edges, compressed), "overview")
-        assert d["edges"] == [["web tier", "api", "HTTPS"], ["api", "ledger db", "SQL"]]   # (an empty box: none)
-        assert d["text"] == "draw.io diagram overview: web tier -> api (HTTPS); api -> ledger db (SQL)."
-    with pytest.raises(ValueError, match="DOCTYPE"):
-        G.drawio('<!DOCTYPE x [<!ENTITY a "aaaa">]><mxfile/>')
-    with pytest.raises(ValueError):
-        G.drawio("<mxfile>" + "x" * (G.MAX_BYTES + 1) + "</mxfile>")
-    m = G.mermaid("graph LR\n  W[Web front] -->|HTTP| A(API)\n  A --> Q & R\n  X & Y --> Z --> V\n  P -- uses --> S")
-    assert m["edges"] == [["Web front", "API", "HTTP"], ["API", "Q", ""], ["API", "R", ""], ["X", "Z", ""],
-                          ["Y", "Z", ""], ["Z", "V", ""], ["P", "S", "uses"]]
-    p = G.plantuml('@startuml\ncomponent "Ledger DB" as led\n[api] --> [queue] : publish\napi -> led : SQL\n@enduml')
-    assert p["edges"] == [["api", "queue", "publish"], ["api", "Ledger DB", "SQL"]]
-    gl = {"stage": {"objects": [
-        {"id": 1, "graphic": {"type": "Shape"}, "children": [{"graphic": {"Text": {"html": "<p>api</p>"}}}]},
-        {"id": 2, "graphic": {"type": "Shape", "Text": {"html": "queue"}}},
-        {"id": 3, "graphic": {"type": "Line"}, "constraints": {
-            "startConstraint": {"StartPositionConstraint": {"nodeId": 1}},
-            "endConstraint": {"EndPositionConstraint": {"nodeId": 2}}}}]}}
-    assert G.gliffy(json.dumps(gl), "g")["edges"] == [["api", "queue", ""]]
-    md = "Intro\n```mermaid\ngraph TD\n  a --> b\n```\n```plantuml\n@startuml\nb -> c\n@enduml\n```"
-    assert [d["kind"] for d in G.in_text(md)] == ["Mermaid", "PlantUML"]
 
 
 def test_a_page_keeps_its_links_images_and_diagrams(ctx):
@@ -157,3 +128,72 @@ def test_a_systemd_unit_is_read_with_the_code(ctx):
 
     assert wanted_file("deploy/api.service", "code") and wanted_file("deploy/api.timer", "code")
     assert not wanted_file("deploy/api.service")                                    # documentation only: not code
+
+
+# ---- (0.19.0) a page as people write them: lists in the cells of a table, diagrams typed in the page, a diagram that cannot be read
+def test_the_cells_of_a_table_keep_their_values_apart(ctx):
+    from supagent.knowledge.docs import read_storage
+
+    text = read_storage("<table><tr><th>App</th><th>Servers</th></tr><tr><td><p>shop</p></td><td><ul><li>srv-1</li><li>srv-2</li></ul></td></tr>"
+                        "<tr><td>pay\n  ment</td><td><p>srv-3</p><p>srv-4<br/>srv-5</p></td></tr></table>")["text"]
+    rows = [" ".join(x.split()) for x in text.split("\n") if x.strip(" |")]
+    assert rows == ["App | Servers", "shop | srv-1, srv-2", "pay ment | srv-3, srv-4, srv-5"], rows
+
+
+@pytest.fixture()
+def one_page(env, servers):
+    """read(its body, the files it has) -> what refresh gives, and the document."""
+    from supagent.knowledge import docs as D
+
+    def read(body, files=(), title="Home", url=None, broken=None):
+        def route(path, q, h):
+            base = held["base"] + "/wiki"
+            page = {"id": "1", "type": "page", "title": title, "space": {"key": "OPS"}, "version": {"number": 1}, "body": {"storage": {"value": body}}, "_links": {"webui": "/spaces/OPS/pages/1", "base": base}}
+            if broken and broken in path:
+                return 403, {}, {"message": "no"}
+            if path == "/wiki/rest/api/content/1":
+                return 200, {}, page
+            if path == "/wiki/rest/api/content":
+                return 200, {}, {"results": [page] if q.get("title") == title else [], "_links": {"base": base}}
+            if path.endswith("/child/attachment"):
+                return 200, {}, {"results": [{"title": n, "_links": {"download": f"/download/attachments/1/{n}"}} for n, _d in files]}
+            if path.endswith("/child/page"):
+                return 200, {}, {"results": []}
+            data = dict(files).get(path.rsplit("/", 1)[-1])
+            return (200, {"Content-Type": "application/xml"}, data) if data else (404, {}, "no")
+        held = {}
+        s = servers(route)
+        held["base"] = s.base
+        d = _doc(f"{s.base}{url or '/wiki/spaces/OPS/pages/1/Home'}", max_pages=5)
+        return D.refresh(d), d
+    return read
+
+
+CODE = '<ac:structured-macro ac:name="code"><ac:parameter ac:name="language">{}</ac:parameter><ac:plain-text-body><![CDATA[{}]]></ac:plain-text-body></ac:structured-macro>'
+DRAWN = '<p>How it goes.</p><ac:structured-macro ac:name="drawio"><ac:parameter ac:name="diagramName">flows</ac:parameter></ac:structured-macro>'
+
+
+def test_the_diagrams_typed_in_a_page_are_read_as_what_they_draw(one_page):
+    out, d = one_page("<p>Text.</p>" + CODE.format("mermaid", "graph LR\n web -->|HTTP| api") + CODE.format("plantuml", "@startuml\napi -> db : SQL\n@enduml"))
+    assert out["status"] == "ok" and d.pages[0]["diagram_edges"] == [["web", "api", "HTTP"], ["api", "db", "SQL"]] and "web -> api (HTTP)" in d.content
+
+
+@pytest.mark.parametrize("files,broken", [((), None), ((("flows.drawio", "no diagram <"),), None), ((("flows.gliffy", '{"stage": {"objects": [{"graphic": []}]}}'),), None), ((("flows.drawio", "<mxfile/>"),), "/child/attachment")])
+def test_a_diagram_that_cannot_be_read_leaves_the_page(one_page, files, broken):
+    out, d = one_page(DRAWN.replace("drawio", "gliffy").replace("diagramName", "name") if files and "gliffy" in files[0][0] else DRAWN, files=files, broken=broken)
+    assert out["status"] == "ok" and "How it goes." in d.content and not d.pages[0].get("diagram_edges")
+
+
+def test_the_pages_under_one_are_not_listed_for_us(one_page):
+    out, d = one_page("<p>Alone.</p>", broken="/child/page")
+    assert out["status"] == "ok" and [p["title"] for p in d.pages] == ["Home"]
+
+
+def test_an_address_that_names_no_page_says_so(one_page, monkeypatch):
+    out, _d = one_page("<p>x</p>", url="/wiki/display/OPS/Nowhere")
+    assert out["status"] != "ok" and "no page titled 'Nowhere' in the Confluence space OPS" in str(out), out
+    from supagent.knowledge import docs as D
+
+    monkeypatch.setattr(D, "single_page", lambda: True)                          # one page and no other: a space is refused
+    out, _d = one_page("<p>x</p>", url="/wiki/display/OPS")
+    assert out["status"] != "ok" and D.SPACE_REFUSED[:30] in str(out), out

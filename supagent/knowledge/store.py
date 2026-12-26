@@ -6,12 +6,11 @@ import datetime as dt
 import fnmatch
 import hashlib
 import json
-import re
 from typing import Any
 
 from superset import db
 
-from supagent.models import Change, KObject, Relation, Run, Source
+from supagent.models import Change, KObject, Run, Source
 
 UNIT_SUFFIXES = [("_seconds_total", "seconds"), ("_seconds", "seconds"), ("_milliseconds", "milliseconds"),
                  ("_bytes_total", "bytes"), ("_bytes", "bytes"), ("_ratio", "ratio (0-1)"), ("_percent", "%"),
@@ -66,9 +65,13 @@ def _ratio_changed(old: Any, new: Any) -> bool:
     return max(old, new) / min(old, new) >= 2 and abs(old - new) >= 10
 
 
+NAME = 512                                                      # what the table holds of a name
+
+
 def upsert(run: Run | None, source: Source, kind: str, parent: str, name: str, facts: dict[str, Any]) -> KObject:
     """Create or refresh one object; the differences from the previous run become changes.
     Descriptions written by people (curated) or by the LLM are never overwritten here."""
+    parent, name = (parent or "")[:NAME], name[:NAME]          # (0.19.0) as write_names cuts them: a longer one was a second object, refused by PostgreSQL
     obj = (db.session.query(KObject)
            .filter_by(source_id=source.id, kind=kind, parent=parent or "", name=name).one_or_none())
     now = _now()
@@ -108,7 +111,7 @@ def upsert(run: Run | None, source: Source, kind: str, parent: str, name: str, f
 
 def mark_gone(run: Run | None, source: Source, kind: str, seen: set[tuple[str, str]]) -> int:
     """Objects of a source that the run did not see (a complete listing only)."""
-    n = 0
+    n, seen = 0, {(p[:NAME], x[:NAME]) for p, x in seen}
     for obj in db.session.query(KObject).filter_by(source_id=source.id, kind=kind).filter(KObject.gone_at.is_(None)):
         if (obj.parent or "", obj.name) not in seen:
             obj.gone_at = _now()
@@ -117,19 +120,3 @@ def mark_gone(run: Run | None, source: Source, kind: str, seen: set[tuple[str, s
     return n
 
 
-def relate(a: KObject, b: KObject, relation: str, evidence: dict[str, Any], confidence: float,
-           origin: str = "learned") -> Relation:
-    if a.id > b.id and relation != "curated":
-        a, b = b, a
-    rel = db.session.query(Relation).filter_by(a_id=a.id, b_id=b.id, relation=relation).one_or_none()
-    if rel is None:
-        rel = Relation(a_id=a.id, b_id=b.id, relation=relation)
-        db.session.add(rel)
-    rel.evidence = evidence
-    rel.confidence = round(float(confidence), 3)
-    rel.origin = origin
-    return rel
-
-
-def words(text: str) -> set[str]:
-    return {w for w in re.split(r"[^a-z0-9]+", (text or "").lower()) if len(w) > 1}

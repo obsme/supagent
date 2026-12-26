@@ -592,11 +592,6 @@ def _html_read(html: str) -> tuple[str, str, list[str], str | None]:
     return p.title.strip(), _lines(p.parts), p.links, day
 
 
-def storage_to_text(xhtml: str) -> str:
-    """The text of a Confluence page's body in the storage format (code macros and table cells kept)."""
-    return read_storage(xhtml)["text"]
-
-
 def read_storage(xhtml: str) -> dict[str, Any]:
     """A Confluence page's body in the storage format: its text, and what it refers to: the pages it links to
     ((title, space or None)), the addresses of its plain links, its images and its diagrams."""
@@ -799,15 +794,12 @@ def exclude_page(doc: Doc, by: str, url: str = "", page_id: str = "", path: str 
     if not out["removed"]:
         raise ValueError("no such page in this document")
     first = out["removed"][0]
-    return {"removed": first["key"], "title": first["title"], "pages": out["pages"], "units": out["units"],
-            "facts": out["facts"]}
+    return {"removed": first["key"], "title": first["title"], "pages": out["pages"]}
 
 
 def exclude_pages(doc: Doc, by: str, refs: list[dict[str, Any]]) -> dict[str, Any]:
     """(0.10.11.1) Several pages removed at once ({"page_id"} or {"path"} or {"url"} each), as exclude_page removes
     one: the document's text rebuilt once, their units and facts deleted in one go. Pages not found are said."""
-    from supagent.models import KFact, KUnit
-
     pages = [p for p in doc.pages or [] if isinstance(p, dict)]
     by_id = {str(p.get("id")): p for p in pages if p.get("id")}
     by_path = {p.get("path"): p for p in pages if p.get("path")}
@@ -823,7 +815,7 @@ def exclude_pages(doc: Doc, by: str, refs: list[dict[str, Any]]) -> dict[str, An
         elif not any(h is hit for h in hits):
             hits.append(hit)
     if not hits:
-        return {"removed": [], "missing": missing, "pages": len(pages), "units": 0, "facts": 0}
+        return {"removed": [], "missing": missing, "pages": len(pages)}
     now = dt.datetime.utcnow().isoformat(timespec="seconds")
     keys = [page_key(h) for h in hits]
     sure = read_log(doc.id).get("links_v") == LINKS_V if doc.id is not None else False   # (0.11.8.3)
@@ -847,12 +839,8 @@ def exclude_pages(doc: Doc, by: str, refs: list[dict[str, Any]]) -> dict[str, An
     else:                                              # (a reading before 0.10.7 said no place: its text goes at the next)
         doc.pages = rest
     doc.content_hash = hashlib.sha256((doc.content or "").encode()).hexdigest()[:40]
-    ukeys = {str(h.get("path") or h.get("id") or h.get("url") or "")[:512] for h in hits} - {""}
-    units = [i for (i,) in db.session.query(KUnit.id).filter(KUnit.doc_id == doc.id, KUnit.ukey.in_(ukeys or {"-"}))]
-    facts = db.session.query(KFact).filter(KFact.unit_id.in_(units or [-1])).delete(synchronize_session=False)
-    db.session.query(KUnit).filter(KUnit.id.in_(units or [-1])).delete(synchronize_session=False)
     return {"removed": [{"key": k, "title": h.get("title") or "", "url": h.get("url") or ""} for k, h in zip(keys, hits)],
-            "missing": missing, "pages": len(doc.pages or []), "units": len(units), "facts": facts}
+            "missing": missing, "pages": len(doc.pages or [])}
 
 
 def include_page(doc: Doc, key: str) -> bool:
@@ -1448,7 +1436,7 @@ def _read_confluence(doc: Doc, sign: SignIn | None) -> tuple[Pages, str, int]:
                         calls.spend()
                         raw = _get(urljoin(t["web"] + "/", href.lstrip("/")), sign, limit).text()
                         got = G.drawio(raw, d["name"]) if d["kind"] == "draw.io" else G.gliffy(raw, d["name"])
-            except (ValueError, DocError, requests.exceptions.RequestException) as ex:
+            except Exception as ex:  # pylint: disable=broad-except   (whatever a file holds: one diagram never costs its page)
                 log.info("supagent: document %s: the diagram %s of page %s not read: %s", doc.id, d.get("name"),
                          page_id, str(ex)[:200])      # (0.10.6.1) an attachment the sign-in may not see: the page kept
             if got and got["text"]:

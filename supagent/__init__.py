@@ -2,17 +2,18 @@
 
 * a chat page in Superset (tab "Chat" of the top bar), answers computed by Superset's Celery workers
   with the tools acting as the user who asks (Superset's own permissions);
-* a data dictionary stored in Superset's database and learned every day: every metric
+* a data dictionary stored in Superset's database and learned every day, without the LLM: every metric
   (Prometheus / Mimir through promagg) and every index field (OpenSearch through osagg), its
-  type, unit, meaning, typical values, and how metrics and fields relate (measured value
-  overlap), with the changes from one day to the next;
-* the same tools as an MCP service for other agents (`superset supagent mcp`).
+  type, unit and meaning, with the changes from one day to the next;
+* daily reports of the production dashboards;
+* the same answers for other programs: an API (/supagent/api/tools, for the MCP server of mcp-server/) and the
+  monitoring map over MCP (`superset supagent mcp`).
 
 Enable it with one line in superset_config.py (registration only, no logic):
 
     from supagent import init_app as FLASK_APP_MUTATOR
 
-then `superset supagent init` (tables, role "AI Agent") and restart the web server, the Celery
+then `superset supagent init` (tables, roles) and restart the web server, the Celery
 workers and beat. With an existing FLASK_APP_MUTATOR: `FLASK_APP_MUTATOR = supagent.chain(old)`.
 """
 
@@ -24,7 +25,7 @@ import logging
 import os
 from typing import Any, Callable
 
-__version__ = "0.18.0"
+__version__ = "0.19.1"
 
 log = logging.getLogger(__name__)
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -148,7 +149,6 @@ def init_app(app: Any) -> None:
     from flask import Blueprint
     from superset.extensions import appbuilder, security_manager
 
-    from supagent import tasks  # noqa: F401  (registers the Celery tasks)
     from supagent.tasks import add_beat_schedule
     from supagent.views import AdminView, ChatView, KnowledgeView
 

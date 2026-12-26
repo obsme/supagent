@@ -17,15 +17,6 @@ FILES = {"README.md": "# Deploy", "inventory/prod/hosts": "[shop]\nabcd3shopw01.
          "group_vars/shop.yml": "app: shop\n", "site.yml": "- hosts: shop\n  roles: [web]\n", "roles/web/tasks/main.yml": "- name: install\n  package: {name: nginx}\n"}
 
 
-# ---- the wait
-def test_a_busy_worker_does_not_hold_an_answer_of_the_light_mode(light, monkeypatch):  # noqa: F811
-    from supagent import settings, tasks
-
-    assert tasks.takeover_s() <= 2
-    settings.set_value("light.enabled", False, "test")
-    assert tasks.takeover_s() == tasks.TAKEOVER_S
-
-
 # ---- the documents
 def test_a_repository_is_read_whole_when_a_wiki_gives_one_page(env, servers):  # noqa: F811
     from supagent.knowledge import docs as D
@@ -151,7 +142,7 @@ def test_a_sentence_after_an_answer_is_about_it_not_a_list_of_metrics(light, mon
     _answer, trace, _a = _ask(monkeypatch, "How is production?")
     llm = Talk("CARDPAY had the most errors, 31.4% at 04:15.")
     answer, _t, agent = _ask(monkeypatch, "could you tell somebody new here who should be worried first", llm, earlier=[Said(trace)])
-    assert agent.read and "closest names" not in answer and "31.4%" in answer
+    assert agent.read and "I found nothing" not in answer and "31.4%" in answer
 
 
 # ---- a dashboard without data in the last hours
@@ -341,7 +332,7 @@ class Prom:
 
 @pytest.fixture()
 def lookup(world, monkeypatch):  # noqa: F811
-    from supagent import tools
+    from supagent import sources as tools
     from supagent.light import lookup as K
 
     def do(places, prom=(), rows=()):
@@ -446,6 +437,18 @@ def test_an_ordinary_word_of_a_sentence_is_no_value():
     ix.values = {"new": [("field", 1, "STATUS", "orders", "NEW")], "risk": [("field", 1, "APPLICATION", "orders", "RISK")]}
     assert not ix.places("could you tell somebody new here what to look at") and ix.places("new?") and ix.places("orders NEW since this morning on the web shop")
     assert set(ix.places("how many orders with the status new since yesterday")) == {"new"} and set(ix.places("what happened to the risk application this night")) == {"risk"}
+
+
+def test_a_place_after_in_is_a_place_whatever_the_texts_say():
+    """Seen: "cpu by server in emea" (five words, "emea" in the text of a dashboard) was of all the regions."""
+    from supagent.light.finder import Index
+
+    ix = Index()
+    ix.values = {"emea": [("field", 1, "region", "up", "emea")], "web": [("field", 1, "CHANNEL", "orders", "WEB")], "failed": [("field", 1, "STATUS", "orders", "FAILED")]}
+    ix.in_text = {"emea": 1, "web": 1, "fail": 1}
+    for q, held in (("cpu by server in emea", {"emea"}), ("the top 3 servers by cpu in emea", {"emea"}), ("number of orders by country from web yesterday", {"web"}), ("combien de commandes par pays en emea hier", {"emea"}),
+                    ("what is the response time of the web services", set()), ("how many of the orders are on failed today", set())):
+        assert set(ix.places(q)) == held, q
 
 
 # ---- what git and the documents say, and what fails on the way

@@ -3,15 +3,14 @@ learner guesses.
 
 It is kept as separate **entries**, each edited on its own (title, classification, category,
 content), so that one edit never touches the rest: the glossary, one entry per index, groups
-of metrics, relationships, health checks, rules for the agent, guides. Every change is kept
+of metrics, rules for the agent, guides, formulas. Every change is kept
 (supagent_entry_version) and can be restored; deleting is soft.
 
 The structured entries (YAML) are merged into one catalog, the shape the tools read:
     glossary: {term: definition}
-    indices: {index: {description, time_field, fields, relationships}}
-    metrics: {database, description, tables: {metric: {...}}, label_relationships: [...]}
-    checks: {name: {...}}
-When two entries define the same index, metric, term or check, the most recently changed one
+    indices: {index: {description, time_field, fields}}
+    metrics: {database, description, tables: {metric: {...}}}
+When two entries define the same index, metric or term, the most recently changed one
 wins - except that a person's entry always wins over one the agent wrote -, and the conflict is
 reported (`conflicts()`).
 
@@ -36,12 +35,9 @@ TTL = 60.0
 
 CLASSIFICATIONS = {
     "glossary": "Business terms: YAML  term: definition",
-    "index": "One or more indices: YAML  index-name: {description, time_field, fields, relationships}; a field "
-             "that holds the usual value of another says so: usual_of: <that field>",
-    "metrics": "Metrics: YAML  tables: {metric: {description, unit, labels, sql, saved_metrics}}, and optionally "
-               "database, description, label_relationships",
-    "relationships": "How metric labels match index fields: YAML list of {label, index, field, description}",
-    "checks": "Health checks (check_health): YAML  name: {expr, op, threshold, ...}",
+    "index": "One or more indices: YAML  index-name: {description, time_field, fields: {name: {description, unit, synonyms}}}; "
+             "time_field: the date that says when a record happened",
+    "metrics": "Metrics: YAML  tables: {metric: {description, unit, synonyms, labels}}",
     "rule": "A rule the agent always follows (text), e.g. 'Exclude UAT unless the user asks for it'",
     "guide": "Guides: documentation, runbooks, how-tos, explanations (text or Markdown), found by the agent when "
              "relevant (named \"note\" before 0.8: the users' quick notes are another thing, in Notes)",
@@ -50,7 +46,8 @@ CLASSIFICATIONS = {
     "map": "What people changed on the map (0.16.0): YAML  kinds, names, like, holders, links; written by the Map page",
     "routing": "Which source answers which question (0.17.0): YAML  routes: [{words, ask, calculate, only, by, why}]; written by the Routing page",
 }
-STRUCTURED = ("glossary", "index", "metrics", "relationships", "checks", "map", "routing")
+STRUCTURED = ("glossary", "index", "metrics", "map", "routing")
+RETIRED = ("relationships", "checks")      # (0.19.0) kinds of entries nothing reads any more: an older version's stay listed, to look at or to delete
 OWN = ("map", "routing")   # (0.17.0) entries that a page of their own writes: no knowledge about the data for the texts and searches
 ALIASES = {"note": "guide", "notes": "guide", "guides": "guide"}     # the names of older versions and files
 AGENT = "(agent)"          # the author of the entries the agent writes (no user name has parentheses)
@@ -162,13 +159,7 @@ def parse_entry(classification: str, fmt: str, content: str) -> Any:
         except ValueError as ex:
             raise CatalogError(str(ex)) from ex
     if data is None:
-        return {} if classification != "relationships" else []
-    if classification == "relationships":
-        if isinstance(data, dict) and "label_relationships" in data:
-            data = data["label_relationships"]
-        if not isinstance(data, list) or not all(isinstance(x, dict) for x in data):
-            raise CatalogError("relationships: a YAML list of {label, index, field, description}")
-        return data
+        return {}
     if not isinstance(data, dict):
         raise CatalogError(f"{classification}: a YAML mapping is expected")
     if classification == "metrics" and "tables" not in data and data and \
@@ -176,11 +167,8 @@ def parse_entry(classification: str, fmt: str, content: str) -> Any:
         data = {"tables": data}                        # a bare {metric: spec} mapping
     if classification in ("index", "metrics"):         # the parts read as mappings: never another shape
         specs = data if classification == "index" else data.get("tables")
-        rels = data.get("label_relationships") if classification == "metrics" else None
         if specs is not None and not isinstance(specs, dict):
             raise CatalogError("metrics: tables is a YAML mapping of {metric: spec}")
-        if rels is not None and not (isinstance(rels, list) and all(isinstance(x, dict) for x in rels)):
-            raise CatalogError("metrics: label_relationships is a YAML list of {label, index, field, description}")
         for name, spec in (specs or {}).items():
             if spec is not None and not isinstance(spec, dict):
                 raise CatalogError(f"{classification}: {name}: a YAML mapping is expected (description, ...)")
@@ -208,8 +196,7 @@ def _from_entries() -> tuple[dict[str, Any] | None, list, list]:
         return None, [], []
     if not rows:
         return None, [], []
-    out: dict[str, Any] = {"glossary": {}, "indices": {}, "metrics": {"tables": {}, "label_relationships": []},
-                           "checks": {}}
+    out: dict[str, Any] = {"glossary": {}, "indices": {}, "metrics": {"tables": {}}}
     owner: dict[tuple[str, str], str] = {}
     found_conflicts: list[dict] = []
     errors: list[dict] = []
@@ -236,15 +223,9 @@ def _from_entries() -> tuple[dict[str, Any] | None, list, list]:
         elif e.classification == "index":
             for k, v in data.items():
                 put(out["indices"], "index", str(k), v or {}, e)
-        elif e.classification == "checks":
-            for k, v in data.items():
-                put(out["checks"], "check", str(k), v, e)
-        elif e.classification == "relationships":
-            out["metrics"]["label_relationships"] += data
         elif e.classification == "metrics":
             for k, v in (data.get("tables") or {}).items():
                 put(out["metrics"]["tables"], "metric", str(k), v or {}, e)
-            out["metrics"]["label_relationships"] += list(data.get("label_relationships") or [])
             for key in ("database", "description"):
                 if data.get(key):
                     out["metrics"][key] = data[key]
@@ -301,7 +282,7 @@ def _mapping(value: Any, what: str) -> dict[str, Any]:
 
 def split_catalog(data: dict[str, Any]) -> list[dict[str, Any]]:
     """A whole catalog -> entries: glossary, one per index, metrics grouped by name prefix
-    (node_*, batch_*...), relationships, checks, the rest as a guide. CatalogError when indices,
+    (node_*, batch_*...); what an older version wrote there and nothing reads is left out. CatalogError when indices,
     metrics or metrics' tables are not mappings (indices: [a] is a list)."""
     out: list[dict[str, Any]] = []
     if data.get("glossary"):
@@ -323,12 +304,6 @@ def split_catalog(data: dict[str, Any]) -> list[dict[str, Any]]:
                     "content": _dump(body)})
     if head and not groups:
         out.append({"title": "Metrics", "classification": "metrics", "category": "Metrics", "content": _dump(head)})
-    if metrics.get("label_relationships"):
-        out.append({"title": "Metric labels and index fields", "classification": "relationships",
-                    "category": "Relationships", "content": _dump(metrics["label_relationships"])})
-    if data.get("checks"):
-        out.append({"title": "Health checks", "classification": "checks", "category": "Checks",
-                    "content": _dump(data["checks"])})
     rest = {k: v for k, v in data.items() if k not in ("glossary", "indices", "metrics", "checks")}
     if rest:
         out.append({"title": "Other catalog keys", "classification": "guide", "category": "Other",
@@ -360,6 +335,8 @@ def save_entry(values: dict[str, Any], by: str, entry_id: int | None = None,
     classification = ALIASES.get(classification.lower(), classification)
     if not title:
         raise CatalogError("a title is required")
+    if classification in RETIRED:
+        raise CatalogError(f"{classification}: nothing reads these entries since 0.19.0; what an entry must say to the chat is a guide or a rule")
     if classification not in CLASSIFICATIONS:
         raise CatalogError(f"classification: one of {', '.join(CLASSIFICATIONS)}")
     fmt = str(values.get("fmt") or ("yaml" if classification in STRUCTURED else "text"))
@@ -455,7 +432,7 @@ def restore_entry(entry_id: int, version: int, by: str) -> Any:
 def unknown_sections(text: str) -> list[str]:
     """The parts of a catalog file that no one reads: a rule written there would be lost without a word."""
     data = yaml.safe_load(text) or {}
-    return sorted(str(k) for k in data if k not in ("glossary", "indices", "metrics", "checks"))
+    return sorted(str(k) for k in data if k not in ("glossary", "indices", "metrics"))
 
 
 def import_catalog(text: str, by: str = "", mode: str = "merge") -> dict[str, int]:
@@ -493,7 +470,7 @@ def import_catalog(text: str, by: str = "", mode: str = "merge") -> dict[str, in
                 counts["deleted"] += 1
     metrics = (data.get("metrics") or {}).get("tables") or {}
     counts.update(indices=len(data.get("indices") or {}), metrics=len(metrics),
-                  checks=len(data.get("checks") or {}), glossary=len(data.get("glossary") or {}))
+                  glossary=len(data.get("glossary") or {}))
     invalidate()
     return counts
 
@@ -502,13 +479,11 @@ def export_catalog() -> str:
     """The merged catalog as one YAML file (what import-catalog reads)."""
     data = {k: v for k, v in load_catalog().items()}
     metrics = dict(data.get("metrics") or {})
-    if not metrics.get("label_relationships"):
-        metrics.pop("label_relationships", None)
     if metrics.get("tables") or len(metrics) > 1:
         data["metrics"] = metrics
     else:
         data.pop("metrics", None)
-    for key in ("glossary", "indices", "checks"):
+    for key in ("glossary", "indices"):
         if not data.get(key):
             data.pop(key, None)
     return _dump(data)

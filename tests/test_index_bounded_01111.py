@@ -170,30 +170,6 @@ def test_embeddings_yield_to_a_reading_asked_meanwhile(embedder, monkeypatch):
     assert out == {"embedded": 28, "left": 0}
 
 
-class SoftTimeLimitExceeded(Exception):              # Celery's (billiard's) is an Exception too
-    pass
-
-
-@pytest.mark.parametrize("where", ["understand", "embed"])
-def test_a_worker_time_limit_is_not_taken_for_the_error_of_one_part(reading, monkeypatch, where):
-    from supagent import settings
-    from supagent.knowledge import understand
-
-    I = reading
-
-    def boom(*_a, **_k):
-        raise SoftTimeLimitExceeded()
-
-    real_get = settings.get
-    flags = {"knowledge.understand": where == "understand", "knowledge.propose": False}
-    monkeypatch.setattr(settings, "get", lambda k: flags[k] if k in flags else real_get(k))
-    monkeypatch.setattr(I, "sync", lambda **_k: {})
-    monkeypatch.setattr(understand, "run", boom)
-    monkeypatch.setattr(I, "embed_pending", boom if where == "embed" else lambda **_k: {})
-    with pytest.raises(SoftTimeLimitExceeded):
-        I._index_once(time.time() + 60, None)
-
-
 def test_a_reading_tells_its_progress_and_sees_a_stop(reading, monkeypatch):
     from supagent.knowledge import stopping
 
@@ -236,17 +212,6 @@ def test_the_learning_step_shows_the_reading_and_beats_apart_from_its_session(ct
     finally:
         db.session.query(Run).filter(Run.id == rid).delete()
         db.session.commit()
-
-
-def test_the_learning_gives_its_index_step_a_bounded_time(ctx, monkeypatch):
-    from supagent import settings
-    from supagent.knowledge import learner as L
-
-    real_get = settings.get
-    monkeypatch.setattr(settings, "get", lambda k: 45 if k == "embed.max_minutes" else real_get(k))
-    assert L.index_seconds(time.time() - 3600) == L.INDEX_MIN_S          # the run's time is up: ten minutes still
-    assert L.index_seconds(time.time() + 6 * 3600) == 45 * 60          # hours left: embed.max_minutes at most
-    assert 1190 < L.index_seconds(time.time() + 1200) <= 1200          # else what is left of the run's
 
 
 def test_the_index_command_reads_again_until_the_vectors_are_done(ctx, monkeypatch):

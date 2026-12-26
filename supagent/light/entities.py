@@ -30,7 +30,7 @@ from typing import Any, Iterable
 import sqlalchemy as sa
 from superset import db
 
-from supagent.knowledge.resolve import norm
+from supagent.knowledge.words import norm
 from supagent.light import edits, evidence, setting, sorting
 from supagent.light.indices import known as known_indices
 
@@ -742,14 +742,14 @@ class Viewer:
 @dataclass
 class States:
     odd: dict[str, list[dict[str, Any]]] = field(default_factory=dict)      # value -> what is unusual about it
-    read: int = 0                                                            # production panels read, of how many
+    read: int = 0                                                            # production figures read, of how many
     total: int = 0
     lost: int = 0                                                            # of those, the ones that gave no answer
     period: str = "last 24 hours"
 
     @property
     def sure(self) -> bool:
-        """Every production panel was read and answered: only then may "nothing unusual" be said."""
+        """Every production figure was read and answered: only then may "nothing unusual" be said."""
         return self.total > 0 and self.read == self.total and not self.lost
 
     def of(self, value: str) -> str:
@@ -758,8 +758,8 @@ class States:
 
 
 def production(viewer: Viewer) -> tuple[Any, int, list[Any]]:
-    """(the period, how many production panels there are, the readings kept of them). Nothing is read here."""
-    from supagent.agent import now
+    """(the period, how many production figures there are, the readings kept of them). Nothing is read here."""
+    from supagent.common import now
     from supagent.light import window as W
     from supagent.light.reading import Shared, _kept, _key, ready_window
 
@@ -840,7 +840,7 @@ def _read_pair(via: Via, own: str, other: str, value: str, moment: dt.datetime) 
     from supagent.light.measures import _ident, _text
     from supagent.models import KObject, Source
     from supagent.security import can_use_database
-    from supagent.tools import _promagg_connection, _run
+    from supagent.sources import _promagg_connection, _run
 
     source = db.session.get(Source, via.source)
     database = db.session.get(Database, source.database_id) if source is not None else None
@@ -873,7 +873,7 @@ def near(viewer: Viewer, k: Kind, value: str, seconds: float | None = None, asks
     nothing, None when something is not in memory (0.16.1: the page draws the thing at once, and its neighbours when they come)."""
     from flask import current_app
 
-    from supagent.agent import now
+    from supagent.common import now
     from supagent.light.reading import _short
     from supagent.security import acting_as
 
@@ -1474,7 +1474,7 @@ def _overview_text(d: dict[str, Any]) -> str:
     if d["unusual"]:
         out.append(f"UNUSUAL ({d['period']}): " + "; ".join(f"{x['name']}: {x['title']}, {x['text']}" for x in d["unusual"][:6]))
     if d["panels"] and d["read"] < d["panels"]:
-        out.append(f"(The state is not complete: {d['read']} of {d['panels']} production panels read in the last ten minutes.)")
+        out.append(f"(The state is not complete: {d['read']} of {d['panels']} production figures read in the last ten minutes.)")
     elif d.get("lost"):
-        out.append(f"(The state is not complete: {d['lost']} of {d['panels']} production panels could not be read.)")
+        out.append(f"(The state is not complete: {d['lost']} of {d['panels']} production figures could not be read.)")
     return "\n".join(out)

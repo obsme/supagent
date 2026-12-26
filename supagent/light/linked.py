@@ -1,5 +1,5 @@
 """Questions about links, in the chat (0.14.0): "what runs on srv-3?", "which applications use POOL_03?", "who owns PAYMENTS?",
-"quels jobs attendent PNL_EOD?". Answered from the map (light.entities) in one or two seconds, without the LLM: the links are
+"quels jobs attendent NIGHT_LOAD?". Answered from the map (light.entities) in one or two seconds, without the LLM: the links are
 read from the data at that moment, their shares and their source are said.
 
 A question is one of them when it uses a word of links AND names a thing of the map, and asks no figure ("how many jobs
@@ -10,7 +10,7 @@ from __future__ import annotations
 import re
 from typing import Any
 
-from supagent.knowledge.resolve import norm
+from supagent.knowledge.words import norm
 from supagent.light import edits
 from supagent.light import entities as E
 from supagent.light.evidence import HAND, WEAK
@@ -33,6 +33,8 @@ FRENCH = {
 ASKED = {"Teams": ("team", "teams", "equipe", "equipes", "owner", "owns", "proprietaire", "appartient"), "Servers": ("server", "servers", "serveur", "serveurs", "machine", "machines", "host", "hosts"),
          "Customers": ("customer", "customers", "client", "clients")}
 MOST = 12
+_THE_RUNS = re.compile(r"\b(?:the|our|my|these|those|all|any|some|no|of|with|other|last|first|late|long|strange|\w+(?:ed|ing|est|ly)) runs?\b")      # (0.19.1) "any problem with the runs of SHOP?": records, not what it runs on
+_MOSTLY = re.compile(r"\s+(?:(?:the|le) (?:most|plus)(?=\W*$)|most often|mostly|(?:le )?plus souvent|mainly|surtout|principalement)\b")      # "who uses POOL_3 the most?": the links are given with their shares
 
 
 def things_of(q: str, viewer: E.Viewer) -> list[str]:
@@ -144,15 +146,33 @@ def by_name(q: str, username: str) -> tuple[str, dict[str, str]]:
     return q, done
 
 
+# (0.19.1) the question without the name: "what is _?", "what does _ do?", "tell me about _", "c'est quoi _ ?": what this thing is, not how it goes today
+_WHAT_IS = re.compile(r"\W*(?:(?:ok|so|and|hi|hello|please|bonjour|et|dis[- ]moi|can you|could you|peux[- ]tu)\W+)*(?:"
+                      r"(?:tell me )?(?:what|who)(?:'s| is| are|s) (?:exactly )?(?:the |an? |this |our )?(?:[a-z]+ )?_(?: exactly| for| about| used for| in fact)?|(?:tell me )?what (?:does|do) (?:the )?(?:[a-z]+ )?_ (?:do|mean|stand for)(?: exactly)?|"
+                      r"(?:tell me (?:more )?about|explain|describe|present|what (?:do|can) you (?:know|tell me|say) about|who are) (?:the )?(?:[a-z]+ )?_|(?:tell me )?what (?:the )?_ (?:is|does)|"
+                      r"c'?est quoi (?:le |la |l'|les )?(?:[a-z]+ )?_|_ c'?est quoi|qu'?est[- ]ce que (?:c'?est (?:que )?)?(?:le |la |l'|les )?(?:[a-z]+ )?_|(?:que|qu'?est[- ]ce que) (?:fait|font) (?:le |la |l')?(?:[a-z]+ )?_|"
+                      r"a quoi (?:sert|servent) (?:le |la |l')?(?:[a-z]+ )?_|(?:parle|parlez)[- ]moi d(?:e |u |')(?:la |l')?(?:[a-z]+ )?_|qui est _|explique[- ]moi (?:le |la |l')?_)\W*(?:please|s'il te plait|stp|svp)?\W*")
+
+
+def what_is(plain: str, refs: list[str]) -> bool:
+    """"What is SHOP?": it asks for the thing itself, and names nothing else."""
+    name = norm(refs[0].split("/", 1)[1]) if len(refs) == 1 else ""
+    return bool(name) and plain.count(name) == 1 and _WHAT_IS.fullmatch(plain.replace(name, "_")) is not None
+
+
 def answer(q: str, username: str, french: bool) -> tuple[str, str, str] | None:
     """(the answer, what was understood, the thing it is about), None: not a question about links."""
-    plain = norm(q)
+    plain = _THE_RUNS.sub(" ", _MOSTLY.sub("", norm(q)))
     by_link = LINKS.search(plain)
-    if FIGURES.search(plain) or not (by_link or (told := _told(plain))):
+    asks = bool(re.search(r"\b(?:what\w*|who\w*|about|explain|describe|present|quoi|que|qu|qui|parle\w*|explique)\b", plain))      # (the map is opened for these only)
+    if FIGURES.search(plain) or not (by_link or (told := _told(plain)) or asks):
         return None
     viewer = E.Viewer(username)
     refs = things_of(q, viewer)
     if not refs:
+        return None
+    itself = not by_link and what_is(plain, refs)
+    if not by_link and not itself and not _told(plain):
         return None
     titles = [r.split("/", 1)[1] for r in refs]
     wanted = [k for k in kinds_of(q) if k not in {r.split("/")[0] for r in refs[:1]} or len(refs) == 1 and _asks_same(plain)]
@@ -164,9 +184,11 @@ def answer(q: str, username: str, french: bool) -> tuple[str, str, str] | None:
         return None
     groups = [g for g in d["groups"] if g["items"] or g["error"]]
     asked = [g for g in groups if g["kind"] in wanted]
-    if not by_link and not any(g.get("by_hand") and (not wanted or g in asked) for g in groups):
+    if itself and not groups and not d["documents"]:
+        return None
+    if not by_link and not itself and not any(g.get("by_hand") and (not wanted or g in asked) for g in groups):
         return None                                           # (their verb, for something else: the data are asked)
-    if not wanted:                                            # their verb: what it links, and not the rest
+    if not wanted and not itself:                             # their verb: what it links, and not the rest
         told = _told(plain) if by_link else told
         asked = [g for g in groups if g.get("by_hand") and g["verb"] in told]
     if wanted and not asked and groups:
@@ -194,6 +216,44 @@ def answer(q: str, username: str, french: bool) -> tuple[str, str, str] | None:
             out[-1] += ". " + (p["proof_fr"][:1].upper() + p["proof_fr"][1:] if french else f"{p['proof']['word'].capitalize()}: {p['proof']['why']}")
     out += ["", _links(refs[:1], french)]
     return "\n".join(out), d["title"] + (" → " + ", ".join(g["label"].lower() for g in asked) if asked else ""), d.get("in_data") or d["title"]      # (the next question is about it: by the name the data know)
+
+
+_COUNT = re.compile(r"^\W*(?:(?:and|et|ok|so)\W+)?(?:(?:how many|(?:what is |what's )?the (?:total )?number of|(?:total )?number of|combien d(?:e\b|')|(?:quel est )?le nombre d(?:e\b|'))\s*(?P<what>[a-z][a-z_ -]*?)|"
+                    r"(?:which|what|quels?|quelles?) (?P<which>[a-z][a-z_ -]*?))\s*"
+                    r"(?P<all>(?:do|does|can|did) (?:we|you|i|they) (?:have|know|monitor|watch|see|run)|(?:are|is) (?:there|known|monitored|watched)|exists?|there (?:are|is)|(?:est[- ]ce qu')?(?:il )?y a(?:[- ]t[- ]il)?|(?:avons|avez)[- ](?:nous|vous)|"
+                    r"(?:est[- ]ce qu')?on (?:a|surveille)|existent?(?:[- ]t[- ]ils)?|connais[- ]tu)?(?: (?:in total|in all|altogether|on the map|here|au total|en tout|ici))?(?: (?:in|en|dans|for|pour) (?:the )?(?P<where>[a-z_]+))?\W*$")
+NAMED = 30                                                    # names written in an answer
+
+
+def how_many(q: str, username: str, french: bool, records: set[str] = frozenset()) -> tuple[str, str, str] | None:
+    """(0.19.1) "How many servers do we have?", "which applications do we have?": the things themselves, from the map; their number in one index (the six of the batches) is another question.
+    `records`: the words of the dated indices: a thing that is also a record there (jobs, trades) is counted over a period. None: another question."""
+    from supagent.light import finder
+
+    plain = norm(q).replace("\u2019", "'")
+    m = _COUNT.match(plain)
+    if m is None or not (m["all"] or re.search(r"\b(?:in total|in all|altogether|on the map|au total|en tout)\b", plain)):
+        return None
+    what = (m["what"] or m["which"] or "").strip()
+    viewer, words = E.Viewer(username), set(finder.words_of(what, set()))
+    kind = next((k for k in E.atlas().kinds.values() if viewer.kind(k) and what and any(what.rstrip("s") == norm(x).rstrip("s") for x in (k.label, k.named, *ASKED.get(k.label, ())) if x)), None)
+    if kind is None or len(kind.holders) < 2 or not words or words & (finder.RECORDS | records):      # (one field alone may say something else: CLIENT = EXCEL is no customer)
+        return None
+    names, where = sorted(viewer.values(kind).values(), key=str.lower), m["where"] or ""
+    if where:
+        names = [n for n in names if where in re.findall(r"[a-z]+", norm(n))]
+    total = len(names) if where else max(len(names), viewer.total(kind))
+    if not total:
+        return None
+    label = _say(kind.named, french).lower() if total > 1 else _say(kind.named, french).lower().rstrip("s")
+    said = (f"**{total:,} {label}** " + (("ont" if total > 1 else "a") if french else ("have" if total > 1 else "has")) + (f" \u00ab {where} \u00bb dans leur nom" if french else f" \u201c{where}\u201d in their name") if where else
+            f"**{total:,} {label}** " + (("sont connus" if total > 1 else "est connu") if french else ("are known here" if total > 1 else "is known here")))
+    said = said.replace(",", "\u202f") if french else said
+    shown = names[:NAMED] if len(names) <= NAMED or m["which"] else names[:3]
+    more = "\u2026" if len(names) > len(shown) else ""
+    from flask import url_for
+
+    return f"{said}{' : ' if french else ': '}{', '.join([*shown, *([more] if more else [])])}.\n\n[{'La liste sur la carte' if french else 'The list on the map'}]({url_for('ChatView.map_page')}#{kind.key})", f"{total} {label}", ""
 
 
 def _asks_same(plain: str) -> bool:

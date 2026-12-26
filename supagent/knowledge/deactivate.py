@@ -7,7 +7,6 @@ from __future__ import annotations
 
 import datetime as dt
 import json
-import re
 from typing import Any
 
 from superset import db
@@ -72,32 +71,3 @@ def set_active(o: KObject, active: bool) -> int:
     return n
 
 
-def deactivated() -> list[KObject]:
-    return db.session.query(KObject).filter(KObject.gone_at == DEACTIVATED).all()
-
-
-def refusal(tool: str, args: dict) -> str | None:
-    """A query that reads a deactivated index or metric, or names a deactivated field or label of what it reads."""
-    from supagent.knowledge.rulecheck import QUERY_TOOLS, _tables
-
-    if tool not in QUERY_TOOLS:
-        return None
-    off = deactivated()
-    if not off:
-        return None
-    from supagent.knowledge.excluded import query_texts
-
-    said: list[str] = []
-    for text in query_texts(args or {}):
-        tables = {t.lower() for t in _tables(text)}
-        low = text.lower()
-        for o in off:
-            if o.kind in ("index", "family", "metric") and o.name.lower() in tables:
-                said.append(f"the {o.kind} {o.name}")
-            elif o.kind in ("field", "label") and (o.parent or "").lower() in tables and \
-                    re.search(r"(?<![\w.])" + re.escape(o.name.lower()) + r"(?![\w])", low):
-                said.append(f"the {o.kind} {o.name} of {o.parent}")
-    if not said:
-        return None
-    return ("tool error (not run: deactivated): the team deactivated " + ", ".join(dict.fromkeys(said)) + " in the "
-            "Data dictionary: it is not to be used. Answer from the other data, or say that it is not available.")

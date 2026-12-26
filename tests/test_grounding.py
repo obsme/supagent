@@ -73,48 +73,6 @@ def test_small_counts_and_years_are_not_checked():
     assert [t for t, _r in answer_numbers("12.5% and 1,234")] == ["12.5%", "1,234"]
 
 
-def _result(name, args):
-    return json.dumps({"success": True, **RESULT})
-
-
-def test_the_agent_asks_once_then_marks(ctx, monkeypatch):
-    from test_agent_loop import agent_with, call, say
-
-    a, _ran = agent_with(monkeypatch, [
-        call("execute_sql", {"request": {"database_id": 1, "sql": "SELECT 1"}}),
-        say("BILLING had 43 failed jobs."),                                  # not in the result: asked again
-        say("BILLING had 41 failed jobs."),
-    ], results=_result)
-    answer, _trace = a.ask("How many jobs failed for BILLING?")
-    assert answer == "BILLING had 41 failed jobs." and a.usage["nudges"] == 1
-    sent = a.llm.seen[-1][-1]["content"]
-    assert "these numbers or names of your answer are in none of the results above: 43" in sent
-
-    b, _ran = agent_with(monkeypatch, [
-        call("execute_sql", {"request": {"database_id": 1, "sql": "SELECT 1"}}),
-        say("BILLING had 43 failed jobs."),
-        say("BILLING had 43 failed jobs, I am sure."),
-    ], results=_result)
-    answer, _trace = b.ask("How many jobs failed for BILLING?")
-    assert answer.endswith("(Check: these numbers or names do not come from the results of this answer's queries: 43.)")
-
-
-def test_the_check_can_be_switched_off(ctx, monkeypatch):
-    from supagent import settings
-    from test_agent_loop import agent_with, call, say
-
-    settings.set_value("agent.check_numbers", False)
-    try:
-        a, _ran = agent_with(monkeypatch, [
-            call("execute_sql", {"request": {"database_id": 1, "sql": "SELECT 1"}}),
-            say("BILLING had 43 failed jobs."),
-        ], results=_result)
-        answer, _trace = a.ask("How many jobs failed for BILLING?")
-    finally:
-        settings.set_value("agent.check_numbers", True)
-    assert answer == "BILLING had 43 failed jobs."
-
-
 def test_durations_the_answer_computes_from_times_and_units():
     msgs = given("How long was srv-3 under memory pressure?", {"breaches": [
         {"check": "memory_pressure", "from": "2026-09-24 02:30", "to": "2026-09-24 05:30", "worst": 2.0}],
@@ -132,19 +90,6 @@ def test_a_duration_in_two_units_matches_a_value_in_minutes():
     assert ungrounded("From 02:30 to 03:00 (30 minutes) then 04:10 to 04:50.", msgs) == []
 
 
-def test_a_dashboard_said_made_needs_the_tool_that_makes_it():
-    from supagent.agent import claims_check
-
-    done = [{"tool": "generate_dashboard", "called": "generate_dashboard", "status": "done", "result": "{}"}]
-    failed = [{"tool": "generate_dashboard", "called": "generate_dashboard", "status": "error", "result": "{}"}]
-    text = "The dashboard 'Night health' has been created with three charts."
-    assert claims_check(text, done) == ""
-    assert "no Superset dashboard was created or changed" in claims_check(text, failed)
-    assert "no Superset dashboard" in claims_check("I added the chart to the dashboard Ops.", [])
-    assert claims_check("Le tableau de bord a été créé.", done) == ""
-    assert claims_check("Here are the failed jobs per application.", []) == ""
-
-
 def test_a_name_the_results_did_not_give_is_flagged():
     msgs = given("On which servers do the BILLING jobs run?", {"rows": [{"NODE": "srv-amer-000"}, {"NODE": "srv-amer-001"},
                                                                       {"NODE": "srv-emea-004"}]})
@@ -156,44 +101,9 @@ def test_a_name_the_results_did_not_give_is_flagged():
     assert ungrounded("```sql\nSELECT * FROM t WHERE node = 'srv-x-9'\n```", msgs) == []       # a code block: no
 
 
-def test_a_big_result_says_how_many_rows_are_empty():
-    from supagent.knowledge.experience import compact_for_llm
-
-    rows = [{"NODE": f"srv-amer-{i:03d}"} for i in range(200)] + [{"NODE": None}]
-    out = json.loads(compact_for_llm(json.dumps({"success": True, "columns": ["NODE"], "rows": rows}),
-                                     "On which servers do the BILLING jobs run?"))
-    assert out["row_count"] == 201 and out["empty_values"] == {"NODE": 1}
-    assert "not a name" in out["note"] and "never guess the names" in out["note"]
-    small = json.loads(compact_for_llm(json.dumps({"success": True, "columns": ["NODE"], "rows": rows[:3]}), "q"))
-    assert "empty_values" not in small
-
-
-def test_out_of_calls_the_answer_says_what_was_done(ctx, monkeypatch):
-    from test_agent_loop import agent_with, call, say
-
-    calls = [call("execute_sql", {"request": {"database_id": 1, "sql": f"SELECT {i}"}}) for i in range(10)]
-    a, ran = agent_with(monkeypatch, calls + [say("Two charts were made; the dashboard is still to do.")],
-                        results=_result)
-    answer, _trace = a.ask("How many jobs failed?")
-    assert len(ran) == 10 and answer.startswith("Two charts were made; the dashboard is still to do.")
-    assert answer.endswith("(Stopped: the tool calls of one answer were used up.)")
-    assert "No tool call is left for this answer" in a.llm.seen[-1][-1]["content"]
-
-
 def test_metric_and_field_names_are_not_values_to_check():
     msgs = given("Load of the servers?", {"rows": [{"node": "srv-amer-000", "v": 1.5}]})
     assert ungrounded("node_load1 and node_load15 of srv-amer-000.", msgs) == []
-
-
-def test_an_answer_written_again_never_speaks_of_the_check():
-    from supagent.agent import NUMBERS_NUDGE, RULES_NUDGE, without_apology
-
-    assert "never mention it" in NUMBERS_NUDGE and "never mention it" in RULES_NUDGE
-    text = ("You're right, I included fabricated numbers in the truncated portion. Let me provide the correct answer "
-            "based only on the actual query results.\n\n**Summary:** 358 failed jobs.")
-    assert without_apology(text) == "**Summary:** 358 failed jobs."
-    assert without_apology("Sorry about that.\n358 failed jobs.") == "358 failed jobs."
-    assert without_apology("358 failed jobs. You're right to ask.") == "358 failed jobs. You're right to ask."
 
 
 def test_the_rest_of_a_share_shown_in_the_answer_is_not_made_up():
@@ -215,15 +125,6 @@ def test_a_number_said_as_rounded_is_read_as_rounded():
     assert ungrounded("Roughly 12,300–12,900 jobs per server.", msgs) == []
     assert ungrounded("12,300 jobs on server a.", msgs) == ["12,300"]          # said as exact: exact
     assert ungrounded("About 13,500 jobs per server.", msgs) == ["13,500"]      # too far
-
-
-def test_a_result_cut_by_the_sqls_own_limit_says_so():
-    from supagent.knowledge.experience import compact_for_llm
-
-    rows = [{"ERROR": f"E{i}", "n": 1} for i in range(100)]
-    res = {"success": True, "columns": ["ERROR", "n"], "rows": rows, "note": "The SQL's own LIMIT 100 was reached"}
-    out = json.loads(compact_for_llm(json.dumps(res), "Show me the errors"))
-    assert "The SQL's own LIMIT 100 was reached" in out["note"]
 
 
 def test_the_total_of_the_rows_a_sentence_names_is_from_the_results():

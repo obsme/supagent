@@ -103,27 +103,3 @@ def test_a_site_page_that_cannot_be_read_is_skipped(env, servers):
     assert bad.status == "error"
 
 
-def test_a_seeded_value_removed_stays_removed(ctx):
-    """The values seeded at the start (the catalog's categories) can be removed (status rejected) and the learning's
-    seeding never brings one back."""
-    from superset.extensions import db
-
-    from supagent.knowledge.facets import seed
-    from supagent.models import Entry, Facet
-
-    e = Entry(title="A guide for the hotfix test", classification="guide", fmt="text", content="text",
-              category="zz-hotfix-subject")
-    db.session.add(e)
-    db.session.commit()
-    try:
-        seed()
-        f = db.session.query(Facet).filter(Facet.facet == "subject", Facet.value == "zz-hotfix-subject").one()
-        assert f.source == "seed" and f.status == "approved"
-        f.status = "rejected"
-        db.session.commit()
-        seed()
-        assert db.session.get(Facet, f.id).status == "rejected"
-    finally:
-        db.session.query(Facet).filter(Facet.value == "zz-hotfix-subject").delete(synchronize_session=False)
-        db.session.delete(db.session.get(Entry, e.id))
-        db.session.commit()

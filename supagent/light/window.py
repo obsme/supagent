@@ -13,7 +13,7 @@ import math
 import re
 from dataclasses import dataclass, replace
 
-from supagent.knowledge.resolve import norm
+from supagent.knowledge.words import norm
 
 UNITS = {"minute": 1, "min": 1, "mn": 1, "hour": 60, "hr": 60, "h": 60, "heure": 60, "day": 1440, "d": 1440, "jour": 1440,
          "j": 1440, "week": 10080, "semaine": 10080, "month": 43200, "mois": 43200}
@@ -27,11 +27,15 @@ LAST_N = (re.compile(rf"\b(?:last|past|previous|over the last|in the last)\s+{_N
 LAST_1 = re.compile(r"\b(?:last|past)\s+(hour|day|minute)\b|\b(?:la\s+)?derniere\s+(heure|journee|minute)\b")
 NOW = re.compile(r"\b(?:right now|now|currently|at the moment|live|current|maintenant|en ce moment|actuellement|actuel|actuelle|"
                  r"a l'instant|tout de suite)\b")
+OF_THE = re.compile(r"(?<!day )(?<!days )(?<!end )(?<!start )(?<!beginning )(?<!time )(?<!hour )(?<!jour )(?<!fin )(?<!d\u00e9but )(?<!debut )(?<!heure )\b(?:(?:of|over|during) the (day|week|month)|(?:de la|du) (semaine|mois))\b(?! (?:before|of|after|d'avant|d\u2019avant|derni|pass|pr[e\u00e9]c))", re.I)
+ORDINARILY = re.compile(r"\b(?:how (?:long|many|much|often|high|big|busy|fast)|what|when|combien|quel(?:le)?s?|quand)\b.*\b(?:normally|usually|typically|ordinarily|in general|on an average day|normalement|d.habitude|habituellement|en general|en temps normal)\b"
+                        r"|\bwhat(?:'?s| is| are| was)? (?:the|its|their|a) (?:usual|normal|typical) (?!one)[a-z]+|^\W*(?:(?:and|et) )?(?:usually|normally|typically|d.habitude|normalement|habituellement)\W*$")
+OF_THE_SAID = {"day": "today", "week": "this week", "month": "this month", "semaine": "cette semaine", "mois": "ce mois"}
 TODAY = re.compile(r"\b(?:today|aujourd'? ?hui|so far)\b")
 MORNING = re.compile(r"\b(?:this morning|ce matin)\b")
 AFTERNOON = re.compile(r"\b(?:this afternoon|cet(?:te)? apres-midi)\b")
 EVENING = re.compile(r"\b(?:this evening|tonight|ce soir|cette soiree)\b")
-NIGHT = re.compile(r"\b(?:last night|tonight|overnight|cette nuit|la nuit derniere|the night)\b")
+NIGHT = re.compile(r"\b(?:last night|tonight|overnight|cette nuit|la nuit derniere|the night|la nuit(?! (?:du|des?|derniere|suivante|precedente|d.avant)\b))\b")
 _DAY = (r"(?:yesterday|hier|monday|tuesday|wednesday|thursday|friday|saturday|sunday|lundi|mardi|mercredi|jeudi|vendredi|samedi|dimanche|"
         r"jan[a-z]*|feb[a-z]*|fev[a-z]*|mar[a-z]*|apr[a-z]*|avr[a-z]*|ma[iy]|jun[a-z]*|juin|jul[a-z]*|juil[a-z]*|aug[a-z]*|aout|sep[a-z]*|oct[a-z]*|"
         r"nov[a-z]*|dec[a-z]*|\d{1,2}(?:st|nd|rd|th)?|\d{4}|[\d/.-]{5,10})")
@@ -199,11 +203,25 @@ def written(text: str, about: Window, now: dt.datetime, french: bool = False) ->
     return read(text, now, french) or about
 
 
+def with_year(label: str, end: dt.datetime, now: dt.datetime) -> str:
+    """(0.19.0) "Thursday 25 December 2025", "01/12 to 31/12 (2025)": a period of another year says which one."""
+    if end > dt.datetime(now.year, 1, 1) or f"{end.year}" in label or not re.search(r"\d", label):
+        return label
+    year = (end - dt.timedelta(seconds=1)).year
+    return f"{label} ({year})" if re.search(r"\d$", label) else f"{label} {year}"
+
+
 def read(question: str, now: dt.datetime, french: bool = False) -> Window | None:
     """The period the question names, None when it names none."""
+    w = _read(question, now, french)
+    return w if w is None or not re.match(r"\w+ \d{1,2} \w+$|\d\d/\d\d", w.label) else replace(w, label=with_year(w.label, w.end, now))
+
+
+def _read(question: str, now: dt.datetime, french: bool) -> Window | None:
     from supagent.knowledge.period import period_window
 
     now = now.replace(second=0, microsecond=0)
+    question = OF_THE.sub(lambda m: OF_THE_SAID[(m.group(1) or m.group(2)).lower()], question or "")      # (0.19.0) "now and the peak of the week": the week, whose last value is now
     q = " ".join(norm((question or "").replace("’", "'")).split())
     midnight = dt.datetime.combine(now.date(), dt.time())
     say = (lambda en, fr: fr if french else en)
@@ -310,12 +328,17 @@ def read(question: str, now: dt.datetime, french: bool = False) -> Window | None
         if start == midnight:
             return Window(start, now, say("today", "aujourd'hui")) if now - start >= dt.timedelta(minutes=30) else \
                 Window(now - dt.timedelta(hours=1), now, say("last hour", "dernière heure"))
+        this = re.search(r"\b(?:this (week|month)|(?:cette (semaine)|ce (mois)))\b(?! (?:last|before|derni|d'avant))", q)      # (0.19.0) not "21/09 to 27/09" on the 24th
+        if this and start <= now < end:
+            return Window(start, now, say(*{"week": ("this week", "cette semaine"), "semaine": ("this week", "cette semaine")}.get(this.group(1) or this.group(2) or this.group(3), ("this month", "ce mois-ci"))))
         label = say("yesterday", "hier") if start == midnight - dt.timedelta(days=1) and (end - start).days == 1 else dated(start, end, french)
         return Window(start, min(end, now), label)
     if TODAY.search(q) and now - midnight >= dt.timedelta(minutes=30):
         return Window(midnight, now, say("today", "aujourd'hui"))
     if NOW.search(q):
         return Window(now - dt.timedelta(hours=1), now, say("last hour", "dernière heure"))
+    if ORDINARILY.search(q):                                                   # "how long does it take normally?": of a month, not of a day that is not over
+        return Window(now - dt.timedelta(days=30), now, say("last 30 days", "30 derniers jours"))
     return None
 
 

@@ -44,6 +44,12 @@ def watching(run_id: int) -> Iterator[None]:
         _LOCAL.control = before
 
 
+def watched() -> int | None:
+    """The learning run this thread works for; None: it works for a person."""
+    control = getattr(_LOCAL, "control", None)
+    return control.run_id if control is not None else None
+
+
 def _status(run_id: int) -> str | None:
     from sqlalchemy import text
     from superset import db

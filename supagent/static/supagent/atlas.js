@@ -145,7 +145,6 @@
     if (d.kinds) counted(d.kinds.reduce(function (sum, k) { return sum + (k.doubt || 0); }, 0)); else $("atlas-tab-names").hidden = false;
     var of = d.type === "kind" ? d.ref : d.type === "value" ? d.kind_ref : "";
     tools.replaceChildren.apply(tools, [el("button", { type: "button", class: "btn small primary", text: "+ Add", onclick: function () { S.atlas.edit.add(of); } }),
-      el("button", { type: "button", class: "btn small", text: "Changed by hand\u2026", onclick: function () { S.atlas.edit.changes(); } }),
       d.questions ? el("button", { type: "button", class: "btn small", text: n(d.questions) + (d.questions > 1 ? " questions" : " question") + " from your corrections", onclick: function () { S.atlas.edit.changes(); } }) : null].filter(Boolean));
   }
   function drawHome(d) {
@@ -160,8 +159,8 @@
         nowBox.appendChild(b);
       });
     } else if (d.panels && d.read === d.panels && !d.lost) nowBox.appendChild(el("span", { class: "atlas-now-h", text: "Nothing unusual on the production dashboards, " + d.period }));
-    if (d.read < d.panels) nowBox.appendChild(el("span", { class: "atlas-some", text: "Reading the production dashboards: " + d.read + " of " + d.panels + " panels" }));
-    else if (d.lost) nowBox.appendChild(el("span", { class: "atlas-some", text: d.lost + " of " + d.panels + " production panels could not be read" + (d.unusual.length ? "" : "; nothing unusual on the others") }));
+    if (d.read < d.panels) nowBox.appendChild(el("span", { class: "atlas-some", text: "Reading the production dashboards: " + d.read + " of " + d.panels + " figures" }));
+    else if (d.lost) nowBox.appendChild(el("span", { class: "atlas-some", text: d.lost + " of " + d.panels + " production figures could not be read" + (d.unusual.length ? "" : "; nothing unusual on the others") }));
     stage.className = "atlas-stage home";
     if (!d.kinds.length) {
       stage.replaceChildren(el("p", { class: "atlas-wait", text: "Nothing to draw yet: refresh the dashboards, then learn the databases (Settings)." }));
@@ -190,18 +189,15 @@
       stage.appendChild(c);
     });
     below.replaceChildren();
-    if (S.atlas.edit && d.can_edit) below.appendChild(el("p", { class: "atlas-some", text: "Something wrong or missing? Open a box, then Edit; or + Add, above." }));
+    if (S.atlas.edit && d.can_edit) below.appendChild(el("p", { class: "atlas-some" }, ["Something wrong or missing? Open a box, then Edit; or + Add, above. ",
+      el("button", { type: "button", class: "atlas-link-btn", text: "Changed by hand\u2026", onclick: function () { S.atlas.edit.changes(); } })]));
     if (d.others.length) below.appendChild(el("p", { class: "atlas-others" }, [el("span", { text: "Also: " })].concat(d.others.map(function (k) {
       return button("atlas-link-btn", k.kind, [k.label + " (" + n(k.total) + ")"]); }))));
     if (d.links.some(function (x) { return x.proof.level === "weak"; })) below.appendChild(el("p", { class: "atlas-some", text: "A dashed line is to confirm: one of its two ends is known by its name only. Open a box to read why." }));
-    below.appendChild(told(d.text));
     draw();
   }
 
   // ------------------------------------------------------------------ one thing
-  function told(text) {
-    return el("details", { class: "atlas-told" }, [el("summary", { text: "As text, what other programs are given (about " + n(Math.round(text.length / 3.2)) + " tokens)" }), el("pre", { text: text })]);
-  }
   var groupN = 0;
   function groupBox(g) {
     var box = el("div", { class: "atlas-box group" }), key = "g:" + (++groupN);      // (two boxes of one kind: read from the data, said by hand)
@@ -356,7 +352,7 @@
     stage.replaceChildren(left, mid, right);
     below.replaceChildren.apply(below, [d.type === "kind" ? values(d) : null, panels(d), d.data && d.data.length ? el("section", { class: "atlas-panels" }, [
       el("h3", { text: "Its data" }), el("div", { class: "atlas-values" }, d.data.map(function (x) { return button("atlas-chip", x.ref, [x.name]); }))]) : null,
-    d.held && d.held.length ? el("p", { class: "atlas-some", text: "Read in: " + d.held.join(", ") + "." }) : null, told(d.text)].filter(Boolean));
+    d.held && d.held.length ? el("p", { class: "atlas-some", text: "Read in: " + d.held.join(", ") + "." }) : null].filter(Boolean));
     draw();
   }
 

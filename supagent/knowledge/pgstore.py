@@ -10,10 +10,8 @@ once and the ranks fused:
   meaning   pgvector: the vectors of the embedding model (embed.model) in an HNSW index; they stay in
             PostgreSQL, not in the memory of every process, however many pieces there are
 
-It holds the searchable pieces (supagent_chunk: dictionary, catalog, learned answers, memories, documents,
-Context, charts and dashboards, MCP tools) with their vectors, the names and values of the data (near
-spellings), each user's chats (found by their owner only) and the routes people confirmed (which tables
-answered which question: the decider's votes for the questions like it).
+It holds the searchable pieces (supagent_chunk: the dictionary, what the team wrote, documents, notes) with their vectors, the
+names and values of the data (near spellings), and each user's chats (found by their owner only).
 
 It is derived from Superset's database and may be wiped at any time: `rebuild()` makes a new version beside
 the one in use and then switches to it, `wipe()` drops the schema. It lives in a schema of its own
@@ -60,7 +58,6 @@ CC_MEANING_SENTENCE = 0.8   # the meaning's weight for a question written as a s
                             # function word: "how do I ...", "what is ..."), where the words alone say less (None: as
                             # CC_WAYS). Measured with a small embedding model (keywords 0.3 best of 0.3-1.0; sentences
                             # the same from 0.5 to 0.8): to measure again with the model in use
-CC_PLACE = 0.015           # "cc": a place lower (search's `lower`) is this much less
 SPELLING_MIN = 0.5         # pg_trgm word similarity of a word (or a name) of the question and a name or a value
                            # (BILLNG ~ BILLING: 0.57)
 NAMES_PER_WORD = 8
@@ -102,7 +99,7 @@ def _split_names(s: str) -> str:
 
 def words(s: str) -> list[str]:
     """The words the store indexes and searches with: names cut, accents out, light stems, no stop words."""
-    from supagent.knowledge.describe import STOP, stem
+    from supagent.knowledge.words import STOP, stem
 
     return [stem(w) for w in _split_names(s).split() if w not in STOP and (len(w) > 1 or w.isdigit())]
 
@@ -125,7 +122,7 @@ IDENTIFIER = re.compile(r"[A-Za-z0-9]+(?:[_\-.:/][A-Za-z0-9]+)+|[a-z]+[A-Z][A-Za
 def spelling_words(question: str) -> list[str]:
     """What of the question is worth a near-spelling search: its names as typed (node_cpu_secnds_total, written
     as the store writes names: node cpu secnds total) and its words of at least 5 letters, no stop words."""
-    from supagent.knowledge.describe import STOP
+    from supagent.knowledge.words import STOP
 
     out = [_split_names(m.group(0)) for m in IDENTIFIER.finditer(question or "")]
     out += [w for w in _split_names(question).split() if len(w) >= 5 and not w.isdigit() and w not in STOP
@@ -293,49 +290,13 @@ def _chunk_rows(model: str | None, prefixes: tuple[str, ...] | None = None) -> I
     def scoped(q: Any) -> Any:
         return q.filter(or_(*[Chunk.ref.like(_like(p), escape="\\") for p in prefixes])) if prefixes else q
 
-    try:
-        from supagent.knowledge.facets import facets_of
-
-        refs = [r for (r,) in scoped(db.session.query(Chunk.ref))]
-        cats = facets_of(refs)
-    except Exception:  # pylint: disable=broad-except   (not classified yet: the pieces alone)
-        db.session.rollback()
-        cats = {}
     for c in scoped(db.session.query(Chunk)).yield_per(500):
         vec = from_bytes(c.vector) if (model and c.vector is not None and c.embed_model == model) else None
-        mine = cats.get(c.ref) or []
-        extra = " ".join(x.split(": ", 1)[1] for x in mine)
         yield {"ref": c.ref, "kind": c.kind or "", "source_id": c.source_id, "database_id": c.database_id,
                "scope": c.scope or "team", "user_id": c.user_id, "title": c.title or "", "body": c.text or "",
-               "terms": terms_text(c.title or "", c.text or "", extra), "meta": {"facets": mine} if mine else None,
-               "hash": (c.content_hash or "") + (_digest(mine)[:8] if mine else ""),
+               "terms": terms_text(c.title or "", c.text or ""), "meta": None,
+               "hash": c.content_hash or "",
                "embedding": vec, "embed_model": model if vec is not None else None}
-
-
-def _tables_of_steps(steps: Any) -> list[str]:
-    """data:<database>:<table> the queries of an answer read (its steps)."""
-    from supagent.knowledge.experience import promql_pattern, sql_pattern
-
-    out = []
-    for s in steps or []:
-        if not isinstance(s, dict):
-            continue
-        args = s.get("arguments") or s.get("args") or {}
-        if isinstance(args, str):
-            try:
-                args = json.loads(args)
-            except ValueError:
-                args = {}
-        dbid = args.get("database_id") if isinstance(args, dict) else None
-        query = (args.get("sql") or args.get("query") or "") if isinstance(args, dict) else ""
-        if not dbid or not query:
-            continue
-        try:
-            names = promql_pattern(query)[1] if s.get("tool") == "promql_query" else sql_pattern(query)[1]
-        except Exception:  # pylint: disable=broad-except
-            names = []
-        out += [f"data:{int(dbid)}:{n}" for n in names]
-    return list(dict.fromkeys(out))
 
 
 def _chat_window() -> dt.datetime:
@@ -356,7 +317,7 @@ def _chat_ids() -> dict[int, dt.datetime]:
 
 def _chat_rows(only: set[int] | None = None) -> Iterator[dict[str, Any]]:
     """Each answer (`only`: of these ids) with its question: found by its owner only."""
-    from supagent.models import Conversation, Message, Route
+    from supagent.models import Conversation, Message
 
     if not settings.get("search.chats") or (only is not None and not only):
         return
@@ -368,8 +329,6 @@ def _chat_rows(only: set[int] | None = None) -> Iterator[dict[str, Any]]:
         for i in range(0, len(ids), 1000):
             convs |= {c for (c,) in db.session.query(Message.conversation_id).filter(Message.id.in_(ids[i:i + 1000]))}
     owners = dict(db.session.query(Conversation.id, Conversation.user_id))
-    routes = {r.message_id: r for r in db.session.query(Route).filter(Route.message_id.isnot(None),
-                                                                      Route.created_at >= since)}
     question: dict[int, str] = {}
     rows = db.session.query(Message).filter(Message.created_at >= since)
     batches = [sorted(convs)[i:i + 500] for i in range(0, len(convs), 500)] if convs is not None else [None]
@@ -383,36 +342,15 @@ def _chat_rows(only: set[int] | None = None) -> Iterator[dict[str, Any]]:
             if (m.role != "assistant" or m.status != "done" or not asked or not (m.content or "").strip()
                     or (only is not None and m.id not in only)):
                 continue
-            r = routes.get(m.id)
-            tables = list((r.used or r.chosen or []) if r is not None else []) or _tables_of_steps(m.steps)
             answer = (m.content or "")[:CHAT_ANSWER_CHARS]
             meta = {"conversation_id": m.conversation_id, "message_id": m.id,
                     "at": (m.created_at or dt.datetime.utcnow()).isoformat(timespec="minutes"),
-                    "feedback": m.feedback, "tables": [t for t in tables if str(t).startswith("data:")]}
+                    "feedback": m.feedback}
             body = f"Q: {asked}\nA: {answer}"
             yield {"ref": f"chat:{m.id}", "kind": "chat", "source_id": None, "database_id": None, "scope": "user",
                    "user_id": owners.get(m.conversation_id), "title": asked[:300], "body": body,
                    "terms": terms_text(asked, answer), "hash": _digest(meta, body, owners.get(m.conversation_id)),
                    "meta": meta, "embedding": None, "embed_model": None}
-
-
-def _route_rows() -> Iterator[dict[str, Any]]:
-    """The routes people confirmed (Helpful, an admin's confirmation, the reply to a question back): which
-    tables answered which question, for every user (the decider's votes; the text is never shown)."""
-    from supagent.governed.gate import CONFIRMED
-    from supagent.models import Route
-
-    for r in db.session.query(Route).filter(Route.signal.in_(CONFIRMED)).order_by(Route.id.desc()).limit(20000):
-        subjects = [s for s in (r.used or r.chosen or []) if str(s).startswith("data:")]
-        moa = r.moa if (r.moa and r.moa_followed) else None           # a route the execution kept to
-        if not (subjects or moa) or not (r.question or "").strip():
-            continue
-        meta = {"tables": subjects, "signal": r.signal, "moa": moa, "moa_admin": bool(moa and r.moa_by == "admin"),
-                "at": (r.signal_at or r.created_at or dt.datetime.utcnow()).isoformat(timespec="minutes")}
-        yield {"ref": f"route:{r.id}", "kind": "route", "source_id": None, "database_id": None, "scope": "team",
-               "user_id": r.user_id, "title": (r.question or "")[:300], "body": r.question or "",
-               "terms": terms_text(r.question or "", ""), "hash": _digest(meta, r.question or "", r.user_id),
-               "meta": meta, "embedding": None, "embed_model": None}
 
 
 def _digest(*parts: Any) -> str:
@@ -500,7 +438,7 @@ SURF_TABLE = "CREATE TABLE {t} (word text PRIMARY KEY, stem text NOT NULL, ndoc 
 def _fill_surface(con: Connection, v: int, counts: Counter, add: bool = False) -> int:
     """The words of the pieces as written, with their stems and how many pieces hold each (`add`: added to the counts,
     a sync: they only grow until the next build, as the store's list of words)."""
-    from supagent.knowledge.describe import stem
+    from supagent.knowledge.words import stem
 
     t = _q(f"surf_{v}")
     rows = [{"word": w, "stem": stem(w), "ndoc": n} for w, n in counts.items()]
@@ -677,7 +615,7 @@ def rebuild(embed: bool = True) -> dict[str, Any]:
         cast = f"halfvec({dims})" if dims else None
         seen: Counter = Counter()
         docs = _insert(con, _q(f"doc_{v}"), DOC_COLUMNS, _surface_of(
-            (r for rows in (_chunk_rows(model if dims else None), _chat_rows(), _route_rows()) for r in rows), seen,
+            (r for rows in (_chunk_rows(model if dims else None), _chat_rows()) for r in rows), seen,
             con, _q(f"name_{v}")), cast)
         n_idents = con.execute(text(f"SELECT count(*) FROM {_q(f'name_{v}')}")).scalar()
         names = _insert(con, _q(f"name_{v}"), NAME_COLUMNS, _name_rows()) + int(n_idents or 0)
@@ -794,8 +732,6 @@ def sync(prefixes: tuple[str, ...] | None = None, chats: bool = True, names: boo
             if prefixes is None or r["ref"].startswith(prefixes):
                 compare(r, True)
         if chats:
-            for r in _route_rows():                      # their vector comes later (embed_pending)
-                compare(r, False)
             ids = _chat_ids()
             last = st.get("synced_at")
             since = (last.astimezone(dt.timezone.utc).replace(tzinfo=None) - dt.timedelta(minutes=10)
@@ -962,19 +898,16 @@ def _who() -> dict[str, Any]:
     """What the current user may see: the learned sources, the databases, their own pieces, the Context pages."""
     from flask import g
 
-    from supagent.knowledge.context import visible_pages
     from supagent.knowledge.curated import sources_of_user
     from supagent.security import group_scopes, visible_databases
 
     return {"uid": getattr(getattr(g, "user", None), "id", None) or -1, "groups": group_scopes() or ["-"],
-            "sources": [s.id for s in sources_of_user()] or [-1], "dbs": sorted(visible_databases()) or [-1],
-            "pages": [f"context:{p.id}#%" for p in visible_pages()] or ["-"]}
+            "sources": [s.id for s in sources_of_user()] or [-1], "dbs": sorted(visible_databases()) or [-1]}
 
 
 PERMITTED = ("(d.source_id IS NULL OR d.source_id = ANY(:sources)) "
              "AND (d.database_id IS NULL OR d.database_id = ANY(:dbs)) "
-             "AND (d.scope = 'team' OR d.user_id = :uid OR d.scope = ANY(:groups)) "
-             "AND (d.kind <> 'context' OR d.ref LIKE ANY(:pages))")
+             "AND (d.scope = 'team' OR d.user_id = :uid OR d.scope = ANY(:groups))")
 
 
 def word_counts(stems: list[str]) -> dict[str, int]:
@@ -1028,15 +961,11 @@ def side_by_side(pairs: list[tuple[str, str]]) -> set[tuple[str, str]]:
     return {(r.a, r.b) for r in rows}
 
 
-def _kinds_sql(kinds: tuple[str, ...] | None, skip: tuple[str, ...]) -> tuple[str, dict[str, Any]]:
-    sql, params = "", {}
-    if kinds:
-        sql += " AND d.kind = ANY(:kinds)"
-        params["kinds"] = list(kinds)
-    if skip:
-        sql += " AND NOT (d.kind = ANY(:skip))"
-        params["skip"] = list(skip)
-    return sql, params
+def _kinds_sql(kinds: tuple[str, ...] | None) -> tuple[str, dict[str, Any]]:
+    """The pieces of these kinds (search.KINDS: the chats are only searched by chats())."""
+    from supagent.knowledge.search import KINDS
+
+    return " AND d.kind = ANY(:kinds)", {"kinds": list(kinds or KINDS)}
 
 
 def _by_words(con: Connection, v: int, st: dict[str, Any], query: str, where: str,
@@ -1157,23 +1086,19 @@ MEANING_READ = True        # the meaning of the query as read (its misspelled wo
 #                            measured +2 to +4 points on misspelled queries, the same on the others
 
 
-def search(query: str, k: int, kinds: tuple[str, ...] | None = None, lower: dict[str, int] | None = None,
-           skip: tuple[str, ...] = (), n: int | None = None, words_query: str | None = None) -> list[dict[str, Any]]:
+def search(query: str, k: int, kinds: tuple[str, ...] | None = None, n: int | None = None, words_query: str | None = None) -> list[dict[str, Any]]:
     """As search.search: the pieces for a query, best first, each with how it was found ("via": words,
     meaning, spelling) and its rank in each way ("ranks"). `n`: the pieces each way gives (CANDIDATES; more
     to list every piece found, the Data dictionary's search). `words_query`: the query as its words are read
     (spelling.py: a misspelled word read as the knowledge spells it), for the search by words and by meaning; the
     near spellings of names take the query as typed."""
-    from supagent.knowledge.search import _superset_allowed
-
     st = state()
     e = engine()
     if not st or e is None:
         raise StoreError("no store")
     v = int(st["version"])
-    lower = lower or {}
     who = _who()
-    kind_sql, kind_params = _kinds_sql(kinds, tuple(skip) + ("chat", "route"))
+    kind_sql, kind_params = _kinds_sql(kinds)
     where = PERMITTED + kind_sql
     params = {**who, **kind_params}
     found: dict[str, list[tuple[int, float]]] = {}
@@ -1224,21 +1149,12 @@ def search(query: str, k: int, kinds: tuple[str, ...] | None = None, lower: dict
             if fusion == "cc":
                 scores[i] = scores.get(i, 0.0) + weights.get(way, 0.0) * scaled.get(i, 0.0)
             else:
-                scores[i] = scores.get(i, 0.0) + WAYS[way] / (RRF + rank + lower.get(r.kind or "", 0))
+                scores[i] = scores.get(i, 0.0) + WAYS[way] / (RRF + rank)
             ranks.setdefault(i, {})[way] = rank
-    if fusion == "cc":                                    # a kind counted as found places lower
-        for i in scores:
-            places = lower.get(rows[i].kind or "", 0) if i in rows else 0
-            scores[i] -= CC_PLACE * places
     cos = dict(found.get("meaning") or [])
     out = []
     for i, score in sorted(scores.items(), key=lambda x: -x[1]):
         r = rows[i]
-        if r.kind in ("chart", "dashboard"):
-            from supagent.models import Chunk
-
-            if not _superset_allowed(Chunk(ref=r.ref, kind=r.kind)):
-                continue
         via = [w for w in ("words", "meaning", "spelling") if w in ranks[i]]
         out.append({"ref": r.ref, "kind": r.kind, "title": r.title, "text": r.body, "score": round(score, 4),
                     "via": " and ".join(via), "ranks": ranks[i], "cos": round(cos[i], 4) if i in cos else None,
@@ -1250,7 +1166,7 @@ def search(query: str, k: int, kinds: tuple[str, ...] | None = None, lower: dict
 
 def _sentence(query: str) -> bool:
     """A question written as a sentence (not a list of keywords, not a name): 3 words or more, one a function word."""
-    from supagent.knowledge.describe import STOP
+    from supagent.knowledge.words import STOP
 
     ws = re.findall(r"[^\W\d_]+", (query or "").lower())
     return len(ws) >= 3 and any(w in STOP for w in ws) and not IDENTIFIER.search(query or "")
@@ -1270,94 +1186,6 @@ def _scaled(way: str, got: list[tuple[int, float]]) -> dict[int, float]:
         span = max(top - VECTOR_FLOOR, 1e-6)
         return {i: min(1.0, max(0.0, (s - VECTOR_FLOOR) / span)) for i, s in got}
     return {i: min(1.0, max(0.0, s)) for i, s in got}
-
-
-def neighbors(question: str, user_id: int | None, k: int = 20) -> dict[str, float]:
-    """The tables of the confirmed routes of questions like this one (everyone's) and of the user's own
-    earlier answers (not the ones marked Not helpful): {data:<database>:<table>: vote in 0..1}, each
-    question counting as close as it is (meaning, else words)."""
-    st = state()
-    e = engine()
-    if not st or e is None or not settings.get("search.chats"):
-        return {}
-    v = int(st["version"])
-    doc = _q(f"doc_{v}")
-    uid = user_id or -1
-    mine = "(d.kind = 'route' OR (d.kind = 'chat' AND d.user_id = :uid AND coalesce((d.meta->>'feedback')::int, 0) >= 0))"
-    close: dict[int, float] = {}
-    meta: dict[int, Any] = {}
-    with e.connect() as con:
-        try:
-            from supagent.knowledge import embeddings as E
-
-            if st.get("dims") and E.enabled():
-                qv = query_vector(question)
-                for r in con.execute(text(
-                        f"SELECT d.id, d.kind, d.meta, 1 - (d.embedding <=> CAST(:qv AS halfvec({int(st['dims'])}))) AS s "
-                        f"FROM {doc} d WHERE d.embedding IS NOT NULL AND {mine} "
-                        f"ORDER BY d.embedding <=> CAST(:qv AS halfvec({int(st['dims'])})) LIMIT :n"),
-                        {"qv": _vec_text(qv), "uid": uid, "n": k}).all():
-                    close[r.id] = float(r.s)
-                    meta[r.id] = (r.kind, r.meta)
-        except Exception as ex:  # pylint: disable=broad-except
-            log.warning("supagent store: neighbours by meaning: %s", str(ex)[:300])
-        if not close:
-            q = " | ".join(re.sub(r"[^a-z0-9]", "", w) for w in dict.fromkeys(words(question)) if w)
-            if q:
-                for r in con.execute(text(
-                        f"SELECT d.id, d.kind, d.meta, ts_rank_cd(to_tsvector('simple', d.terms), q, 1) AS s "
-                        f"FROM {doc} d, to_tsquery('simple', :q) q WHERE to_tsvector('simple', d.terms) @@ q "
-                        f"AND {mine} ORDER BY s DESC LIMIT :n"), {"q": q, "uid": uid, "n": k}).all():
-                    close[r.id] = min(1.0, float(r.s))
-                    meta[r.id] = (r.kind, r.meta)
-    votes: dict[str, float] = {}
-    for i, s in close.items():
-        if s < NEIGHBOR_MIN:
-            continue
-        kind, m = meta[i]
-        m = m if isinstance(m, dict) else json.loads(m or "{}")
-        weight = s * (1.0 if kind == "route" else OWN_CHAT)
-        for t in m.get("tables") or []:
-            votes[t] = votes.get(t, 0.0) + weight
-    top = max(votes.values(), default=0.0)
-    return {t: round(w / top, 4) for t, w in votes.items()} if top else {}
-
-
-def route_examples(question: str, k: int = 6) -> list[dict[str, Any]]:
-    """The router's examples: the routes people confirmed (and the execution kept to) of the questions most like
-    this one, closest first: [{question, route, similarity, admin}], by meaning ([] without vectors: the router
-    compares the words itself)."""
-    st = state()
-    e = engine()
-    if not st or e is None or not settings.get("search.chats"):
-        return []
-    doc = _q(f"doc_{int(st['version'])}")
-    where = "d.kind = 'route' AND (d.meta->>'moa') IS NOT NULL"
-    out: list[dict[str, Any]] = []
-    with e.connect() as con:
-        try:
-            from supagent.knowledge import embeddings as E
-
-            if st.get("dims") and E.enabled():
-                qv = query_vector(question)
-                rows = con.execute(text(
-                    f"SELECT d.title, d.meta, 1 - (d.embedding <=> CAST(:qv AS halfvec({int(st['dims'])}))) AS s "
-                    f"FROM {doc} d WHERE d.embedding IS NOT NULL AND {where} "
-                    f"ORDER BY d.embedding <=> CAST(:qv AS halfvec({int(st['dims'])})) LIMIT :n"),
-                    {"qv": _vec_text(qv), "n": k}).all()
-                out = [{"question": r.title, "similarity": round(float(r.s), 3), **_route_meta(r.meta)} for r in rows]
-        except Exception as ex:  # pylint: disable=broad-except   (the router's words instead)
-            log.warning("supagent store: route examples by meaning: %s", str(ex)[:300])
-    return [x for x in out if x.get("route")]
-
-
-def _route_meta(meta: Any) -> dict[str, Any]:
-    m = meta if isinstance(meta, dict) else json.loads(meta or "{}")
-    return {"route": m.get("moa"), "admin": bool(m.get("moa_admin"))}     # an admin set this route (not the answer)
-
-
-NEIGHBOR_MIN = 0.72         # a question at least this close (cosine) votes for the tables it was answered from
-OWN_CHAT = 0.5              # the user's own earlier answer (not confirmed) counts half a confirmed route
 
 
 def chats(query: str, user_id: int, k: int = 8, days: int | None = None,

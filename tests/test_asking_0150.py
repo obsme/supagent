@@ -13,8 +13,17 @@ from tests.test_light_mode import NOW, Said, Talk, _ask, light  # noqa: F401
 DAY = dt.timedelta(days=1)
 
 
-def form(**args):
-    return {"content": "", "tool_calls": [{"id": "c1", "type": "function", "function": {"name": "ask_data", "arguments": json.dumps(args)}}]}
+def form(asks="figures", by="", name="", **args):
+    """One figure, in the one form of 0.19.0 (light.form)."""
+    whole = {"asks": asks, "figures": [{"name": name, "field": "", "only": [], **args}], "by": by}
+    return {"content": "", "tool_calls": [{"id": "c1", "type": "function", "function": {"name": "ask_figures", "arguments": json.dumps(whole)}}]}
+
+
+def fill(llm, q, some, defined=()):
+    """([(measure, its source)], the plan, what no source holds) of the form the LLM filled in; None: nothing fits."""
+    from supagent.light import several
+
+    return several.fill(llm, q, some, [], list(defined), "last 24 hours", [])
 
 
 @pytest.fixture()
@@ -24,7 +33,7 @@ def data(light, monkeypatch):  # noqa: F811
     from superset.extensions import db
     from superset.models.core import Database
 
-    from supagent import tools
+    from supagent import sources as tools
     from supagent.light import agent as A
     from supagent.light import asking, finder
     from supagent.models import Entry, KObject, Known, Source
@@ -105,8 +114,10 @@ def test_the_teams_definitions_go_with_the_question(data):
     q = "failure rate of the robots"
     some = asking.definitions(finder.words_of(q))
     assert some and "STATUS = FAILED" in some[0]
-    text = asking.message(q, cards_of(q, data), some, "last 24 hours")
-    assert text.index("SOURCES") < text.index("DEFINITIONS OF THE TEAM") < text.index("QUESTION: failure rate") and "ITS PERIOD: last 24 hours" in text
+    llm = Talk(form(source="S1", calculate="count"))
+    fill(llm, q, cards_of(q, data), some)
+    text = llm.asked[0][0][1]["content"]
+    assert text.index("SOURCES") < text.index("DEFINITIONS OF THE TEAM") < text.index("QUESTION: failure rate") and "ITS DATES (read by the program): last 24 hours" in text
     assert not asking.definitions(["zebra"])
     # one word is enough for a rule on a field of the source; the word it is split by is not what is asked
     some = cards_of("failure per zone", data)
@@ -130,42 +141,23 @@ def test_a_wrong_form_is_refused_with_what_is_right(data, args, said):
 
 
 def test_a_form_is_kept_as_the_source_writes_it(data):
-    from supagent.light import asking
-
     some = cards_of("failed runs of the robots", data)
-    got = asking.checked({"source": "s1", "calculate": "count", "only": ["status = failed|success", "zone != north", "RUN_ID=zz9"], "by": "robot", "period": " yesterday "}, some)
-    assert got["measure"] == [data.index.id, ["ROBOT"], {"agg": "count", "only": [["STATUS", "=", ["FAILED", "SUCCESS"]], ["ZONE", "!=", ["NORTH"]], ["RUN_ID", "=", ["zz9"]]], "part": []}]
-    assert got["period"] == "yesterday"
-    got = asking.checked({"source": "S1", "calculate": "p95", "field": "parcel-runs.duration_s", "by": "none"}, some)
-    assert got["measure"][0] == data.fields["DURATION_S"].id and got["measure"][1] == []
-    got = asking.checked({"source": "S1", "calculate": "count", "only": "ZONE=SOUTH", "part": ["STATUS=FAILED"]}, some, ["robots"])      # a part is a share; "per robot" is never lost
-    assert got["measure"][1:] == [["ROBOT"], {"agg": "share", "only": [["ZONE", "=", ["SOUTH"]]], "part": [["STATUS", "=", ["FAILED"]]]}]
-    assert asking.checked({"source": "S1", "calculate": "count"}, some, ["colour"])["measure"][1] == ["colour"]      # said by the figure: it has none
-    stops = cards_of("stops of the conveyors", data)
-    with pytest.raises(asking.Wrong, match="distinct is for an index"):
-        asking.checked({"source": "S1", "calculate": "distinct"}, stops)
-
-
-def test_a_wrong_form_is_said_once_then_the_question_is_left(data):
-    from supagent.light import asking
-
-    some = cards_of("failed runs of the robots", data)
-    llm = Talk(form(source="S1", calculate="count", by="COLOUR"), form(source="S1", calculate="count", by="ROBOT"))
-    got = asking.plan(llm, "q", some, [], "last 24 hours")
-    assert got[0]["measure"][1] == ["ROBOT"] and "S1 has no field COLOUR" in llm.asked[1][0][-1]["content"] and llm.asked[0][1]["tool_choice"] == "required"
-    assert asking.plan(Talk({"content": "no idea"}, {"content": "still none"}), "q", some, [], "x") == []
-    assert asking.plan(Talk(form(source="none", calculate="count")), "q", some, [], "x") == []
-    text = {"content": 'Here: {"source": "S1", "calculate": "count"} and {broken}'}       # a form written as text
-    assert asking.plan(Talk(text), "q", some, [], "x")[0]["measure"][0] == data.index.id
+    llm = Talk(form(source="S1", calculate="count", only=["COLOUR=RED"]), form(source="S1", calculate="count", by="ROBOT"))
+    got = fill(llm, "q", some)
+    assert got[0][0][0][1] == ["ROBOT"] and "S1 has no field COLOUR" in llm.asked[1][0][-1]["content"]
+    assert fill(Talk({"content": "no idea"}, {"content": "still none"}), "q", some) is None
+    assert fill(Talk(form(source="none", calculate="count")), "q", some) is None
+    text = {"content": 'Here: {"asks": "figures", "figures": [{"source": "S1", "calculate": "count"}], "by": ""} and {broken}'}       # a form written as text
+    assert fill(Talk(text), "q", some)[0][0][0][0] == data.index.id
     bad = {"content": "", "tool_calls": [{"function": {"arguments": "{not json"}}]}
-    assert asking.plan(Talk(bad, form(source="S1", calculate="count")), "q", some, [], "x")
+    assert fill(Talk(bad, form(source="S1", calculate="count")), "q", some)
 
 
 # ---- the whole question
 def test_who_failed_the_most_is_read_from_the_index_and_compared(data, monkeypatch):
     llm = Talk(form(source="S1", calculate="count", only=["STATUS=FAILED"], by="ROBOT"))
     answer, trace, agent = _ask(monkeypatch, "which robot had the most failed runs?", llm)
-    assert "**robot-3** is first: **216** (usually 72)" in answer and "| robot-3 | 216 | 72 | **+200%** |" in answer and "| robot-1 | 24 | 24 |  |" in answer
+    assert "**robot-3** has the most failed runs: **216** (usually 72)" in answer and "| robot-3 | 216 | 72 | **+200%** |" in answer and "| robot-1 | 24 | 24 |  |" in answer
     assert agent.calls == 1 and "asking lab" in answer and "last 24 hours" in answer                      # one call, the figures are the code's
     step = next(t for t in trace if t["tool"] == "plan")
     assert step["args"]["sources"] == ["parcel-runs"] and "28,800 documents" in " ".join(next(t for t in trace if t.get("queries"))["queries"])
@@ -176,7 +168,7 @@ def test_who_failed_the_most_is_read_from_the_index_and_compared(data, monkeypat
     answer, _t, agent = _ask(monkeypatch, "only for robot-2", quiet, earlier=[Said(trace)])
     assert "**48**" in answer and "ROBOT = robot-2" in answer and agent.calls == 0
     answer, _t, agent = _ask(monkeypatch, "why?", quiet, earlier=[Said(trace)])
-    assert "by ERROR_CATEGORY" in answer and "| BATTERY |" in answer and "| JAM |" in answer and agent.calls == 0
+    assert "by ERROR_CATEGORY" in answer and "BATTERY" in answer and "JAM" in answer and "**+100%**" in answer and agent.calls == 0
 
 
 def test_a_rate_keeps_what_is_counted_apart_from_what_it_is_a_part_of(data, monkeypatch):
@@ -190,9 +182,9 @@ def test_one_figure_and_a_level_and_the_lowest(data, monkeypatch):
     answer, _t, _a = _ask(monkeypatch, "how long did the robot runs take on average?", Talk(form(source="S1", calculate="average", field="DURATION_S")))
     assert "**104.5 s**, usually 104.5 s" in answer and "|" not in answer.split("Source")[0]
     answer, _t, _a = _ask(monkeypatch, "which robot had the least failed runs?", Talk(form(source="S1", calculate="count", only=["STATUS=FAILED"], by="ROBOT")))
-    assert "**robot-1** is the lowest: **24**" in answer and " ORDER BY v ASC" in data.asked[-1]
+    assert "**robot-1** has the fewest failed runs: **24**" in answer and " ORDER BY v ASC" in data.asked[-1]
     answer, _t, _a = _ask(monkeypatch, "quel robot a le plus de runs failed hier ?", Talk(form(source="S1", calculate="count", only=["STATUS=FAILED"], by="ROBOT")))
-    assert "est en tête" in answer and "d'habitude" in answer.lower() and "| Nom | Valeur |" in answer
+    assert "a le plus de runs failed" in answer and "d'habitude" in answer.lower() and "| Robot | Runs failed |" in answer
 
 
 def test_no_source_no_llm_or_no_permission_falls_back_to_what_was_said_before(data, monkeypatch):
@@ -232,20 +224,20 @@ class Prom:
         pass
 
 
-@pytest.mark.parametrize("args, expr, title", [
+@pytest.mark.parametrize("args, expr, title, first", [
     ({"calculate": "share", "part": ["cause=jam"], "by": "belt"},
      '100 * (sum by (belt) (increase(conveyor_stops_total{cause="jam"}[86400s])) or 0 * sum by (belt) (increase(conveyor_stops_total[86400s]))) / sum by (belt) (increase(conveyor_stops_total[86400s]))',
-     "conveyor_stops_total, share of cause = jam by belt"),
-    ({"calculate": "count", "only": ["cause=jam|manual", "belt!=B2"], "by": "belt"}, 'sum by (belt) (increase(conveyor_stops_total{cause=~"jam|manual", belt!="B2"}[86400s]))',
-     "conveyor_stops_total, total over the period where cause = jam or manual and belt is not B2 by belt"),
-    ({"calculate": "per_second", "by": "belt"}, "sum by (belt) (rate(conveyor_stops_total[", "conveyor_stops_total, per second by belt")])
-def test_a_metric_is_asked_in_promql_by_the_same_form(data, monkeypatch, args, expr, title):
-    from supagent import tools
+     "conveyor_stops_total, share of cause = jam by belt", "**B1** has the highest jam conveyor stops, part of all: **25%**"),
+    ({"calculate": "count", "only": ["cause=jam|manual", "belt!=B2"], "by": "belt"}, 'sum by (belt) (increase(conveyor_stops_total{belt!="B2"}[86400s]))',      # (both causes there are: no condition)
+     "conveyor_stops_total, total over the period where belt is not B2 by belt", "**B1** has the most conveyor stops: **25**"),
+    ({"calculate": "per_second", "by": "belt"}, "sum by (belt) (rate(conveyor_stops_total[", "conveyor_stops_total, per second by belt", "**B1** has the highest conveyor stops per second: **25 per second**")])
+def test_a_metric_is_asked_in_promql_by_the_same_form(data, monkeypatch, args, expr, title, first):
+    from supagent import sources as tools
 
     prom = Prom()
     monkeypatch.setattr(tools, "_promagg_connection", lambda d: prom)
     answer, _t, _a = _ask(monkeypatch, "stops of the conveyors by belt", Talk(form(source="S1", **args)))
-    assert prom.asked[0].startswith(expr) and title in answer and "**B1** is first" in answer
+    assert prom.asked[0].startswith(expr) and title in answer and answer.startswith(first), answer
 
 
 # ---- explained before it runs
@@ -257,7 +249,7 @@ def test_osagg_says_what_it_would_do_and_documents_are_never_brought_back(ctx, m
 
     from superset import security_manager
 
-    from supagent import tools
+    from supagent import sources as tools
     from supagent.light import asking
 
     ran = []
@@ -308,7 +300,7 @@ def test_a_long_list_says_what_is_in_the_table_and_what_is_not(ctx):
     r = Reading(system="metric", board="", board_title="lab", title="node_load5 by node", lines=[Line(f"srv-{i:03}", value=float(i), usual=float(i), change=0.0, verdict="normal") for i in range(40)], more=160)
     r.lines[3].verdict, r.lines[3].change = "high", 50.0
     text = say.asked([r], w, False)
-    assert "**srv-039** is first" in text and "28 more are in *All the figures read*" in text and "160 others were read and are not listed" in text and "**Unusual**: srv-003 (+50%)." in text
+    assert "**srv-039** has the highest value" in text and "28 more in the details." in text and "160 others were read, neither unusual nor among the first." in text and "**Unusual**: srv-003 (+50%)." in text
     assert "node_load5 by node, last 24 hours:" in text                                       # a metric's name keeps its letters
     r.lines[3].verdict = "normal"
     assert "Nothing unusual among them." in say.asked([r], w, False) and "Rien d’inhabituel" in say.asked([r], w, True)
@@ -344,7 +336,7 @@ def test_none_of_them_is_a_zero_against_its_usual_and_an_osagg_that_explains_not
     answer, _t, _a = _ask(monkeypatch, "how many robot runs failed?", Talk(form(source="S1", calculate="count", only=["STATUS=FAILED"])))
     assert "**0**, usually 144" in answer and "-100%" in answer
     answer, _t, _a = _ask(monkeypatch, "which robot had the most failed runs?", Talk(form(source="S1", calculate="count", only=["STATUS=FAILED"], by="ROBOT")))
-    assert "| robot-3 | 0 | 72 |" in answer and "is first" not in answer and "None in this period" in answer
+    assert "| robot-3 | 0 | 72 |" in answer and "has the" not in answer and "None in this period" in answer
 
 
 def test_a_query_that_would_bring_the_documents_back_is_not_run(data, monkeypatch):
@@ -374,9 +366,9 @@ def test_two_with_the_same_figure_are_both_first(ctx):
 
     w = Window(NOW - DAY, NOW, "last 24 hours")
     r = Reading(system="field", board="", board_title="lab", title="documents in runs by CAUSE", lines=[Line("DATA", value=3.0), Line("MEMORY", value=3.0), Line("INFRA", value=2.0)])
-    assert say.asked([r], w, False).startswith("**DATA**, **MEMORY** are first: **3** each.") and "sont en tête: **3** chacun." in say.asked([r], w, True)
+    assert say.asked([r], w, False).startswith("**DATA**, **MEMORY** have the highest value: **3** each.") and "sont en tête pour la valeur: **3** chacun." in say.asked([r], w, True)
     r.lines += [Line(f"C{i}", value=3.0) for i in range(3)]
-    assert "(+2) are first" in say.asked([r], w, False)
+    assert "and 2 more have the highest value" in say.asked([r], w, False)
 
 
 # ---- found by the review before it was sent
@@ -399,7 +391,7 @@ def test_a_short_only_for_is_of_the_last_answer_a_whole_question_is_not(ctx, q, 
 @pytest.fixture()
 def daily(data, monkeypatch):
     """The same runs with a date and no hour, asked at 14:00: today has half of its records."""
-    from supagent import agent as classic
+    from supagent import common as classic
 
     data.now = dt.datetime(2026, 9, 24, 14)
     data.con.execute("DELETE FROM \"parcel-runs\" WHERE \"STARTED_AT\" >= TIMESTAMP '2026-09-24 14:00:00'")
@@ -468,13 +460,13 @@ def test_a_rule_left_out_of_the_form_is_asked_once(data):
     rules = ["- Rule: the test zone: Runs of the test zone are never counted (ZONE = 'NORTH')."]
     bare = {"source": "S1", "calculate": "share", "part": ["STATUS=FAILED"], "by": "ROBOT"}
     llm = Talk(form(**bare), form(**bare, only=["ZONE!=NORTH"]))
-    got = asking.plan(llm, q, some, rules, "last 24 hours")
-    assert got[0]["measure"][2]["only"] == [["ZONE", "!=", ["NORTH"]]] and "Runs of the test zone are never counted" in llm.asked[1][0][-1]["content"]
-    assert asking.plan(Talk(form(**bare), form(**bare)), q, some, rules, "x")[0]["measure"][2]["only"] == []             # it does not apply: as it was
-    assert asking.plan(Talk(form(**bare), form(source="none", calculate="count")), q, some, rules, "x")[0]["measure"][1] == ["ROBOT"]
-    assert asking.plan(Talk(form(**bare), form(source="S7", calculate="count")), q, some, rules, "x")[0]["measure"][1] == ["ROBOT"]      # a wrong second form: the first one
-    assert asking.plan(Talk(form(**bare), RuntimeError("away")), q, some, rules, "x")[0]["measure"][1] == ["ROBOT"]       # the second call fails: the first form
+    first = lambda *turns: fill(Talk(*turns), q, some, rules)[0][0][0]  # noqa: E731
+    assert fill(llm, q, some, rules)[0][0][0][2]["only"] == [["ZONE", "!=", ["NORTH"]]] and "Runs of the test zone are never counted" in llm.asked[1][0][-1]["content"]
+    assert first(form(**bare), form(**bare))[2]["only"] == []             # it does not apply: as it was
+    assert first(form(**bare), form(source="none", calculate="count"))[1] == ["ROBOT"]
+    assert first(form(**bare), form(source="S7", calculate="count"))[1] == ["ROBOT"]      # a wrong second form: the first one
+    assert first(form(**bare), RuntimeError("away"))[1] == ["ROBOT"]       # the second call fails: the first form
     with pytest.raises(RuntimeError):
-        asking.plan(Talk(RuntimeError("away")), q, some, rules, "x")
+        first(RuntimeError("away"))
     llm = Talk(form(**bare, only=["ZONE=SOUTH"]))
-    assert asking.plan(llm, q, some, rules, "x") and len(llm.asked) == 1                                                 # its field is said: one call
+    assert fill(llm, q, some, rules) and len(llm.asked) == 1                                                 # its field is said: one call

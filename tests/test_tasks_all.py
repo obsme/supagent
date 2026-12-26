@@ -32,41 +32,6 @@ def _spy(monkeypatch, path, result=None, boom=None):
     return calls
 
 
-def test_each_task_calls_its_work_once(T, monkeypatch):
-    from supagent import dashlist  # noqa: F401
-    from supagent.knowledge import autocatalog, context, docs, experience, index, learner, memory, overview, triage  # noqa: F401
-
-    K = "supagent.knowledge."
-    learn = _spy(monkeypatch, K + "learner.run_learning", {"status": "done"})
-    assert T.learn_task("test", ["A"]) == {"status": "done"} and learn == [((), {"reason": "test", "databases": ["A"]})]
-    sort = _spy(monkeypatch, K + "learner.run_classification", {"status": "done"})
-    assert T.classify_task("test", 3) == {"status": "done"} and sort[0][1] == {"reason": "test", "minutes": 3}
-    page = _spy(monkeypatch, K + "context.build_then_classify", {"status": "done"})
-    assert T.context_task("test") == {"status": "done"} and len(page) == 1
-    mem = _spy(monkeypatch, K + "memory.learn_from_message")
-    T.remember_task(7)
-    assert mem == [((7,), {})]
-    good, cat = _spy(monkeypatch, K + "experience.learn_from_helpful", 5), _spy(monkeypatch, K + "autocatalog.run")
-    synced, few = _spy(monkeypatch, K + "index.sync", [1]), _spy(monkeypatch, K + "index.embed_few")
-    T.helpful_task(8)
-    T.catalog_task()
-    assert good == [((8,), {})] and synced[0][0] == (("recipe:",),) and few[0][0] == ([1],) and len(cat) == 2
-    d, tri, dash = _spy(monkeypatch, K + "overview.draft"), _spy(monkeypatch, K + "triage.run_sort"), _spy(monkeypatch, "supagent.dashlist.run_job")
-    T.overview_task(), T.triage_task("test"), T.dash_task("grafana", "pages", ["u1"])
-    assert len(d) == 1 and tri == [(("test",), {})] and dash == [(("grafana", "pages", ["u1"]), {})]
-    taken = _spy(monkeypatch, "supagent.runner.run_answer", False)
-    T.answer_task(9)
-    T._take_over(10)
-    assert taken == [((9,), {}), ((10,), {"taking_over": True})]
-
-
-def test_an_answer_not_worth_learning_is_not_put_in_the_index(T, monkeypatch):
-    _spy(monkeypatch, "supagent.knowledge.experience.learn_from_helpful", None)
-    synced = _spy(monkeypatch, "supagent.knowledge.index.sync")
-    T.learn_helpful(3)
-    assert synced == []
-
-
 def test_a_document_is_read_then_indexed_and_a_deleted_one_is_left(T, monkeypatch):
     from superset.extensions import db
 
@@ -84,7 +49,7 @@ def test_a_document_is_read_then_indexed_and_a_deleted_one_is_left(T, monkeypatc
     db.session.commit()
 
 
-STEPS = {"purge": "supagent.workers.purge", "uses": "supagent.knowledge.ranking.purge", "backup": "supagent.knowledge.backup.due", "gate": "supagent.governed.gate.learn",
+STEPS = {"purge": "supagent.workers.purge", "backup": "supagent.knowledge.backup.due",
          "store": "supagent.knowledge.pgstore.maintain"}
 
 
@@ -95,25 +60,9 @@ def test_the_hourly_tick_goes_on_when_a_step_breaks(T, monkeypatch, broken):
     prune = _spy(monkeypatch, "supagent.knowledge.backup.prune")
     learned = _spy(monkeypatch, "supagent.knowledge.learner.run_learning")
     _spy(monkeypatch, "supagent.knowledge.learner.due_today", True)
-    built = _spy(monkeypatch, "supagent.knowledge.context.build_then_classify")
-    _spy(monkeypatch, "supagent.knowledge.context.context_due", True)
-    monkeypatch.setattr("supagent.light.learning.essential", lambda: True)
     T.learn_tick()
     assert learned == [((), {"reason": "schedule"})] and all(len(c) == 1 for c in calls.values()), {k: len(c) for k, c in calls.items()}
-    assert len(prune) == (0 if broken in ("backup", "all") else 1) and built == []                    # (light: no Context at night)
-
-
-def test_the_hourly_tick_of_the_full_agent(T, monkeypatch):
-    for p in STEPS.values():
-        _spy(monkeypatch, p, True)
-    saved, learned = _spy(monkeypatch, "supagent.knowledge.backup.run_backup"), _spy(monkeypatch, "supagent.knowledge.learner.run_learning")
-    _spy(monkeypatch, "supagent.knowledge.learner.due_today", False)
-    due, index = _spy(monkeypatch, "supagent.knowledge.docs.refresh_due", []), _spy(monkeypatch, "supagent.knowledge.index.index_knowledge")
-    built = _spy(monkeypatch, "supagent.knowledge.context.build_then_classify")
-    _spy(monkeypatch, "supagent.knowledge.context.context_due", True)
-    monkeypatch.setattr("supagent.light.learning.essential", lambda: False)
-    T.learn_tick()
-    assert saved == [((), {"reason": "schedule"})] and not learned and len(due) == len(index) == 1 and built == [((), {"reason": "schedule"})]
+    assert len(prune) == (0 if broken in ("backup", "all") else 1)
 
 
 def test_the_reports_due_are_each_run_on_their_own(T, monkeypatch):
@@ -165,34 +114,6 @@ def test_is_a_worker_alive(T, monkeypatch):
     assert len(asked) == 3
 
 
-WAYS = [("dispatch_learning", ("test", ["A"]), "learn_task"), ("dispatch_classification", ("test", 2), "classify_task"), ("dispatch_context", ("test",), "context_task"),
-        ("dispatch_memory", (4,), "remember_task"), ("dispatch_helpful", (4,), "helpful_task"), ("dispatch_catalog", (), "catalog_task"), ("dispatch_dash", ("osd", "list"), "dash_task"),
-        ("dispatch_overview", (), "overview_task"), ("dispatch_triage", ("test",), "triage_task"), ("dispatch_doc", (987654,), "doc_task")]
-
-
-@pytest.mark.parametrize("name,args,task", WAYS)
-def test_what_a_page_starts_goes_to_a_worker_or_runs_here(T, monkeypatch, name, args, task):
-    from supagent import settings
-
-    work = [_spy(monkeypatch, p) for p in ("supagent.knowledge.learner.run_learning", "supagent.knowledge.learner.run_classification", "supagent.knowledge.context.build_then_classify",
-                                           "supagent.knowledge.memory.learn_from_message", "supagent.knowledge.experience.learn_from_helpful", "supagent.knowledge.autocatalog.run",
-                                           "supagent.dashlist.run_job", "supagent.knowledge.overview.draft", "supagent.knowledge.triage.run_sort")]
-    here = []
-    monkeypatch.setattr(T, "_in_thread", lambda fn, *a, **k: here.append(fn(*a)))
-    sent = []
-    settings.set_value("agent.executor", "celery")
-    try:
-        monkeypatch.setattr(getattr(T, task), "apply_async", lambda args, **k: sent.append(args))
-        assert getattr(T, name)(*args) == "celery" and len(sent) == 1 and not here
-        monkeypatch.setattr(getattr(T, task), "apply_async", lambda args, **k: (_ for _ in ()).throw(OSError("the broker refused")))
-        assert getattr(T, name)(*args) == "thread" and len(here) == 1                 # the broker is down: done here, not lost
-        assert sum(map(len, work)) == (0 if name == "dispatch_doc" else 1)
-        settings.set_value("agent.executor", "thread")
-        assert getattr(T, name)(*args) == "thread" and len(here) == 2
-    finally:
-        settings.set_value("agent.executor", None)
-
-
 def test_a_backup_and_a_restore_are_made_by_this_server(T, monkeypatch):
     monkeypatch.setattr(T, "_in_thread", lambda fn, *a, **k: fn(*a))
     saved, back = _spy(monkeypatch, "supagent.knowledge.backup.run_backup"), _spy(monkeypatch, "supagent.knowledge.backup.run_restore")
@@ -234,7 +155,6 @@ def test_work_in_a_thread_has_the_application_and_waits_its_turn(ctx):
     from flask import current_app
 
     from supagent import tasks
-    from supagent.llm import background  # noqa: F401
 
     done, seen = threading.Event(), []
 
@@ -242,8 +162,8 @@ def test_work_in_a_thread_has_the_application_and_waits_its_turn(ctx):
         seen.append((x, current_app.name, threading.current_thread().name, dt.datetime.now()))
         done.set()
 
-    for k in ({}, {"background": True}, {"delay": 0.05}):
+    for k in ({}, {"delay": 0.05}):
         done.clear()
         tasks._in_thread(work, 1, **k)
         assert done.wait(5)
-    assert len(seen) == 3 and all(s[2] == "supagent-work" for s in seen)
+    assert len(seen) == 2 and all(s[2] == "supagent-work" for s in seen)

@@ -217,7 +217,7 @@
     var W = Math.max(320, host.clientWidth || 640), top = 28, legendH = 0;
     var root = svg("svg", { class: "viz-svg", width: W, role: "img", "aria-label": measure.name + " over time" });
     svg("rect", { x: 0, y: 0, width: W, height: 10, fill: surface, class: "viz-bg" }, root);
-    text(root, 0, 16, measure.name + (p.split ? " by " + p.split.name : ""), { fill: ink, "font-size": 13, "font-weight": 600 });
+    text(root, 0, 16, measure.name + (p.split && p.split.name ? " by " + p.split.name : ""), { fill: ink, "font-size": 13, "font-weight": 600 });
     if (series.length > 1) {
       var lg = svg("g", {}, root);
       legendH = legend(lg, series.map(function (s) { return { name: s.name, color: s.color }; }), W, top + 12, "line") - top;
@@ -226,7 +226,7 @@
     }
     var yt = niceTicks(lo, hi, 5);
     var left = Math.max.apply(null, yt.map(function (t) { return textWidth(fmt(t, true), 11); })) + 12;
-    var plotTop = top + legendH + 8, plotH = 240, H = plotTop + plotH + 30, right = 16;
+    var plotTop = top + legendH + 8, plotH = host.classList.contains("picture") ? 170 : 240, H = plotTop + plotH + 30, right = 16;
     root.setAttribute("height", H);
     root.setAttribute("viewBox", "0 0 " + W + " " + H);
     root.querySelector(".viz-bg").setAttribute("height", H);
@@ -246,7 +246,9 @@
       return span > day * 0.99 && d.getHours() === 0 && d.getMinutes() === 0
         ? d.toLocaleDateString(undefined, { month: "short", day: "numeric" }) : hm;
     };
-    var nt = Math.max(2, Math.min(8, Math.floor((W - left - right) / 90)));
+    var gap = Infinity;                                       // no hour under the axis of a figure read once a day
+    for (var g = 1; g < xvals.length; g++) gap = Math.min(gap, xvals[g] - xvals[g - 1]);
+    var nt = Math.max(1, Math.min(8, Math.floor((W - left - right) / 90), Math.ceil(span / gap)));
     timeTicks(x0, x1, nt).forEach(function (t, i, all) {
       var X = sx(t);
       text(root, X, plotTop + plotH + 18, fmtX(t), { fill: muted, "font-size": 11,

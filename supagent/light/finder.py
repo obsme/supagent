@@ -19,6 +19,7 @@ question never waits for a rebuild. Search by meaning (light.meaning, an embeddi
 from __future__ import annotations
 
 import heapq
+import functools
 import logging
 import math
 import re
@@ -26,15 +27,15 @@ import threading
 import time
 from array import array
 from bisect import bisect_left
-from collections import defaultdict
+from collections import Counter, defaultdict
 from dataclasses import dataclass, field
 from typing import Any, Iterable
 
 import sqlalchemy as sa
 from superset import db
 
-from supagent.knowledge.describe import STOP, stem
-from supagent.knowledge.resolve import SYNONYMS, norm
+from supagent.common import let_go
+from supagent.knowledge.words import STOP, SYNONYMS, norm, stem
 from supagent.light import setting
 
 log = logging.getLogger(__name__)
@@ -45,13 +46,31 @@ VALUES_MAX = 300_000         # values (applications, hosts...) kept in the index
 VALUES_PER_FIELD = 200
 TEXT_WORDS = 24              # words of a description indexed
 W_NAME, W_SYN, W_PREFIX, W_TEXT = 3.0, 2.0, 1.2, 1.0
+# (0.19.0) what a word of the question is worth to a source: in its name, in the name of one of its fields or labels, one of its values ("failed"),
+# in the titles of the panels that show it (the team's own words), in its description
+S_NAME, S_FIELD, S_VALUE, S_SHOWN, S_TEXT = 3.0, 2.0, 1.8, 1.5, 1.0
+S_OTHER, S_START = 0.75, 0.4                                 # found by a word that means the same, by the start of a word
+S_MEANING = 0.3                                              # the nearest one by meaning, against 1.0 for all the words in the name
+EMPTY = {"go", "went", "gone", "out", "than", "times", "well", "really", "still", "even", "again", "ever", "never", "yet", "ran", "did", "does", "too", "big", "bigger", "tell",
+         "ont", "same", "idem", "pareil", "pareille", "meme", "memes", "far", "surtout", "notamment", "especially", "specifically", "particularly", "mainly", "precisement", "cette", "cet", "ces", "leur", "leurs", "nous", "vous", "ils", "elles", "etait", "etaient", "one", "ones", "celui", "celle", "celles", "ceux", "sera", "seront", "avait", "avaient", "encore", "jamais", "revient", "reviennent", "revenait", "revenaient", "arrive", "arrivent", "arrivait"}      # they name nothing, and "out" found the out-of-memory kills
+_WHERE = re.compile(r"\b(?:in|for|of|on|from|at|only|en|pour|sur|dans|de|chez|seulement)\s+(?:the\s+|l[ea]s?\s+)?$", re.I)
+EVERYDAY = {stem(w) for w in "new old open closed high low good bad yes no none other first last same true false nouveau ancien ouvert ferme haut bas bon mauvais oui non aucun autre meme vrai faux".split()}
+STATE_WORDS = {stem(w) for w in "status state result outcome severity level etat statut resultat info code".split()}
+
+
+def says_a_state(name: str) -> bool:
+    """STATUS, RESULT_CODE: how a record is. (0.19.1) A region, a country, a currency say whose it is: "failed runs in emea" was the total of all of them, with no word of it."""
+    return bool(set(name_tokens(name)) & STATE_WORDS)
+
+
 # words that ask, not words that name data (dropped only when others remain)
-ASKING = {stem(w) for w in """only just seulement uniquement show give tell see check look want need please status state value values current currently now
+ASKING = {stem(w) for w in """whose dont having ayant only just seulement uniquement show give tell see check look want need please status state value values current currently now
 today yesterday week month hour day minute last past next average avg mean total sum max min maximum minimum highest lowest
 top most least much many number count trend compare compared usual normal high low any all every production prod
 dashboard dashboards panel panels chart charts graph metric metrics field fields index indices grafana kibana superset
 opensearch report daily right moment going doing thing data the me us our of ok okay fine good bad problem problems issue
 issues wrong unusual anomaly anomalies happen happened happening occur occurred reason cause caused start started explain detail details more why know you your yours have has can could would like first second third number about over during since between around ago midnight weekend before after until what's hows how's
+talk talks talking speak speaks mention mentions parle parlent parler concerne concernent included including inclus incluse compris comprise
 affiche affiches montre donne dis moi voir verifie verifier etat statut valeur valeurs actuel actuelle actuellement
 maintenant aujourd hui hier semaine mois heure jour derniere dernier dernieres derniers moyenne moyen moyens total nombre combien
 maximum minimum plus moins tendance compare habituel normal tableau tableaux bord graphique graphiques metrique metriques
@@ -64,23 +83,52 @@ SYN_FR = {"serveur": ("server", "host", "node", "instance"), "utilisateur": ("us
           "disponibilite": ("availability", "up"), "sauvegarde": ("backup",), "traitement": ("batch", "job", "process"),
           "espace": ("space", "free", "avail"), "libre": ("free", "avail", "available"), "utilise": ("used", "usage"),
           "utilisation": ("usage", "used", "utilization"), "alerte": ("alert",), "journal": ("log",), "vente": ("sale",),
-          "stock": ("stock", "inventory"), "prix": ("price", "pricing"), "risque": ("risk",), "retard": ("late", "delay", "lag"),
+          "stock": ("stock", "inventory"), "bande": ("network", "bandwidth"), "passante": ("network", "bandwidth"), "chargement": ("load",), "coeur": ("cpu", "core"), "jeton": ("token",), "prix": ("price", "pricing"), "risque": ("risk",), "retard": ("late", "delay", "lag"),
           "echec": ("fail", "failure", "error"), "succes": ("success", "ok"), "file": ("queue",), "tampon": ("buffer",),
           "retour": ("return",), "remboursement": ("refund",), "livraison": ("shipment", "delivery"), "colis": ("parcel", "shipment"), "facture": ("invoice",), "client": ("customer",),
           "requete": ("request", "query"), "erreur": ("error",), "disque": ("disk",), "memoire": ("memory",), "tache": ("task",), "ventes": ("sale", "order"), "chiffre": ("revenue",),
           "entrepot": ("warehouse",), "transporteur": ("carrier",), "produit": ("product",), "pays": ("country",),
           "duree": ("duration", "time"), "temps": ("time", "duration"), "ouvert": ("open", "opened"), "ferme": ("closed",), "equipe": ("team",), "envoi": ("shipment",), "panier": ("basket", "cart", "order"),
-          "montant": ("amount",), "devise": ("currency",), "etat": ("status", "state"), "reussi": ("success",), "annule": ("cancelled",), "rembourse": ("refund",), "compte": ("account",),
-          "noeud": ("node",), "grille": ("grid",), "lecture": ("read",), "ecriture": ("write",), "fichier": ("file",), "rejet": ("reject", "rejected"), "appel": ("call", "request"), "statut": ("status",)}
+          "montant": ("amount",), "devise": ("currency",), "etat": ("status", "state"), "reussi": ("success",), "reussie": ("success",), "annule": ("cancelled",), "rembourse": ("refund",), "compte": ("account",),
+          "noeud": ("node",), "grille": ("grid",), "lecture": ("read",), "ecriture": ("write",), "fichier": ("file",), "rejet": ("reject", "rejected"), "appel": ("call", "request"), "statut": ("status",),
+          "revenu": ("revenue", "order", "sale", "amount"), "recette": ("revenue", "sale", "amount"), "benefice": ("profit", "pnl"), "marge": ("margin",), "perte": ("loss", "pnl"), "gain": ("profit", "pnl"), "solde": ("balance",),
+          "fournisseur": ("supplier", "provider", "vendor"), "virement": ("transfer",), "depassement": ("breach", "exceeded"), "ecart": ("gap", "difference"), "seuil": ("threshold", "limit"), "contrepartie": ("counterparty",),
+          "portefeuille": ("portfolio", "book"), "ordre": ("order",), "valorisation": ("valuation", "pricing"), "rapport": ("report",), "panne": ("failure", "outage"), "demande": ("request",), "grappe": ("cluster",), "lot": ("batch",),
+          "delai": ("delay", "deadline"), "agence": ("branch", "agency"), "ville": ("city",), "canal": ("channel",), "magasin": ("store", "shop"), "certificat": ("certificate", "cert"), "garantie": ("collateral",), "echeance": ("maturity", "due"),
+          "reglement": ("settlement",), "abonnement": ("subscription",), "reseau": ("network",), "processeur": ("cpu", "processor"),
+          # (0.19.1) what a field is called: "par motif", "par responsable" ("marche" is left out: "ca marche ?")
+          "raison": ("reason",), "motif": ("reason",), "niveau": ("level",), "etape": ("step", "stage"), "responsable": ("owner",), "hote": ("host",), "plateforme": ("platform",), "environnement": ("environment", "env"),
+          "groupe": ("group",), "domaine": ("domain",), "courtier": ("broker",), "langue": ("language",), "modele": ("model",), "origine": ("origin",), "moteur": ("engine",), "cible": ("target",), "banque": ("bank",),
+          # (0.19.1) what is done to an order, a ticket, a job; the everyday words of a team
+          "expedition": ("shipment",), "renvoye": ("return", "returned"), "retourne": ("return", "returned"), "resolu": ("resolved",), "livre": ("delivered",), "paye": ("paid",), "bloque": ("blocked",),
+          "termine": ("finished", "done"), "abandonne": ("abandoned", "cancelled"), "expire": ("expired",), "echoue": ("failed", "fail"), "refuse": ("rejected", "refused"), "suspendu": ("suspended",), "limite": ("limit",),
+          "plafond": ("limit", "cap"), "incident": ("ticket", "incident"), "reclamation": ("complaint", "ticket"), "cout": ("cost",), "depense": ("cost", "spend"), "quantite": ("quantity", "qty"),
+          "argent": ("pnl", "revenue", "amount"), "perdu": ("loss", "pnl"), "perd": ("loss", "pnl"), "gagne": ("profit", "pnl"), "repond": ("response",), "repondu": ("response",), "reponde": ("response",), "utilisateur": ("user",), "personne": ("user",)}
 SYN_EN = {"usage": ("used", "utilization", "busy"), "used": ("usage",), "slow": ("latency", "duration"),
           "latency": ("duration", "seconds"), "traffic": ("request", "bytes", "network"), "down": ("up",),
           "availability": ("up",), "space": ("avail", "free", "size"), "throughput": ("rate", "requests"),
+          "successful": ("success",), "successfully": ("success",), "succeeded": ("success",), "succeed": ("success",),
           "crash": ("restart", "oom"), "restart": ("restarts",), "db": ("database",), "database": ("db",),
-          "connection": ("conn", "session"), "message": ("msg",), "transaction": ("txn", "tx"), "response": ("resp",)}
+          "revenue": ("order", "sale", "amount"), "turnover": ("order", "sale", "amount"), "sell": ("order", "sale"), "selling": ("order", "sale"), "sold": ("order", "sale"), "seller": ("order", "sale"),
+          "bandwidth": ("network", "receive", "transmit"), "parcel": ("shipment",), "deliver": ("shipment", "delivered"), "deadline": ("late", "delay"), "profit": ("pnl",), "loss": ("pnl",),
+          "satisfaction": ("csat", "nps", "rating"), "unhappy": ("csat", "complaint"), "slowest": ("latency", "duration"), "longest": ("duration",), "reboot": ("boot", "uptime"), "rebooted": ("boot", "uptime"), "core": ("cpu",),
+          "connection": ("conn", "session"), "message": ("msg",), "transaction": ("txn", "tx"), "response": ("resp",),
+          "incident": ("ticket", "issue"), "complaint": ("ticket",), "issue": ("ticket", "incident"), "basket": ("order", "cart"), "cart": ("order", "basket"), "sale": ("order", "revenue"), "cap": ("limit",),
+          "pile": ("queue", "pending"), "backlog": ("queue", "pending", "open"), "threshold": ("limit",), "box": ("server", "host"), "machine": ("server", "host", "node"), "waiting": ("queue", "pending"), "wait": ("queue", "pending"),
+          "money": ("pnl", "revenue", "amount"), "lose": ("pnl", "loss"), "lost": ("pnl", "loss"), "losing": ("pnl", "loss"), "earn": ("pnl", "revenue"), "earned": ("pnl", "revenue"), "seat": ("license",), "reply": ("response",), "respond": ("response",)}
 EXTRA: dict[str, set[str]] = defaultdict(set)
-for _table in (SYN_FR, SYN_EN):
-    for _k, _v in _table.items():
-        EXTRA[stem(_k)] |= {stem(x) for x in _v}
+def _plurals(w: str) -> tuple[str, ...]:
+    """(0.19.0) A French word and its plural: "tache" is found, "taches" had another stem and found nothing."""
+    return (w, f"{w[:-2]}aux") if w.endswith("al") else (w,) if w.endswith(("s", "x")) else (w, f"{w}x") if w.endswith("eau") else (w, f"{w}s")
+
+
+for _k, _v in SYN_EN.items():
+    EXTRA[stem(_k)] |= {stem(x) for x in _v}
+for _k, _v in list(SYN_FR.items()):
+    for _w in _plurals(_k):
+        SYN_FR.setdefault(_w, _v)
+        EXTRA[stem(_w)] |= {stem(x) for x in _v}
+FRENCH = {stem(_w) for _w in SYN_FR} - {"pay", "base", "stock", "file"}      # said by their English words: "factures" is an invoice, no FACTOR (these four are the start of English names too)
 FORM = re.compile(r"\d+|\b[0-9a-f]{8,}\b")
 
 
@@ -91,7 +139,10 @@ def name_tokens(name: str) -> list[str]:
 
 
 # (0.18.0) "P&L": two letters alone are no words; "running time" is a duration
-_PHRASES = ((re.compile(r"\bp\s?(?:&|and|n)\s?l\b"), "pnl"), (re.compile(r"\b(?:run(?:ning)?|execution|elapsed|processing) times?\b|\btemps (?:d['’ ]?execution|de (?:traitement|calcul))\b"), "duration"))
+_PHRASES = ((re.compile(r"\bp\s?(?:&|and|n)\s?l\b"), "pnl"), (re.compile(r"\b(?:run(?:ning)?|execution|elapsed|processing) times?\b|\btemps (?:d['’ ]?execution|de (?:traitement|calcul))\b"), "duration"),
+            # (0.19.1) "did SHOP answer slower than STOCK?", "how long does it take to reply?", "SHOP repond lentement"
+            (re.compile(r"\b(?:answer|repl|respond)(?:s|ed|ing|y|ies|ied|ying)? (?:(?:more|less|so|too|very) )?(?=(?:slow|fast|quick)\w*)|\btake(?:s|n)? (?:(?:on average|in average|usually) )?to (?:answer|reply|respond)\b|\btook (?:(?:on average|usually) )?to (?:answer|reply|respond)\b|"
+                        r"\brepond(?:s|ent|ait|u)? (?=(?:plus |moins |trop |tres )?(?:lente|vite|rapide)\w*)|\b(?:met|mis|mettent) (?:du temps |longtemps )?a repondre\b"), "response time "))
 
 
 def one_word(plain: str) -> str:
@@ -111,17 +162,133 @@ def text_tokens(text: str) -> list[str]:
     return out
 
 
+# (0.19.0) the endings that change from French to English, the word being the same: priorite, categorie, critique, secteur, primaire
+_ENDINGS = (("ites", "ity"), ("ite", "ity"), ("ories", "ory"), ("orie", "ory"), ("ique", "ic"), ("iques", "ic"), ("teur", "tor"), ("teurs", "tor"), ("aire", "ary"), ("aires", "ary"), ("ence", "ency"), ("ogie", "ogy"), ("ogies", "ogy"))
+
+
+def cognates(w: str) -> tuple[str, ...]:
+    """The English word that a French one is but for its ending; (): none."""
+    return next(((w[:-len(a)] + b,) for a, b in sorted(_ENDINGS, key=lambda x: -len(x[0])) if len(w) > len(a) + 2 and w.endswith(a)), ())
+
+
+def english(word: Any) -> tuple[str, ...]:
+    """The English words of a French one, singular or plural: "serveurs", "pays"."""
+    w = norm(str(word or ""))
+    return SYN_FR.get(w) or SYN_FR.get(stem(w)) or SYN_FR.get(_masculine(stem(w))) or cognates(w)
+
+
+def _masculine(w: str) -> str:
+    """"annulee", "resolue": annule, resolu."""
+    return w[:-1] if len(w) > 4 and w.endswith(("ee", "ue", "ie", "te")) and w not in SYN_FR else w
+
+
 def others(w: str) -> set[str]:
     """The words that mean the same as this one (a stem): "echec" is fail, failure, error."""
-    return (SYNONYMS.get(w) or set()) | (EXTRA.get(w) or set())
+    return (SYNONYMS.get(w) or set()) | (EXTRA.get(w) or set()) | (EXTRA.get(m) or set() if (m := _masculine(w)) != w and m in SYN_FR else set()) | {stem(x) for x in cognates(w)}
 
 
-def words_of(question: str) -> list[str]:
-    """The words of a question that can name data, as stems; those that only ask are dropped when others remain."""
-    every = [stem(w) for w in re.findall(r"[a-z0-9]+", one_word(norm(question))) if len(w) > 1 and w not in STOP and not w.isdigit()]
+@functools.lru_cache(maxsize=8192)
+def family(w: str) -> set[str]:
+    """(0.19.1) The other stems of the same word: "trade" and the "trad" of trading, "ship" and "shipp", "deliver" and "delivery", "connect" and "connection". An ending is cut without
+    knowing what was before it, so nothing in the index of the pricing said "price". To compare words (meaning), never
+    to search: "trades" would find all that is of a trading region."""
+    out = set()
+    if len(w) >= 5 and w[-1] == "e" and w[-2] not in "aeiou":
+        out.add(w[:-1])
+    elif len(w) >= 4 and w[-1] not in "aeiouy":
+        out.add(w + "e")
+        if w[-1] == w[-2]:
+            out.add(w[:-1])
+        elif w[-1] in "bdglmnprt" and w[-2] in "aeiou" and w[-3] not in "aeiou":
+            out.add(w + w[-1])
+        if len(w) >= 6:
+            out |= {w + "y", w + "ion"}
+    if len(w) >= 7 and w[-1] == "y" and w[-2] not in "aeiou":
+        out.add(w[:-1])
+    if len(w) >= 8 and w.endswith("ion"):
+        out.add(w[:-3])
+    return out
+
+
+@functools.lru_cache(maxsize=4096)
+def meaning(w: str) -> frozenset[str]:
+    """(0.19.0) A word (a stem) and every one that means the same, in both directions: "fail" and "echec"."""
+    back = {x for some in (SYNONYMS, EXTRA) for x, same in some.items() if w in same or w in {stem(y) for y in same}}
+    return frozenset({w, *(stem(x) for x in others(w)), *(stem(x) for x in back), *family(w)})
+
+
+@functools.lru_cache(maxsize=4096)
+def canonical(w: str) -> str:
+    """(0.19.0) A word (a stem) as the one that says exactly the same in English: "echec" is fail. Never a near one: "revenue" finds the orders, it is not their
+    number."""
+    return next((stem(some[0]) for x, some in SYN_FR.items() if w in (x, stem(x)) or _masculine(w) == x), w)
+
+
+# (0.19.0) what is asked to be done, at the head of a sentence: never a part of a name ("analyse the shop dashboard"). "Open tickets", "read latency"
+# are names: such a word asks only before an article.
+_KIND = r"(?:(?:please|pls|hello|hi|hey|bonjour|salut|svp|merci de|kindly|now|ok|and|et)\W+)*(?:(?:can|could|would|will) you\s+(?:please\s+)?|(?:i|we) (?:want|need|would like)(?: you)? to\s+|(?:let'?s|help me(?: to)?)\s+|" \
+        r"(?:peux|pouvez|pourrais|pourriez)[- ](?:tu|vous)\s+(?:me\s+)?|(?:je|j')\s*(?:veux|voudrais|aimerais)\s+)?"
+_DO = r"analy[sz]e[rz]?|summari[sz]e|describe|inspect|investigate|verify|explore|examine|assess|diagnose|troubleshoot|resume[rz]?|resumer|decri[st]|decrire|decrivez|inspecte[rz]?|examine[rz]?|regarde[rz]?|controle[rz]?|etudie[rz]?|diagnostique[rz]?"
+_MAY = r"open|read|list|review|display|report|check|show|get|print|summary of|analysis of|analyse d[eu]|ouvr(?:e|ir|ez)|li[st]|lire|lisez|synthese d[eu]|resume d[eu]"
+REQUEST = re.compile(rf"^\W*{_KIND}(?:(?:{_DO})\b|(?:{_MAY})\b(?=\s+(?:the|this|that|these|my|our|me|all|a|an|on|at|le|la|les|l'|ce|cette|mon|ma|mes|notre|nos|un|une)\b))", re.I)
+
+
+def without_request(question: str) -> str:
+    """The question without what it asks to do: "the shop dashboard". The whole when nothing else is said."""
+    rest = REQUEST.sub("", question, count=1).strip()
+    return rest if re.search(r"\w", rest) else question
+
+
+# (0.19.0) "tickets opened yesterday", "orders placed today": the record came then, which is what its date says. No condition: a ticket opened yesterday may be
+# closed today, and STATUS = OPEN counted a quarter of them. In French the same word says the state too ("tickets ouverts"): it is an event when a day is said.
+_ARRIVED = re.compile(r"\s*\b(?:newly\s+|just\s+)?(?:opened|created|placed|raised|submitted|registered|logged|recorded|lodged|issued)\b", re.I)
+_ARRIVE = re.compile(r"\s*\b(?:ouvert|cr[e\u00e9]{2}|pass[e\u00e9]|soumis|enregistr[e\u00e9]|[e\u00e9]mis|saisi|d[e\u00e9]pos[e\u00e9])(?:e?s?)\b", re.I)
+
+
+_DATED = {"date", "time", "at", "on", "ts", "timestamp", "day", "heure", "jour"}      # OPENED_DATE says when it came: the same thing
+
+
+def arrived(question: str, dated: bool) -> str:
+    """The question without the word that only says that the records came. It stays when the data hold it: a status CREATED, a field OPENED_BY (not OPENED_DATE). `dated`: a day
+    or a period is said."""
+    ix = index()
+
+    def held(word: str) -> bool:
+        w = norm(word)
+        return w in ix.values or any(w in (said := re.split(r"[^a-z0-9]+", n.lower())) and not _DATED & set(said) for n in ix.names if w in n.lower())
+
+    for rx in (_ARRIVED, *([_ARRIVE] if dated else [])):
+        if (m := rx.search(question)) and not re.search(r"(?:[=:]|\b(?:bien|mal|comment|s.est|c.est|se sont))\s*$", question[:m.start()], re.I) and not held(m.group(0).split()[-1]):
+            rest = " ".join((question[:m.start()] + " " + question[m.end():]).split())
+            question = rest if words_of(rest) else question
+    return question
+
+
+def words_of(question: str, names: Iterable[str] = ()) -> list[str]:
+    """The words of a question that can name data, as stems; those that only ask are dropped when others remain. `names`: the words of the names of the
+    indices: "reports" asks nothing there, it is what is asked about (0.19.0)."""
+    every = [stem(w) for w in re.findall(r"[a-z0-9]+", one_word(without_request(norm(question)))) if len(w) > 1 and w not in STOP and w not in EMPTY and not w.isdigit()]
     every = list(dict.fromkeys(every))
-    own = [w for w in every if w not in ASKING]
+    own = [w for w in every if w not in ASKING or w in RECORDS and w in names]
     return (own or every)[:16]
+
+
+# words of every day that also name records
+RECORDS = {stem(w) for w in "report reports alert alerts incident incidents issue issues ticket tickets event events rapport rapports alerte alertes".split()}
+
+
+def subject_words() -> set[str]:
+    """The words of the names of the indices, and the French ones of the records they hold: "les rapports", of an index of reports."""
+    names = index().index_words
+    return set(names) | {w for w in RECORDS if others(w) & set(names)}
+
+
+def histogram(name: str) -> str:
+    """The name that the parts of a histogram share."""
+    return re.sub(r"_(?:bucket|sum|count)$", "", name)
+
+
+ALIKE = 5                                                    # metrics that differ by their first word only, from this number: one is offered, and the answer says it
 
 
 def form_of(name: str) -> str:
@@ -169,8 +336,28 @@ class Index:
     said_values: set[str] = field(default_factory=set)       # (0.18.0) the words that are a value (failed, paid) and no such name
     signature: str = ""
     seconds: float = 0.0
+    # (0.19.0) the sources: an index with its fields, a metric (a histogram is one: its _bucket, _sum and _count)
+    places_of: list[tuple[int, str, str]] = field(default_factory=list)      # (database, "index" | "metric", name)
+    place_at: dict[tuple[int, str, str], int] = field(default_factory=dict)
+    place: array = field(default_factory=lambda: array("i"))                 # doc -> its source, -1: a dashboard
+    own_words: dict[str, set[int]] = field(default_factory=dict)             # a word -> the sources with it as one of their values
+    shown_words: dict[str, set[int]] = field(default_factory=dict)           # -> the sources whose panels have it in their title
+    place_boost: dict[int, float] = field(default_factory=dict)
+    daily: set[int] = field(default_factory=set)              # the metrics of the figures everybody asks: as good as shown on a panel
+    ends: Any = None                                         # Counter: the names of metrics without their first word (alike)
+    index_words: set[str] = field(default_factory=set)       # the words of the names of the indices
 
     # ---- building
+    def source(self, source: int, kind: str, name: str) -> int:
+        key = (source, kind, histogram(name) if kind == "metric" else name)
+        at = self.place_at.get(key)
+        if at is None:
+            at = self.place_at[key] = len(self.places_of)
+            self.places_of.append((source, kind, name))
+        elif kind == "metric" and name.endswith("_bucket"):    # (the part that gives the average, the median, the p95 and the number)
+            self.places_of[at] = (source, kind, name)
+        return at
+
     def add(self, kind: str, ident: int, source: int, name: str, parent: str, title_words: list[str],
             text_words: Iterable[str], boost: float = 1.0) -> int:
         doc = len(self.idents)
@@ -181,6 +368,10 @@ class Index:
         self.boosts.append(boost)
         self.names.append(name)
         self.parents.append(parent)
+        at = -1 if kind not in ("metric", "index", "field") else self.source(source, "metric" if kind == "metric" else "index", parent if kind == "field" else name)
+        self.place.append(at)
+        if at >= 0 and boost != 1.0 and boost > self.place_boost.get(at, 0.0):
+            self.place_boost[at] = boost
         own = set(title_words)
         for t in own:
             post = self.in_name.get(t)
@@ -198,6 +389,8 @@ class Index:
             self.titles |= own
         elif kind in ("metric", "index"):
             self.subjects |= own
+            if kind == "index":
+                self.index_words |= own
         return doc
 
     def done(self) -> None:
@@ -212,7 +405,7 @@ class Index:
         out = [(w, W_NAME)]
         syn = others(w)
         out += [(s, W_SYN) for s in syn if s != w]
-        if len(w) >= 3:                                       # the start of a word: mem -> memory, conn -> connection
+        if len(w) >= 3 and w not in FRENCH:                   # the start of a word: mem -> memory, conn -> connection
             i = bisect_left(self.vocab, w)
             n = 0
             while i < len(self.vocab) and self.vocab[i].startswith(w) and n < 12:
@@ -304,6 +497,74 @@ class Index:
             out.append(hit)
         return out
 
+    def rank(self, words: Iterable[str], things: Iterable[str] = (), sources: set[int] | None = None, near: Iterable[int] = (), limit: int = 8) -> list[tuple[int, str, str, float]]:
+        """(0.19.0) The sources a question is about, the best first: [(database, "index" | "metric", name, score)]; 1.0: all its words are in the
+        name. `things`: the values it names (srv-7, RISK); `near`: supagent_object ids, the nearest by meaning first.
+        Among 100,000 metrics of exporters the rare words decide, and what the team's dashboards show comes before what nobody looks at."""
+        some: list[tuple[float, dict[int, float]]] = []
+        place, kinds = self.place, self.kinds
+        name_kinds = (KINDS.index("metric"), KINDS.index("index"))
+        for w in dict.fromkeys(words):
+            worth: dict[int, float] = {}
+
+            def give(at: int, v: float) -> None:
+                if at >= 0 and v > worth.get(at, 0.0):
+                    worth[at] = v
+            for t, how in self._expansions(w):
+                part = 1.0 if t == w else S_OTHER if how == W_SYN else S_START
+                for doc in self.in_name.get(t, ()):
+                    give(place[doc], part * (S_NAME if kinds[doc] in name_kinds else S_FIELD))
+                for at in self.own_words.get(t, ()):
+                    give(at, part * S_VALUE)
+                if how == W_PREFIX:
+                    continue
+                for at in self.shown_words.get(t, ()):
+                    give(at, part * S_SHOWN)
+                for doc in self.in_text.get(t, ()):
+                    give(place[doc], part * S_TEXT)
+            if worth:
+                some.append((math.log(1.0 + len(self.places_of) / len(worth)), worth))
+        for v in things:
+            held = {at for how, source, _n, parent, _v in self.values.get(str(v).lower(), ()) if (at := self.place_at.get((source, "index" if how == "field" else "metric",
+                                                                                                          parent if how == "field" else histogram(parent)))) is not None}
+            if held:
+                some.append((math.log(1.0 + len(self.places_of) / len(held)) / 2, dict.fromkeys(held, S_FIELD)))
+        total = sum(idf for idf, _w in some) or 1.0
+        score: dict[int, float] = defaultdict(float)
+        for idf, worth in some:
+            for at, v in worth.items():
+                score[at] += idf * v / S_NAME / total
+        by_ident: dict[int, int] = {}
+        for n, ident in enumerate(near):
+            by_ident.setdefault(int(ident), n)
+        if by_ident:
+            order: dict[int, int] = {}
+            for doc, ident in enumerate(self.idents):
+                if ident in by_ident and place[doc] >= 0:
+                    order[place[doc]] = min(order.get(place[doc], 99), by_ident[ident])
+            for n, at in enumerate(sorted(order, key=lambda a: order[a])):
+                score[at] += S_MEANING * max(0.0, 1.0 - n / 8)
+
+        def final(at: int) -> tuple:
+            source, kind, name = self.places_of[at]
+            return score[at] * (0.75 + 0.25 * self.place_boost.get(at, DAILY if at in self.daily else 1.0)), kind == "index", name
+        best = heapq.nlargest(limit * 40, (at for at in score if sources is None or self.places_of[at][0] in sources), key=final)
+        out, seen, asked = [], set(), {*words, *(t for v in things for t in name_tokens(str(v)))}
+        for at in best:
+            source, kind, name = self.places_of[at]
+            same = {(kind, form_of(name))} | ({("alike", t)} if kind == "metric" and (t := self.alike(name)) and not set(name_tokens(name.partition("_")[0])) & asked else set())
+            if not same & seen:                                # the same metric in two databases, disk_io_sda and disk_io_sdb, pay_errors_total and shop_errors_total: once
+                out.append((source, kind, name, round(final(at)[0], 4)))
+            seen |= same
+        return out[:limit]
+
+    def alike(self, name: str) -> str:
+        """(0.19.0) "_errors_total" when many applications have this metric, each with its own first word; "": this name is one of its kind."""
+        if self.ends is None:
+            self.ends = Counter(n.partition("_")[2] for _s, k, n in self.places_of if k == "metric")
+        end = name.partition("_")[2]
+        return f"_{end}" if end and self.ends[end] >= ALIKE else ""
+
     def hit(self, doc: int, score: float = 0.0, share: float = 1.0, exact: bool = False) -> Hit:
         system, board = self.boards.get(doc, ("", ""))
         return Hit(KINDS[self.kinds[doc]], self.idents[doc], self.names[doc], self.parents[doc], self.sources[doc],
@@ -319,9 +580,27 @@ class Index:
             for doc in self.by_name.get(low, ())[:40]:
                 if self.sources[doc] and (sources is None or self.sources[doc] in sources) and doc not in seen:
                     seen.add(doc)
-                    out.append(self.hit(doc, 100.0 * self.boosts[doc], 1.0, exact=True))
+                    out.append(self.hit(doc, 100.0 * max(1.0, self.boosts[doc]), 1.0, exact=True))
         out.sort(key=lambda h: -h.score)
         return out
+
+    def naming(self, noun: str) -> set[int]:
+        """(0.19.0) The sources with a field that names these things: JOB, JOB_NAME for "job" (a stem)."""
+        field_ = KINDS.index("field")
+        return {self.place[d] for d in self.in_name.get(noun, ()) if self.kinds[d] == field_ and [t for t in name_tokens(self.names[d]) if t not in ("name", "id", "label", "nom")] == [noun]}
+
+    def fields_of(self, source: int, index: str) -> list[str]:
+        """The names of the fields of an index."""
+        at, kind = self.place_at.get((source, "index", index), -1), KINDS.index("field")
+        return [n for n, k, p in zip(self.names, self.kinds, self.place) if p == at and k == kind] if at >= 0 else []
+
+    def indices(self, words: Iterable[str], sources: set[int], named_by: str = "", among: str = "") -> list[str]:
+        """(0.19.0) The indices with one of these words in their name (shop-orders for "order"), or with a field that names these things. `among`: this
+        word brings the ones that also have it first."""
+        kind = KINDS.index("index")
+        at = {self.place[d] for w in words for d in self.in_name.get(w, ()) if self.kinds[d] == kind} | (self.naming(named_by) if named_by else set())
+        found = [self.places_of[a] for a in at if a >= 0 and self.places_of[a][0] in sources]
+        return [name for _s, _k, name in sorted(found, key=lambda x: (among not in name_tokens(x[2]), len(x[2]), x[2]))]
 
     def panels_of(self, what: str, limit: int = 6) -> list[Hit]:
         """The panels that read "metric:x", "index:y" or "field:y/f": one step along the relationships."""
@@ -334,19 +613,29 @@ class Index:
 
         out: dict[str, list[tuple[str, int, str, str, str]]] = {}
         said = re.findall(r"[a-z0-9]+", norm(question or ""))
+        question = re.sub(r"(?i)\b((?:long|longest|longer|short|shortest|slow|slowest))[- ]running\b", r"\1", question or "")      # (0.19.0) the longest running jobs: no status = RUNNING
         for m in re.finditer(r"[\w][\w.:@/-]*[\w]", question or ""):
             w = m.group(0)
             if w.lower() in out or len(w) < 2:
                 continue
             found = [p for p in self.values.get(w.lower(), ()) if sources is None or p[1] in sources]
-            if not re.search(r"[\d_]", w) and stem(norm(w)) in self.titles:
+            named = w.isupper() and not question.isupper() and any(p[4] == w for p in found)      # (0.19.0) written as the data write it: WEB, a channel, whatever title has "web"
+            if not named and not re.search(r"[\d_]", w) and stem(norm(w)) in self.titles:
                 continue                                       # "Shop jobs": the word of a title, not a value to keep
             if w.isalpha() and not w.isupper() and stem(norm(w)) in RESOURCE_WORDS and not any(set(name_tokens(p[2])) & {stem(x) for x in said} for p in found):
                 continue                                       # (0.16.1) "and memory?": the server's, not the error category MEMORY
             if len(said) >= 5 and w.islower() and w.isalpha():      # (0.14.3) "somebody new here": no status = NEW; "status new" is one
-                found = [p for p in found if is_thing(p[2]) or set(name_tokens(p[2])) & set(said)]
+                before, after = question[:m.start()], re.match(r"\W*(\w+)?", question[m.end():]).group(1)
+                where = w not in STOP and _WHERE.search(before) is not None and (after is None or norm(after) in STOP or stem(norm(after)) in ASKING)      # "cpu by server in emea": where, also when a dashboard's text says emea
+                beside = w not in STOP and stem(norm(w)) not in EVERYDAY | ASKING and after is not None and stem(norm(after)) in self.index_words and stem(norm(w)) not in self.index_words      # (0.19.1) "did the apac jobs finish last night?": just before what is counted
+                own = stem(norm(w))                            # (0.19.0) "all amer servers": a word that no name and no text has is no word of the language
+                found = [p for p in found if is_thing(p[2]) or where and own not in EVERYDAY and not set(name_tokens(p[2])) & STATE_WORDS or set(name_tokens(p[2])) & set(said) or beside and not set(name_tokens(p[2])) & STATE_WORDS or (own not in self.in_name and own not in self.in_text and own not in STOP and own not in EVERYDAY and
+                                                                                                                         not set(name_tokens(p[2])) & STATE_WORDS)]      # ("failed runs and their duration": of the first one only, the form says it)
+            elif found and len(said) > 1 and w.islower() and stem(norm(w)) in EVERYDAY:      # (0.19.1) "what is new?", "new orders": no status NEW of the trades; "new trades" is one
+                about = {stem(x) for x in said}
+                found = [p for p in found if is_thing(p[2]) or about & {stem(x) for x in name_tokens(p[2]) + name_tokens(p[3])}]
             sure = w.isupper() or bool(re.search(r"[\d_.:-]", w)) or stem(norm(w)) not in ASKING
-            if found and sure and norm(w) not in STOP:
+            if found and sure and (norm(w) not in STOP or w.isupper() and not question.isupper()):      # (0.19.0) "FR and DE": Germany, no French "de"; IT, BE, ON too
                 out[w] = found
         return out
 
@@ -366,6 +655,11 @@ def _signature() -> str:
     return "|".join(str(x) for x in (*a, *b, names.signature()))
 
 
+# what an exporter or a program says of itself: thousands of series that nobody asks for, unless a panel shows one or its name is written
+ITSELF = re.compile(r"(?:go|promhttp|scrape|python_gc|python_info|net_conntrack|nodejs|process)_|.*_(?:exporter|collector|scrape|scrapes|build_info)(?:_|$)")
+DAILY = 1.25
+
+
 def build(signature: str = "") -> Index:
     """The index of what the tables hold now (columns read, never objects: 100,000 names in about a second)."""
     from supagent.models import BoardCard, KObject
@@ -375,7 +669,7 @@ def build(signature: str = "") -> Index:
     cards = db.session.query(BoardCard.id, BoardCard.system, BoardCard.board, BoardCard.panel, BoardCard.board_title,
                              BoardCard.folder, BoardCard.title, BoardCard.about, BoardCard.uses).order_by(
         BoardCard.system, BoardCard.board, BoardCard.place, BoardCard.id).all()
-    from supagent.light import indices
+    from supagent.light import indices, resources
 
     spread = indices.known().spread                           # (a panel on logs-* shows the index logs-app-*)
     shown: dict[str, int] = defaultdict(int)
@@ -411,6 +705,7 @@ def build(signature: str = "") -> Index:
             some = ix.used.setdefault(f"label:{label}", [])
             if not some or some[-1] != at_panel[cid]:
                 some.append(at_panel[cid])
+    everybody = resources.all_metrics()
     q = (db.session.query(KObject.id, KObject.source_id, KObject.kind, KObject.parent, KObject.name,
                           KObject.description, KObject.backend_help, KObject.synonyms, KObject.verified)
          .filter(KObject.kind.in_(("metric", "index", "field")), KObject.gone_at.is_(None))
@@ -419,11 +714,27 @@ def build(signature: str = "") -> Index:
         key = f"field:{parent}/{name}" if kind == "field" else f"{kind}:{name}"
         boost = (1.0 + min(0.6, 0.25 * math.log2(1 + shown[key.lower()])) if key.lower() in shown else 1.0) * \
             (1.1 if verified else 1.0)
+        if kind == "metric" and boost == 1.0 and name not in everybody and ITSELF.match(name):
+            boost = 0.5
         text = " ".join(str(x) for x in (description, help_, " ".join(map(str, synonyms or []))) if x)
         words = text_tokens(text) if text else []
         if kind == "field":
             words = words + name_tokens(parent or "")
-        ix.add(kind, oid, source or 0, name, parent or "", name_tokens(name), words, boost)
+        doc = ix.add(kind, oid, source or 0, name, parent or "", name_tokens(name), words, boost)
+        if kind == "metric" and name in everybody:
+            ix.daily.add(ix.place[doc])
+    known = {(kind, name.lower()): [] for _s, kind, name in ix.places_of}
+    for at, (_s, kind, name) in enumerate(ix.places_of):
+        known[(kind, name.lower())].append(at)
+        if name.endswith("_bucket"):
+            for part in ("_sum", "_count"):
+                known.setdefault((kind, name.lower()[:-7] + part), []).append(at)
+    for _cid, _system, _board, panel, board_title, _folder, title, _about, uses in cards:
+        for u in spread(uses) if panel else ():
+            what, _s, name = str(u).partition(":")
+            for at in known.get(("index", name.partition("/")[0]) if what == "field" else (what, name), ()):
+                for t in name_tokens(title or ""):
+                    ix.shown_words.setdefault(t, set()).add(at)
     _values(ix, shown)
     ix.done()
     db.session.commit()
@@ -471,6 +782,9 @@ def _values(ix: Index, shown: dict[str, int]) -> None:
             ix.values.setdefault(s, []).append((kind, source, name, parent, str(v).strip()))
             if not whole[name] and s.isalpha() and len(s) <= 20:
                 ix.said_values.add(stem(norm(s)))
+                at = ix.place_at.get((source, "index" if kind == "field" else "metric", parent if kind == "field" else histogram(parent)))
+                if at is not None:
+                    ix.own_words.setdefault(stem(norm(s)), set()).add(at)
             n += 1
 
     base = db.session.query(KObject.source_id, KObject.name, KObject.parent, KObject.stats).filter(KObject.gone_at.is_(None))
@@ -506,11 +820,15 @@ _BUILDING = threading.Event()
 _STATE: dict[str, Any] = {"index": None, "checked": 0.0}
 
 
-def _rebuild(app: Any, signature: str) -> None:
+def _rebuild(app: Any, signature: str, before: Index) -> None:
+    """`before`: the index that was old when this was asked for, never the one in place when the thread gets its turn (a test's of another database, seen twice)."""
     try:
         with app.app_context():
             try:
-                _STATE["index"] = build(signature)
+                new = build(signature)
+                with _LOCK:
+                    if _STATE["index"] is before:              # (0.19.0) a learning built a newer one meanwhile: it stays
+                        _STATE["index"] = new
             finally:
                 db.session.remove()
     except Exception:  # pylint: disable=broad-except   (the index in place goes on)
@@ -535,7 +853,7 @@ def index(fresh: bool = False) -> Index:
         sig = _signature()
         if sig != ix.signature:
             _BUILDING.set()
-            threading.Thread(target=_rebuild, args=(current_app._get_current_object(), sig), daemon=True,
+            threading.Thread(target=_rebuild, args=(current_app._get_current_object(), sig, ix), daemon=True,
                              name="supagent-finder").start()
     return ix
 
@@ -559,9 +877,9 @@ def by_meaning(question: str, limit: int = 12, seconds: float = 3.0) -> list[int
         with app.app_context():
             try:
                 g.user, g.supagent_acting = user, True
-                from supagent.knowledge.search import _search
+                from supagent.knowledge.search import search
 
-                box["found"] = [f["ref"] for f in _search(question, limit, ("metric", "field", "index"), None, ())]
+                box["found"] = [f["ref"] for f in search(question, limit, ("metric", "field", "index"))]
             except Exception:  # pylint: disable=broad-except
                 log.debug("supagent: the search by meaning failed", exc_info=True)
             finally:
@@ -569,6 +887,7 @@ def by_meaning(question: str, limit: int = 12, seconds: float = 3.0) -> list[int
 
     t = threading.Thread(target=work, daemon=True, name="supagent-meaning")
     t.start()
+    let_go()
     t.join(seconds)
     refs = [str(r).split("#")[0] for r in box.get("found") or []]
     return [int(r[7:]) for r in refs if r.startswith("object:") and r[7:].isdigit()]

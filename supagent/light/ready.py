@@ -16,7 +16,8 @@ from typing import Any, Callable
 
 from superset import db
 
-from supagent.light import NAMES, SYSTEMS, configured, enabled, setting, switched_on
+from supagent.light import NAMES, SYSTEMS, configured, setting, switched_on
+from supagent.light.reading import first_of
 
 log = logging.getLogger(__name__)
 OK, WARN, BAD, OFF = "ok", "warn", "bad", "off"
@@ -58,8 +59,7 @@ def _version() -> Line:
     row = db.session.get(Meta, "schema_version")
     v = str(row.value) if row else "none"
     if v.isdigit() and int(v) >= SCHEMA_VERSION:
-        light = enabled()
-        return Line("version", "Version", OK, f"supagent {__version__}, tables v{v}, " + ("the light mode is on: dashboards and metrics only" if light else "the full agent answers (light.enabled is off)"))
+        return Line("version", "Version", OK, f"supagent {__version__}, tables v{v}")
     return Line("version", "Version", BAD, f"supagent {__version__} needs the tables v{SCHEMA_VERSION}, they are v{v}", "Run `superset supagent init` once, then restart Superset.")
 
 
@@ -69,7 +69,7 @@ def _clock() -> Line | None:
 
 
 def _llm() -> Line:
-    if int(setting("light.max_llm_calls", 2) or 0) <= 0 and enabled():
+    if int(setting("light.max_llm_calls", 2) or 0) <= 0:
         return Line("llm", "LLM", OFF, "not used: the answers are the figures and the states read by the code (light.max_llm_calls is 0)")
     from supagent.llm import LLM, llm_task
 
@@ -128,7 +128,7 @@ def _one_panel(system: str, most: int = 8) -> tuple[bool, str, str]:
     """(one works, what was computed, what to do): the production dashboards' panels first."""
     from flask import g
 
-    from supagent.agent import now
+    from supagent.common import now
     from supagent.light import window as W
     from supagent.light.agent import LightAgent
     from supagent.light.reading import Shared, read_cards
@@ -205,7 +205,7 @@ def _asked(database: Any) -> str:
 
     try:
         if database.backend == "promagg":
-            from supagent.tools import _promagg_connection
+            from supagent.sources import _promagg_connection
 
             conn = _promagg_connection(database)
             try:
@@ -260,10 +260,24 @@ def _production() -> Line:
     names = ", ".join(dict.fromkeys(b.board_title for b in boards))
     if not chosen:
         return Line("production", "Production", WARN, f"\"How is production?\" reads {names}: taken by their titles", "Choose them in Settings, What the chat does.")
-    from supagent.knowledge.resolve import norm
+    from supagent.knowledge.words import norm
 
     lost = [x for x in chosen if norm(x) not in {norm(b.board_title) for b in boards}]
     return Line("production", "Production", WARN if lost else OK, f"\"How is production?\" reads {names}" + (f"; not found: {', '.join(lost[:3])}" if lost else ""), "Write the titles as the dashboards have them." if lost else "")
+
+
+def _taught() -> Line | None:
+    """(0.19.0) The figures the team taught: an index that was renamed, a field that is gone, and the chat would answer something else."""
+    from supagent.light import routing
+
+    some = [r for r in routing.current()[1] if not r.off]
+    if not some:
+        return None
+    lost = [f"{r.words[0]} ({why})" for r in some if (why := routing.lost(r))]
+    if not lost:
+        return Line("taught", "Teach", OK, f"{_n(len(some), 'figure')} taught by the team, each has its source")
+    return Line("taught", "Teach", WARN, f"{len(lost)} of {_n(len(some), 'figure')} taught by the team can no longer be used: " + first_of(lost, 3, False, "; "),
+                "Teach: edit these lines, or remove them.")
 
 
 def _map() -> Line:
@@ -288,7 +302,7 @@ def check(username: str, seconds: float = SECONDS) -> list[Line]:
 
     app = current_app._get_current_object()
     what: list[tuple[str, str, Callable[[], Any]]] = [("version", "Version", _version), ("clock", "Clock", _clock), ("data", "Data", _data)] + [
-        (s, NAMES[s], lambda s=s: _system(s)) for s in SYSTEMS] + [("production", "Production", _production), ("llm", "LLM", _llm), ("work", "Background work", _work), ("map", "Map", _map)]
+        (s, NAMES[s], lambda s=s: _system(s)) for s in SYSTEMS] + [("production", "Production", _production), ("llm", "LLM", _llm), ("work", "Background work", _work), ("map", "Map", _map), ("taught", "Teach", _taught)]
     found: dict[str, Any] = {}
 
     def one(key: str, name: str, fn: Callable[[], Any]) -> None:

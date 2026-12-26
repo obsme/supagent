@@ -54,21 +54,3 @@ def test_the_old_name_is_still_understood(ctx):
     assert [p["classification"] for p in parts if p["title"] == "Other catalog keys"] == ["guide"]
 
 
-def test_searching_notes_finds_the_guides_and_the_users_notes(ctx, monkeypatch):
-    from supagent import tools
-
-    seen = []
-
-    def fake_search(query, k=8, kinds=None, **_kw):
-        seen.append(kinds)
-        return []
-
-    import supagent.knowledge.search as S
-
-    monkeypatch.setattr(S, "search", fake_search)
-    monkeypatch.setattr(tools, "_as_user", lambda: __import__("contextlib").nullcontext())
-    tools.search_knowledge("restart", kind="note")
-    tools.search_knowledge("restart", kind="guide")
-    tools.search_knowledge("restart")
-    written = ("guide", "doc", "teamnote")          # (0.10.7) a kind that finds nothing: the documentation and the
-    assert seen == [("guide", "teamnote"), written, None, ("guide", "doc"), written, None, None]   # notes, then all

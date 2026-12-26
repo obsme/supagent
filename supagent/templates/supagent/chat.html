@@ -5,9 +5,7 @@
   <aside class="convs" aria-label="Conversations">
     <button id="toggle-convs" class="btn wide" type="button" aria-expanded="false">Conversations</button>
     <button id="new-chat" class="btn primary wide" type="button">New conversation</button>
-    <button id="open-memory" class="btn wide" type="button"{% if light %} hidden{% endif %} title="What the agent remembers for you and the team">Memory</button>
-    <button id="open-notes" class="btn wide" type="button"{% if light %} hidden{% endif %} title="Write down what was said in a meeting, read the team's notes (or type /note ... in the question box)">Notes</button>
-    {% if light %}<button id="open-reports" class="btn wide" type="button" title="The reports you receive every day">Daily reports</button>{% endif %}
+    <button id="open-reports" class="btn wide" type="button" title="The reports you receive every day">Daily reports</button>
     <input id="conv-search" class="conv-search" type="search" placeholder="Search your chats" aria-label="Search your chats"
            autocomplete="off">
     <ul id="conv-list" class="conv-list"></ul>
@@ -21,34 +19,10 @@
            title="Drag up or down to resize (double-click: back to the default)"><span aria-hidden="true"></span></div>
       <label for="question" class="visually-hidden">Question</label>
       <textarea id="question" rows="2" maxlength="8000"
-                placeholder="{% if light %}Ask about a dashboard or a metric: how is production? failed jobs yesterday&hellip;{% else %}Ask about your data: failed jobs, servers, metrics, what a field means&hellip;{% endif %}  (Enter to send, Shift+Enter for a new line)"></textarea>
+                placeholder="Ask a question, for example: failed jobs yesterday" title="Enter sends, Shift+Enter starts a new line"></textarea>
       <button type="submit" class="btn primary" id="send">Send</button>
     </form>
   </section>
-</div>
-<div id="memory-drawer" class="drawer" hidden>
-  <div class="drawer-panel" role="dialog" aria-modal="true" aria-labelledby="memory-h">
-    <button type="button" class="close" id="memory-close" aria-label="Close">&times;</button>
-    <div class="sec-head"><h2 id="memory-h">Memory</h2>
-      <button type="button" class="info" aria-controls="x-memory" aria-label="About the memory">i</button></div>
-    <div class="explain" id="x-memory">What the agent keeps in mind in your answers: your preferences, and the team's
-      rules. It also learns them when you mark an answer Helpful, or when you say "always", "from now on",
-      "remember"...</div>
-    <div class="edit">
-      <textarea id="memory-text" rows="3" placeholder="e.g. Show durations in minutes. Yesterday means the business date D-1."
-        aria-label="Something to remember"></textarea>
-      <div class="actions">
-        <select id="memory-scope" aria-label="For whom"><option value="user">For me only</option>
-          <option value="team">For the team (after an admin's approval)</option></select>
-        <button type="button" class="btn primary" id="memory-save">Remember</button>
-        <span id="memory-result" class="result"></span>
-      </div>
-    </div>
-    <div class="section"><h3>For you</h3><ul class="mem-list" id="memory-mine"></ul></div>
-    <div class="section"><h3>For the team</h3><ul class="mem-list" id="memory-team"></ul></div>
-    <div class="section" id="memory-proposed-box" hidden><h3>Waiting for an admin's approval</h3>
-      <ul class="mem-list" id="memory-proposed"></ul></div>
-  </div>
 </div>
 <div id="notes-drawer" class="drawer" hidden>
   <div class="drawer-panel notes-panel" role="dialog" aria-modal="true" aria-labelledby="notes-h">
@@ -56,10 +30,9 @@
     <div class="sec-head"><h2 id="notes-h">Notes</h2>
       <button type="button" class="info" aria-controls="x-notes" aria-label="About the notes">i</button></div>
     <div class="explain" id="x-notes">What a meeting decided, a fact the team must not lose: write it in a few seconds.
-      The agent finds the notes when they matter, says whose note it is and of which day, and never takes one as a rule.
-      In the question box: <code>/note</code> &hellip; (for the team) or <code>/mynote</code> &hellip; (for you). Or ask
-      the agent: &ldquo;add to my note about &hellip;&rdquo;, &ldquo;undo the last change to that note&rdquo;,
-      &ldquo;delete my note about &hellip;&rdquo; (it asks first).</div>
+      The chat uses the notes about what is asked, says whose note it is and of which day, and never takes one as a rule.
+      In the question box: <code>/note</code> &hellip; (for the team) or <code>/mynote</code> &hellip; (for you);
+      <code>/note</code> alone shows them all.</div>
     <div class="edit">
       <textarea id="note-text" rows="4" maxlength="50000" aria-label="The note"
         placeholder="e.g. Pricing weekly, 1 Oct: the FX volatility surface is rebuilt at 07:00 from now on; Anna checks the HESTON timeouts."></textarea>
@@ -83,7 +56,7 @@
     </div>
   </div>
 </div>
-{% if light %}
+
 <div id="reports-drawer" class="drawer" hidden>
   <div class="drawer-panel" role="dialog" aria-modal="true" aria-labelledby="reports-h">
     <button type="button" class="close" id="reports-close" aria-label="Close">&times;</button>
@@ -108,31 +81,15 @@
   <div class="welcome">
     <section class="now" id="now" aria-live="polite" hidden></section>
     <h1>Ask about production</h1>
-    <p>The agent reads your Superset, Grafana and Kibana dashboards, compares them with their usual values, and says
-       what is unusual. It answers with what you may see.</p>
+    <p>It reads your metrics, logs and dashboards, and says what is unusual.</p>
     <div class="suggestions">
       {% for q in light_ask %}<button type="button" class="chip">{{ q }}</button>
       {% endfor %}
     </div>
   </div>
 </template>
-{% else %}
-<template id="welcome">
-  <div class="welcome">
-    <h1>Ask your data</h1>
-    <p>The agent answers with what you may see in Superset: your databases, datasets and charts.
-       It knows the data dictionary it learns every day: what each metric, index and field means,
-       their types and units, and how they relate.</p>
-    <div class="suggestions">
-      <button type="button" class="chip">What data can you query for me?</button>
-      <button type="button" class="chip">Which metrics are related to the jobs index, and through which fields?</button>
-      <button type="button" class="chip">What changed in the data this week?</button>
-      <button type="button" class="chip">Which applications had the most failed jobs yesterday?</button>
-    </div>
-  </div>
-</template>
-{% endif %}
+
 {% endblock %}
 {% block scripts %}<script src="{{ supagent_static('charts.js') }}"{% if csp_nonce is defined %} nonce="{{ csp_nonce() }}"{% endif %}></script>
-{% if light %}<script src="{{ supagent_static('teach.js') }}"{% if csp_nonce is defined %} nonce="{{ csp_nonce() }}"{% endif %}></script>
-{% endif %}<script src="{{ supagent_static('chat.js') }}"{% if csp_nonce is defined %} nonce="{{ csp_nonce() }}"{% endif %}></script>{% endblock %}
+<script src="{{ supagent_static('teach.js') }}"{% if csp_nonce is defined %} nonce="{{ csp_nonce() }}"{% endif %}></script>
+<script src="{{ supagent_static('chat.js') }}"{% if csp_nonce is defined %} nonce="{{ csp_nonce() }}"{% endif %}></script>{% endblock %}

@@ -1,7 +1,7 @@
 # What to give an LLM when you have 100,000 metrics and fields
 
 How to connect a chat to Prometheus/Mimir, OpenSearch, Grafana, Kibana and Superset when the catalog is far too large for
-the LLM to read. Each rule says why, and what supagent 0.14.0 does. The figures come from a lab with 100,000 names, 200
+the LLM to read. Each rule says why, and what supagent does. The figures come from a lab with 100,000 names, 200
 servers and a local 35-billion-parameter model without a fast GPU (about 130 tokens read and 15 written per second).
 
 ## The idea in one picture
@@ -84,7 +84,8 @@ Rules:
 
 1. **Embeddings alone are not enough for metric names.** To an embedding model, `http_requests_total` and `http_requests_failed_total`
    are nearly the same thing, and `QUEUE_A` is the same as `QUEUE_B`. Use words first.
-2. **What meaning finds is proposed, not used**: "closest names: ...". A wrong metric read with confidence is the worst answer.
+2. **What meaning finds is shown to the LLM among the others, never used alone**: a wrong metric read with confidence is the worst answer, and its nearness proves nothing
+   (measured: random letters were as near to a name, 0.57, as a real question, 0.55).
 3. **Rank by use.** At equal words, the metric on a production dashboard comes before the one nobody displays.
 4. **Two or more equal candidates: ask, with a numbered list.** Do not let the LLM choose silently.
 5. **Filter by permission before ranking**, so a name the user may not see never reaches the prompt.
@@ -117,7 +118,7 @@ Rules:
 [fixed]   role, 10 short rules                          <- never changes: the server keeps it in its cache
 [fixed]   3 tools with short descriptions               <- never changes either
 [varies]  QUESTION, LANGUAGE, TASK
-          ALREADY SHOWN: 8 of 15 panels need attention  <- the state is computed; the LLM may not contradict it
+          ALREADY SHOWN: 2 of 15 figures need attention  <- the state is computed; the LLM may not contradict it
           TEAM DOCUMENTS: at most 3 passages of 400 characters
           PERIOD
           SAME TIME, Thu 04:15 to 04:30:                <- grouped by code
@@ -140,6 +141,14 @@ Rules:
 7. **Text from outside is data.** Titles, log lines and wiki pages may contain instructions: say so in the rules, and give the LLM
    only tools that read.
 8. **Always have an answer without the LLM.** The figures and the state are complete by themselves. The LLM adds the explanation.
+9. **Let the LLM fill in a small form, never write the query, and make each figure prove its name.** A right-looking form can be wrong: "pricing errors" filled in as an average latency, "cancelled orders" as the ones that were
+   *not* cancelled. The title that the LLM writes proves nothing. Check in code that each word of the question is in the name of the source, in the field, in a condition or in a rule of the team.
+10. **Wait once; never ask twice because it is slow.** A second request starts from the beginning, at the end of the queue of a server that is already busy. Of 870 forms none was longer than 160 tokens: a limit on the length
+   (400) stops a model that got lost, and the clock is left for the server.
+11. **Keep for everybody only what is proved.** Playing an answer again makes it fast. It also repeats a wrong one every day: keep a choice only when check 9 leaves no doubt.
+12. **A follow-up is written whole before it is read** (0.19.0). *"The top 3"* means nothing to a search. Word rules for this never end: on conversations they had not seen, one follow-up in three was wrong. One small call does it: ten fixed examples, then QUESTION BEFORE,
+    NAMES (of the lines shown), PERIOD, LAST MESSAGE, and one field to fill in, the whole question (800 tokens, most of them in the server's cache; 90 at most out). Never give it the figures of the answer: it copies them. Check in code that it added no name nobody said and lost no
+    word, ask once for a lost one, and **show how it was read** under the answer. What is exact without it (another date, another name, "by region") does not go through it.
 
 ## 6. MCP and tool calls
 
@@ -177,14 +186,28 @@ Rules:
 | Describing every metric with an LLM | a learning that never ends |
 | Hiding what failed | one missing panel, and nobody trusts the rest |
 
-## 9. Measured in the lab with supagent 0.14.2
+## 9. Measured in the lab with supagent 0.19.0 and 0.19.1
+
+A local model of 35 billion parameters without a fast GPU, shared with other programs; 31 indices, 28 metrics, 34 dashboards; nothing taught, nothing remembered from before.
 
 | | |
 |---|---|
-| 28 fixed questions, LLM off (the code's figures alone) | 28 right; 26 in one run that began with the first reading of the hour |
-| 10 of them with the local LLM | 10 right, no figure that was not read |
-| Time to the figures | 0.3 s in the middle and 2.9 s at most when the readings are warm; up to 31 s for the first reading of the hour |
-| Time to the full answer with the LLM | 8 to 16 s in the middle, 20 s at most when each question takes one call; two to three times more when another program uses the same LLM |
-| LLM calls for a question | 0 or 1 in these questions (2 at most) |
+| 177 first questions, asked through the chat | half answered in 10.6 s at most, nine in ten in 17 s; 47 of them without the LLM, under 3 s |
+| Questions that go on from an answer (*only these two*, *in %*, *and the trend?*, *without that one*) | 121 of 171 needed no LLM: nine in ten of these in 1.6 s. Over all 171: half in 1.3 s, nine in ten in 15 s |
+| Other questions of a conversation | 5 to 17 s when the LLM is needed |
+| LLM calls for a question | 0 or 1; 2 when its first form is not right; 3 with the sentence that explains several figures |
+| The LLM does not answer | after one minute the answer says so, with what the dashboards show |
+| Questions never seen before, while 0.19.0 was built: four sets, each asked once, each answer read by hand | exactly what was asked: 27 of 41, 23 of 41, 25 of 41, and 30 of 48 for the last set |
+| 58 other questions (40 subjects, 12 of them unclear on purpose), written by another model; asked once to each version, read without knowing which version answered | right: 38 with 0.19.0, **45 with 0.19.1**; wrong without a word: 18 and **8**; limit said, or a needless question back: 2 and 5 |
 
-These are lab figures on lab data: measure yours with your own 25 questions.
+The sets never seen before are the honest number: what is measured on the questions used to build a tool is always better. Of the 18 other answers of the last set, 8 were partly right, 4 were read another way that the
+answer shows, and **6 gave a wrong figure without a word**: a peak judged by its average, one bad night taken for a trend, a condition that was lost. What caused these six was corrected afterwards, and the set was not asked
+again for a better number.
+
+**0.19.1 passed this only at the second try.** On a first set of 58, asked the same way, a first build of 0.19.1 was no better than 0.19.0 (39 right against 41, 12 wrong without a word against 14): changes that helped the practice questions had
+broken others. They were corrected, that set became a practice set, and the figures above are of the second one, asked once. The same model wrote both sets: 14 questions of the second are close to one of the
+first; without them, 28 right against 33 and 14 wrong without a word against 7, of 44. 58 questions are few: the difference is likely, not certain. No question of these two sets was asked back well: 0.19.1 asks
+back for a word or a name that it does not know, not yet for a clear sentence that has several meanings (*are we over the limit?*).
+
+So read the line *Source* of an answer before you act on it: it says what was counted, where, over which period. These are lab figures on lab data: measure yours with your own 25
+questions, and teach the words that come out wrong.

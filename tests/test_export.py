@@ -11,7 +11,6 @@ import zipfile
 import zlib
 from xml.etree import ElementTree as ET
 
-import pytest
 
 from supagent import export as E
 
@@ -294,28 +293,5 @@ def test_the_docx_is_a_complete_word_package():
 # --------------------------------------------------------------------------------------------- #
 # an image (the system map)
 # --------------------------------------------------------------------------------------------- #
-def _png(w: int, h: int, dpi: int | None = None, alpha: bool = True) -> bytes:
-    from PIL import Image, ImageDraw
-
-    im = Image.new("RGBA" if alpha else "RGB", (w, h), (255, 255, 255, 0) if alpha else (250, 250, 250))
-    ImageDraw.Draw(im).rectangle([10, 10, w - 10, h - 10], outline=(30, 110, 140), width=3)
-    buf = io.BytesIO()
-    im.save(buf, "PNG", **({"dpi": (dpi, dpi)} if dpi else {}))
-    return buf.getvalue()
 
 
-@pytest.mark.parametrize("w,h,dpi,page", [(600, 400, None, (841.89, 595.28)), (1600, 900, None, (1190.55, 841.89)),
-                                          (3200, 1800, 192, (1190.55, 841.89)), (5000, 3000, None, (1683.78, 1190.55))])
-def test_an_image_on_one_landscape_page_as_large_as_it_needs(w, h, dpi, page):
-    data = E.image_pdf(_png(w, h, dpi), "System map", note="Exported 2 Oct 2026")
-    texts, objs, kids = pdf_pages(data)
-    assert len(kids) == 1 and texts[0] == "System map\nExported 2 Oct 2026"
-    box = [float(x) for x in re.search(rb"/MediaBox \[0 0 ([\d.]+) ([\d.]+)\]", objs[kids[0]]).groups()]
-    assert box == list(page)
-    image = next(o for o in objs.values() if b"/Subtype /Image" in o)
-    assert b"/Filter /DCTDecode" in image and b"/Width %d /Height %d" % (w, h) in image
-    jpeg = image[image.index(b"stream\n") + 7:image.rindex(b"\nendstream")]
-    from PIL import Image
-
-    got = Image.open(io.BytesIO(jpeg))
-    assert got.format == "JPEG" and got.size == (w, h) and got.getpixel((w // 2, h // 2))[0] > 240   # on white

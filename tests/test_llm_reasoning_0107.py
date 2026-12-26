@@ -131,37 +131,6 @@ def test_the_typography_of_gpt_oss_is_made_plain():
     assert L.plain_typography(same) is same
 
 
-def test_out_of_calls_a_reasoning_model_keeps_its_tools_with_none_to_call():
-    """(the gpt-oss-20b probe, W02.1) after 16 calls the final answer was asked with no tool declared: three empty
-    answers, the user got "the model wrote no text" and a raw result."""
-    from supagent.agent import Agent
-    from supagent.llm import EmptyAnswer
-
-    class Fake:
-        def __init__(self, reasoning):
-            self.calls, self.reasoning = [], reasoning
-
-        def reasons(self):
-            return self.reasoning
-
-        def chat(self, messages, tools=None, max_tokens=None, tool_choice=None, stop=None):
-            self.calls.append((bool(tools), tool_choice))
-            if tools and tool_choice == "none":
-                return {"content": "The final answer."}
-            if self.reasoning:
-                raise EmptyAnswer("empty")
-            return {"content": "The final answer, without tools."}
-
-    a = object.__new__(Agent)
-    a._specs = [{"type": "function", "function": {"name": "execute_sql"}}]
-    a.llm = Fake(True)
-    assert a._plain([{"role": "user", "content": "q"}], 100)["content"] == "The final answer."
-    assert a.llm.calls == [(True, "none")]
-    a.llm = Fake(False)                                                 # a model that does not reason: as before
-    assert a._plain([{"role": "user", "content": "q"}], 100)["content"] == "The final answer, without tools."
-    assert a.llm.calls == [(False, None)]
-
-
 def test_tool_choice_none_is_sent_and_a_server_without_it_gets_no_tools(server, monkeypatch):
     client = L.LLM(L.LLMConfig(base_url=server["url"], model="m"))
     server["answers"] += [({"content": "OK"}, "stop", {})]
@@ -184,26 +153,3 @@ def test_tool_choice_none_is_sent_and_a_server_without_it_gets_no_tools(server, 
     L._NONE.clear()
 
 
-def test_an_output_the_server_could_not_read_is_said_at_once(monkeypatch):
-    """(the gpt-oss-20b probe b) llama.cpp answered HTTP 500 "The model produced output that does not match the expected
-    peg-native format": retried seven times as an outage (about three minutes), then the answer failed. It is said at
-    once, and the agent reads it as an unreadable call (asked again once with a note)."""
-    from supagent.agent import BAD_TOOL_CALL
-
-    calls = {"n": 0}
-
-    class Answer:
-        status_code = 500
-        text = '{"error":{"code":500,"message":"The model produced output that does not match the expected peg-native format"}}'
-
-    client = L.LLM(L.LLMConfig(base_url="http://127.0.0.1:9/v1", model="gpt-oss-20b"))
-
-    def request(*a, **k):
-        calls["n"] += 1
-        return Answer()
-
-    monkeypatch.setattr(client.session, "request", request)
-    monkeypatch.setattr(L, "RETRY_DELAYS", (0.01, 0.01, 0.01))
-    with pytest.raises(L.LLMError) as err:
-        client.chat([{"role": "user", "content": "q"}])
-    assert calls["n"] == 1 and BAD_TOOL_CALL.search(str(err.value))

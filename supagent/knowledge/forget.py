@@ -2,17 +2,16 @@
 (`superset supagent forget-learned`).
 
 Forgotten, for the chosen databases (every learned one by default): the indices, fields,
-metrics, labels and families with their statistics and AI-written descriptions, the measured
-relations and the history of changes; the next run learns them all as new.
+metrics, labels and families with their statistics and the history of changes; the next run learns
+them all as new.
 
 Kept unless `everything`: what people did in the Data dictionary page, on the objects that carry
 it (a description written or approved by an admin, synonyms; not what the catalog gives, which
-the next run applies again), the items people gave a value or refused on the System map (0.11.0)
-and the relations an admin marked Wrong. Those objects stay with
-their learned facts cleared, and are profiled again as new ones.
+the next run applies again). Those objects stay with their learned facts cleared, and are profiled
+again as new ones.
 
-Never touched: the catalog entries (the next run applies them again), the learned answers, query
-timings, memory, documents, chats, settings and the list of learning runs.
+Never touched: the catalog entries (the next run applies them again, the corrections of the map with them),
+the documents, the notes, the chats, the settings and the list of learning runs.
 """
 
 from __future__ import annotations
@@ -20,11 +19,9 @@ from __future__ import annotations
 from collections import Counter
 from typing import Any
 
-from sqlalchemy import and_, or_
-
 from superset import db
 
-from supagent.models import Change, KObject, Relation, Source
+from supagent.models import Change, KObject, Source
 
 
 def _people(o: KObject, catalog: dict[tuple[str, str, str], dict[str, Any]]) -> bool:
@@ -42,21 +39,6 @@ def _people(o: KObject, catalog: dict[tuple[str, str, str], dict[str, Any]]) -> 
     return bool(o.synonyms) and o.synonyms != syn
 
 
-def _on_the_map(mine: set[int]) -> set[int]:
-    """(0.11.0) The objects of `mine` a person decided about on the System map: an item they gave a value, approved or
-    refused there, a link of theirs. Forgotten, the next run would learn the object again under another id, and the
-    person's item would point at nothing (a refused one proposed again)."""
-    from supagent.models import Link, Tag
-
-    refs = {r for (r,) in db.session.query(Tag.ref).filter(
-        Tag.ref.like("object:%"), or_(Tag.source == "admin", Tag.reviewed_by.isnot(None)))}
-    for a, b in db.session.query(Link.a_ref, Link.b_ref).filter(
-            or_(Link.a_ref.like("object:%"), Link.b_ref.like("object:%")),
-            or_(Link.source == "admin", Link.reviewed_by.isnot(None))):
-        refs.update((a, b))
-    return {int(r[7:]) for r in refs if r.startswith("object:") and r[7:].isdigit()} & mine
-
-
 def forget(databases: list[str] | None = None, everything: bool = False, apply: bool = False) -> list[dict[str, Any]]:
     """What would be (or, with `apply`, is) forgotten, per database."""
     from supagent.knowledge.curated import catalog_texts
@@ -69,25 +51,14 @@ def forget(databases: list[str] | None = None, everything: bool = False, apply: 
             continue
         ids_q = db.session.query(KObject.id).filter(KObject.source_id == src.id)
         objs = db.session.query(KObject).filter(KObject.source_id == src.id).all()
-        mine = {o.id for o in objs}
         keep: set[int] = set()
         if not everything:
-            keep = {o.id for o in objs if _people(o, catalog)} | _on_the_map(mine)
-            for r in db.session.query(Relation).filter(Relation.rejected_at.isnot(None),
-                                                       or_(Relation.a_id.in_(ids_q), Relation.b_id.in_(ids_q))):
-                keep |= {r.a_id, r.b_id} & mine
-        gone_q = ids_q.filter(KObject.id.notin_(keep)) if keep else ids_q
-        # the relations of the objects that go, and the measured or catalog ones of those that stay
-        # (measured again, applied again); a Wrong mark stays while both its ends stay
-        rels = db.session.query(Relation).filter(or_(
-            Relation.a_id.in_(gone_q), Relation.b_id.in_(gone_q),
-            and_(or_(Relation.a_id.in_(ids_q), Relation.b_id.in_(ids_q)), Relation.rejected_at.is_(None))))
+            keep = {o.id for o in objs if _people(o, catalog)}
         row = {"database": src.database_name, "backend": src.backend,
                "objects": dict(Counter(o.kind for o in objs if o.id not in keep)), "kept": len(keep),
-               "relations": rels.count(), "changes": db.session.query(Change).filter(Change.object_id.in_(ids_q)).count()}
+               "changes": db.session.query(Change).filter(Change.object_id.in_(ids_q)).count()}
         if apply:
             db.session.query(Change).filter(Change.object_id.in_(ids_q)).delete(synchronize_session=False)
-            rels.delete(synchronize_session=False)
             gone = db.session.query(KObject).filter(KObject.source_id == src.id)
             if keep:
                 gone = gone.filter(KObject.id.notin_(keep))

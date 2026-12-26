@@ -124,16 +124,38 @@ def computed_fields(conn: Any, index: str) -> dict[str, dict[str, Any]]:
             for f in (meta.fields.values() if meta is not None else []) if f.virtual}
 
 
-def dataset_time_field(database_id: int, names: tuple[str, ...]) -> str | None:
-    """The main time column the team chose for this index in Superset (a physical dataset of the same name), or
-    None: it says the time of the records better than any rule on the names of the date fields."""
+def times_told(database_id: int) -> dict[str, tuple[str, str]]:
+    """{index: (its time field, who says it)}: what a person wrote in the catalog (time_field), else the main time column of the Superset
+    dataset of the same name. Both say the time of the records better than any rule on the names of the date fields."""
     from superset.connectors.sqla.models import SqlaTable
 
-    for t in db.session.query(SqlaTable).filter(SqlaTable.database_id == database_id,
-                                                SqlaTable.table_name.in_(list(names)), SqlaTable.sql.is_(None)):
-        if t.main_dttm_col:
-            return str(t.main_dttm_col)
-    return None
+    from supagent.knowledge.catalog import load_catalog
+
+    out = {str(name): (str(column), "dataset") for name, column in db.session.query(SqlaTable.table_name, SqlaTable.main_dttm_col).filter(
+        SqlaTable.database_id == database_id, SqlaTable.sql.is_(None), SqlaTable.main_dttm_col.isnot(None)) if column}
+    out.update({str(name): (str(spec["time_field"]), "catalog") for name, spec in (load_catalog().get("indices") or {}).items() if (spec or {}).get("time_field")})
+    return out
+
+
+def time_of(stats: dict[str, Any], dates: list[str], told: tuple[str, str] | None) -> None:
+    """The time field of an index among its date fields (`dates`), kept in `stats`: the one that was told, else the one it has, else the
+    first that says timestamp. osagg's local copy of a date (@timestamp_date) is that date."""
+    if told:
+        field = next((f for f in (told[0], told[0].removesuffix("_date")) if f in dates), None)
+        if field:
+            stats["time_field"], stats["time_field_from"] = field, told[1]
+            return
+    if stats.pop("time_field_from", None) or stats.get("time_field") not in dates:      # (no longer told, or the field is gone)
+        chosen = next((d for d in dates if "timestamp" in d.lower()), dates[0] if dates else None)
+        stats["time_field"] = chosen
+        if not chosen:
+            stats.pop("time_field")
+
+
+def dataset_time_field(database_id: int, names: tuple[str, ...]) -> tuple[str, str] | None:
+    """What times_told says of this index, under one of its names."""
+    told = times_told(database_id)
+    return next((told[n] for n in names if n in told), None)
 
 
 def prefer_dataset_time(info: dict[str, Any], fstats: dict[str, dict[str, Any]], database_id: int,
@@ -143,11 +165,11 @@ def prefer_dataset_time(info: dict[str, Any], fstats: dict[str, dict[str, Any]],
     for tickets)."""
     if not info.get("time_field"):
         return
-    chosen = dataset_time_field(database_id, names)
+    chosen, who = dataset_time_field(database_id, names) or ("", "")
     if chosen and chosen != info["time_field"] and (fstats.get(chosen) or {}).get("type") in ("date", "date_nanos"):
         info["time_field"] = chosen
         info["time_range"] = [fstats[chosen].get("min"), fstats[chosen].get("max")]
-        info["time_field_from"] = "dataset"
+        info["time_field_from"] = who
 
 
 def dataset_time_now(obj: KObject, source: Source, database_id: int, names: tuple[str, ...]) -> bool:
@@ -164,52 +186,6 @@ def dataset_time_now(obj: KObject, source: Source, database_id: int, names: tupl
         return False
     obj.stats = stats
     return True
-
-
-PAIR_FIELDS = 6          # pairs of category fields read per index
-PAIR_TERMS = 200         # values of each field in a pair
-
-
-def category_pairs(conn: Any, index: str, fields: list[Any], sample_docs: int) -> list[dict[str, Any]]:
-    """Two fields of one index that feed two categories (categories.fields: APPLICATION and NODE...): which values
-    go together in its documents (the profile's sample), the wider category's field first. The categories learn
-    from them what is part of what (proposed to an admin, never applied alone)."""
-    from supagent.knowledge.facets import field_matches, field_rules, rank
-
-    rules = field_rules()
-    if not rules:
-        return []
-    cats = []
-    for f in fields:
-        if f.sql_type != "VARCHAR" or not f.agg_field:
-            continue
-        cat = next((c for c, rx in rules if field_matches(rx, f.name)), None)
-        if cat is not None:
-            cats.append((cat, f))
-    out: list[dict[str, Any]] = []
-    for i, first in enumerate(cats):
-        for second in cats[i + 1:]:
-            if first[0] == second[0] or len(out) >= PAIR_FIELDS:
-                continue
-            (pc, pf), (cc, cf) = (second, first) if rank(second[0]) < rank(first[0]) else (first, second)   # (0.14.2: swapped
-            #                       in the loop's own names, the fields after it were paired with the wrong one)
-            body = {"size": 0, "terminate_after": sample_docs, "aggs": {"p": {
-                "terms": {"field": pf.agg_field, "size": PAIR_TERMS},
-                "aggs": {"c": {"terms": {"field": cf.agg_field, "size": PAIR_TERMS}}}}}}
-            try:
-                res = conn.transport.search(index, body)
-            except SourceStopped:
-                raise
-            except Exception:  # pylint: disable=broad-except
-                continue
-            rows = []
-            for b in ((res.get("aggregations") or {}).get("p") or {}).get("buckets") or []:
-                for c in (b.get("c") or {}).get("buckets") or []:
-                    rows.append([str(b["key"]), str(c["key"]), int(c["doc_count"])])
-            if rows:
-                out.append({"parent": [pc, pf.name], "child": [cc, cf.name], "pairs": rows[:5000],
-                            "at": __import__("datetime").datetime.utcnow().isoformat(timespec="seconds")})
-    return out
 
 
 def profile_index(conn: Any, index: str, meta: Any) -> tuple[dict[str, Any], dict[str, dict[str, Any]]]:
@@ -262,9 +238,6 @@ def profile_index(conn: Any, index: str, meta: Any) -> tuple[dict[str, Any], dic
             fstats[f.name]["top"] = [[str(b["key"]), b["doc_count"]] for b in buckets[:12]]
     info: dict[str, Any] = {"sampled_docs": sampled, "profiled_on": dt.date.today().isoformat(),
                             "profiled_at": dt.datetime.utcnow().strftime("%Y-%m-%d %H:%M UTC")}
-    pairs = category_pairs(conn, index, fields, sample_docs)
-    if pairs:
-        info["category_pairs"] = pairs
     try:
         full = conn.transport.search(index, {"size": 0, "track_total_hits": True})
         info["docs"] = full["hits"]["total"]["value"]
@@ -289,7 +262,7 @@ def learn_indices(run: Run, source: Source, database: Any, deadline: float, prog
                   only: list[str] | None = None) -> dict[str, Any]:
     """Learn the indices of an osagg database until `deadline`. (0.13.0) `only`: these tables, already listed by the light
     learning, the others not looked at."""
-    from supagent.tools import _connection
+    from supagent.sources import _connection
 
     include, exclude = settings.get("learn.indices"), settings.get("learn.indices_exclude")
     limit = int(settings.get("learn.max_objects"))
@@ -304,7 +277,7 @@ def learn_indices(run: Run, source: Source, database: Any, deadline: float, prog
     today = dt.date.today()
     families: dict[str, list[str]] = {}
     try:
-        # a pattern (osagg-lab-*) is a table over several indices: its fields are the indices' own
+        # a pattern (platform-prod-*) is a table over several indices: its fields are the indices' own
         names = [n for n in conn.list_tables() if matches(n, include, exclude) and not any(c in n for c in "*?[")]
         listed_all = len(names) <= limit
         if not listed_all:
