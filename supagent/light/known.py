@@ -6,7 +6,10 @@ and the same way.
 over two dates. It is an entry of the same book as what the team teaches (light.routing), after it: one figure, one source, in the chat, the tools and the reports.
 
 A whole question is forgotten after two weeks, when the team changes a rule, a note, a formula or its routing, when a source is gone, and when somebody says that the
-answer is not right. Nothing here is shown to be reviewed: it is what the LLM would choose again."""
+answer is not right. Nothing here is shown to be reviewed: it is what the LLM would choose again.
+
+(0.20.0) Each choice says among which sources it was made (`seen`): those that the person who asked may read. It is used again for who may read no more than these, and may
+read the source that was chosen; the others choose for themselves. "CPU" asked by a person without Prometheus was the hours of CPU of an index of jobs, for everybody."""
 
 from __future__ import annotations
 
@@ -68,28 +71,52 @@ def stamp() -> str:
     return "|".join(str(x) for x in (__version__, *some))[:80]
 
 
-def _mark(text: str) -> str:
-    return hashlib.sha1(text.encode()).hexdigest()
+def _mark(text: str, seen: Iterable[int] = ()) -> str:
+    """`seen`: the sources among which it was chosen; the same words have a choice for each set of rights."""
+    return hashlib.sha1("|".join([text, *(str(i) for i in sorted(seen))]).encode()).hexdigest()
+
+
+def _seen(row: Any) -> list[int]:
+    return [int(i) for i in (row.chosen or {}).get("seen") or []]
+
+
+def _rows(text: str) -> list[Any]:
+    """What was chosen for these words, whoever asked: first the choice of who could read the most."""
+    from supagent.models import Known
+
+    some = [r for r in db.session.query(Known).filter(Known.words == text[:1000]).order_by(Known.id) if r.mark == _mark(text, _seen(r))]
+    return sorted(some, key=lambda r: -len(_seen(r)))
+
+
+def _drop(text: str) -> int:
+    """These words are chosen again, for everybody."""
+    some = _rows(text)
+    for r in some:
+        db.session.delete(r)
+    db.session.commit()
+    return len(some)
 
 
 def recall(text: str, sources: set[int]) -> dict[str, Any] | None:
     """What was chosen for these words: {"measures": [[id, by, how]], "plan": {...} or None, "unused": [...], "since": "22/12"}. None: nothing, or
-    it is no longer to be trusted."""
-    from supagent.models import KObject, Known
+    it is no longer to be trusted. `sources`: those that who asks may read."""
+    from supagent.models import KObject
 
-    if not text:
+    if not text or not sources:
         return None
     try:
-        row = db.session.query(Known).filter_by(mark=_mark(text)).first()
-        if row is None:
-            return None
-        ids = {int(m[0]) for m in row.chosen["measures"]}
-        there = {i for (i,) in db.session.query(KObject.id).filter(KObject.id.in_(ids), KObject.gone_at.is_(None), KObject.source_id.in_(sources or {0}))}
-        if row.stamp != stamp() or row.created_at < dt.datetime.utcnow() - dt.timedelta(days=DAYS):
-            db.session.delete(row)
+        rows, now = _rows(text), stamp()
+        for old in [r for r in rows if r.stamp != now or r.created_at < dt.datetime.utcnow() - dt.timedelta(days=DAYS)]:
+            db.session.delete(old)
+            rows.remove(old)
+        row = None
+        for r in rows:
+            ids = {int(m[0]) for m in r.chosen["measures"]}
+            if sources <= set(_seen(r)) and db.session.query(KObject.id).filter(KObject.id.in_(ids), KObject.gone_at.is_(None), KObject.source_id.in_(sources)).count() == len(ids):
+                row = r
+                break
+        if row is None:                                        # (this person may not read it, or may read more: another one may use it)
             db.session.commit()
-            return None
-        if ids - there:                                        # (this person may not read it: another one may)
             return None
         row.used = int(row.used or 0) + 1
         out = {**row.chosen, "since": f"{row.created_at:%d/%m}"}
@@ -101,16 +128,19 @@ def recall(text: str, sources: set[int]) -> dict[str, Any] | None:
         return None
 
 
-def keep(text: str, question: str, measures: list[Any], plan: dict[str, Any] | None = None, unused: list[str] = (), notes: list[Any] = ()) -> None:
+def keep(text: str, question: str, measures: list[Any], plan: dict[str, Any] | None = None, unused: list[str] = (), notes: list[Any] = (), seen: Iterable[int] = ()) -> None:
+    """`seen`: the sources that who asked may read."""
     from supagent.models import Known
+
+    seen = sorted(seen)
 
     if not text or not measures:
         return
     for again in (True, False):
         try:
-            db.session.query(Known).filter_by(mark=_mark(text)).delete()
-            db.session.add(Known(mark=_mark(text), words=text[:1000], question=question[:500], stamp=stamp(), used=0,
-                                 chosen={"measures": [list(m) for m in measures], "plan": plan, "unused": list(unused), "notes": [list(x) for x in notes]}))
+            db.session.query(Known).filter_by(mark=_mark(text, seen)).delete()
+            db.session.add(Known(mark=_mark(text, seen), words=text[:1000], question=question[:500], stamp=stamp(), used=0,
+                                 chosen={"measures": [list(m) for m in measures], "plan": plan, "unused": list(unused), "notes": [list(x) for x in notes], "seen": seen}))
             db.session.commit()
             return
         except Exception as ex:  # pylint: disable=broad-except   (kept by another one at the same moment, or no table yet)
@@ -136,21 +166,15 @@ def _made() -> bool:
 
 def forget(steps: list[dict[str, Any]]) -> int:
     """Somebody says that this answer is not right: the LLM chooses again the next time."""
-    from supagent.models import Known
-
-    marks = [_mark(str(x)) for s in steps or [] if isinstance(a := s.get("args"), dict) for x in [a.get("known"), *(a.get("figures") or [])] if x]
-    if not marks:
-        return 0
-    n = db.session.query(Known).filter(Known.mark.in_(marks)).delete(synchronize_session=False)
-    db.session.commit()
-    return n
+    args = [s["args"] for s in steps or [] if isinstance(s.get("args"), dict)]
+    return sum(_drop(x) for x in dict.fromkeys(str(x) for a in args for x in [a.get("known"), *(a.get("figures") or [])] if x))
 
 
 # --------------------------------------------------------------------------------------------- #
 # (0.19.0) the figures chosen before, by their own words
 # --------------------------------------------------------------------------------------------- #
 FIGURE, MOST = "figure: ", 1000
-RULES = "2:"                                                 # (0.19.1) how a figure is proved before it is kept: those of older rules are chosen again
+RULES = "3:"                                                 # (0.19.1) how a figure is proved before it is kept: those of older rules are chosen again (3: 0.20.0, `seen`)
 _BOOK: dict[str, Any] = {}
 
 
@@ -168,21 +192,28 @@ def meant_by(words: Iterable[str]) -> str:
     return RULES + _mark("\n".join(asking.definitions(sorted(set(words)))))
 
 
-def figures() -> list[Any]:
-    """The figures chosen before, as entries of the book (routing.Chosen). Read again when one was kept or forgotten."""
+def figures(sources: set[int] | None = None) -> list[Any]:
+    """The figures chosen before, as entries of the book (routing.Chosen), one for the same words: the choice of who could read the most. Read again when one was kept or
+    forgotten. `sources`: those that who asks may read; None: whoever asks (the list of Teach)."""
     from supagent.light.routing import Chosen
-    from supagent.models import Known
+    from supagent.models import KObject, Known
 
     try:
         sign = tuple(db.session.query(sa.func.count(Known.id), sa.func.max(Known.id), sa.func.max(Known.created_at)).filter(Known.words.like(FIGURE + "%")).first())
         if _BOOK.get("sign") != (sign, id(db.engine)):
             some = []
-            for row in db.session.query(Known).filter(Known.words.like(FIGURE + "%"), Known.stamp.like(RULES + "%")).order_by(Known.id.desc()).limit(MOST):
+            rows = db.session.query(Known).filter(Known.words.like(FIGURE + "%"), Known.stamp.like(RULES + "%")).order_by(Known.id.desc()).limit(MOST).all()
+            of = dict(db.session.query(KObject.id, KObject.source_id).filter(KObject.id.in_({int(m[0]) for row in rows for m in (row.chosen.get("measures") or [])[:1]} or {0})).all())
+            for row in sorted(rows, key=lambda x: -len(_seen(x))):
                 r = row.chosen.get("route") or {}
                 some.append((Chosen([row.words[len(FIGURE):]], **{k: v for k, v in r.items() if k in ("ask", "calculate", "field", "only")}, when=f"{row.created_at:%Y-%m-%d}",
-                                    called=dict(row.chosen.get("called") or {})), row.stamp))
+                                    called=dict(row.chosen.get("called") or {})), row.stamp, set(_seen(row)), next((of.get(int(m[0])) for m in (row.chosen.get("measures") or [])[:1]), None)))
             _BOOK.update(sign=(sign, id(db.engine)), some=some)
-        return [r for r, _s in _BOOK["some"]]
+        out: dict[str, Any] = {}
+        for r, _stamp, seen, source in _BOOK["some"]:
+            if sources is None or sources <= seen and source in sources:
+                out.setdefault(r.words[0], r)
+        return list(out.values())
     except Exception as ex:  # pylint: disable=broad-except   (no table yet: the LLM chooses, as always)
         db.session.rollback()
         log.info("supagent: the figures chosen before could not be read: %s", str(ex)[:200])
@@ -191,37 +222,33 @@ def figures() -> list[Any]:
 
 def still_meant(r: Any) -> bool:
     """What the team wrote about these words is what it was when the figure was chosen; else it is forgotten."""
-    from supagent.models import Known
-
-    stamp_ = next((s for x, s in _BOOK.get("some") or [] if x is r), "")
-    if stamp_ == meant_by(r.words[0].split()):
+    if next((x[1] for x in _BOOK.get("some") or [] if x[0] is r), "") == meant_by(r.words[0].split()):
         return True
-    db.session.query(Known).filter_by(mark=_mark(FIGURE + r.words[0])).delete()
-    db.session.commit()
+    _drop(FIGURE + r.words[0])
     return False
 
 
-def keep_figure(words: Iterable[str], measure: Any, called: dict[str, str] | None = None, question: str = "") -> str:
+def keep_figure(words: Iterable[str], measure: Any, called: dict[str, str] | None = None, question: str = "", seen: Iterable[int] = ()) -> str:
     """This figure is read this way from now on. Its key; "": it cannot be written as one (a share, a formula of a server), or it is kept already and its
-    source is still there: the first choice stays, for everybody."""
+    source is still there: the first choice stays, for everybody who may read the same (`seen`: the sources that who asked may read)."""
     from supagent.light import teach
     from supagent.light.routing import lost
     from supagent.models import Known
 
-    words = figure_words(words).split()
+    words, seen = figure_words(words).split(), sorted(seen)
     text = figure_key(words)
-    if not words:
+    if not words or not seen:
         return ""
-    had = next((r for r in figures() if FIGURE + r.words[0] == text), None)
+    had = next((r for r in figures(set(seen)) if FIGURE + r.words[0] == text), None)
     if had is not None and still_meant(had) and not lost(had):
         return ""
     r = teach.route_of([" ".join(words)], measure)
     if r is None:
         return ""
     try:
-        db.session.query(Known).filter_by(mark=_mark(text)).delete()
-        db.session.add(Known(mark=_mark(text), words=text[:1000], question=question[:500], stamp=meant_by(words), used=0,
-                             chosen={"measures": [[measure[0], [], measure[2]]], "plan": None, "unused": [], "route": r.kept(), "called": {k: v[:80] for k, v in (called or {}).items() if v}}))
+        db.session.query(Known).filter_by(mark=_mark(text, seen)).delete()
+        db.session.add(Known(mark=_mark(text, seen), words=text[:1000], question=question[:500], stamp=meant_by(words), used=0,
+                             chosen={"measures": [[measure[0], [], measure[2]]], "plan": None, "unused": [], "route": r.kept(), "called": {k: v[:80] for k, v in (called or {}).items() if v}, "seen": seen}))
         db.session.commit()
         return text
     except Exception as ex:  # pylint: disable=broad-except   (kept by another one at the same moment, or no table yet)
@@ -232,11 +259,7 @@ def keep_figure(words: Iterable[str], measure: Any, called: dict[str, str] | Non
 
 def forget_figure(words: str) -> bool:
     """A person says that this choice is not right: the next question chooses again."""
-    from supagent.models import Known
-
-    n = db.session.query(Known).filter_by(mark=_mark(FIGURE + words)).delete()
-    db.session.commit()
-    return bool(n)
+    return bool(_drop(FIGURE + words))
 
 
 # --------------------------------------------------------------------------------------------- #

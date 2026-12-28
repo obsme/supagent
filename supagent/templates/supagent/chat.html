@@ -82,10 +82,10 @@
     <section class="now" id="now" aria-live="polite" hidden></section>
     <h1>Ask about production</h1>
     <p>It reads your metrics, logs and dashboards, and says what is unusual.</p>
-    <div class="suggestions">
+    {% if light_ask %}<div class="suggestions">
       {% for q in light_ask %}<button type="button" class="chip">{{ q }}</button>
       {% endfor %}
-    </div>
+    </div>{% endif %}
   </div>
 </template>
 

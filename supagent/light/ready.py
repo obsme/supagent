@@ -1,7 +1,7 @@
 """Is it ready? Everything an answer needs, really tried, in the order it is needed (0.14.0).
 
-A setting that is saved proves nothing: here each source is asked, one real panel of each system is computed, the LLM answers
-one word. Each line is a state, what was found and, when something is missing, the one thing to do. All of it at the same
+A setting that is saved proves nothing: here each source is asked, one real panel of each system is computed, the LLM fills
+in one form. Each line is a state, what was found and, when something is missing, the one thing to do. All of it at the same
 time, each under its own time limit: a source that hangs costs its line, never the page. Settings, "Check everything";
 `superset supagent check`."""
 
@@ -84,7 +84,35 @@ def _llm() -> Line:
         return Line("llm", "LLM", BAD, f"it does not answer: {_why(ex)}", "Settings, LLM: check the address and the token, then Test the LLM. Meanwhile the chat answers with the figures alone.")
     took = time.time() - t0
     said = f"{client.model} answers in {took:.1f} s"
-    return Line("llm", "LLM", WARN if took > SLOW_LLM else OK, said + (": busy or slow, the figures come first and its sentences after" if took > SLOW_LLM else ""))
+    how, why, long_ = _form(client)
+    if why:
+        return Line("llm", "LLM", BAD, f"{said}, but {why}: no question can be asked of the metrics and the indices", "Its server or gateway must let one of these through: response_format (json_schema), tools, or a JSON answer. "
+                    "The log of Superset has what it answered.")
+    slow = max(took, long_ / 3) > SLOW_LLM
+    return Line("llm", "LLM", WARN if slow else OK, f"{said}; it chooses a source and its conditions ({how}) in {long_:.1f} s" + (": busy or slow, each answer waits for it" if slow else ""))
+
+
+def _form(client: Any) -> tuple[str, str, float]:
+    """(0.20.0) (how the form is filled in, why it is not, seconds): what each question on the data asks of the LLM, really asked. "OK" was the only word tried until 0.19.1: a server
+    that takes the tools out answered it, and the chat read dashboards."""
+    from supagent import llm as L
+    from supagent.light import asking, several
+    from supagent.light.agent import _why
+
+    card = asking.Card("S1", "index", 0, "example-jobs", 0, fields={"STATUS": "word", "NODE": "word", "DURATION": "number"}, values={"STATUS": ["SUCCESS", "FAILED", "RUNNING"]},
+                       text="S1: index example-jobs (1,000 records). One record for each job.\n  fields: STATUS (word, 3 values): SUCCESS, FAILED, RUNNING; NODE (word, 40 values); DURATION (number, seconds)")
+    t0 = time.time()
+    try:
+        with L.llm_task("test"):
+            got = several.fill(client, "how many failed jobs today?", [card], [], [], "today", [])
+    except several.NoForm:
+        return "", "it writes a text instead of filling in the form", time.time() - t0
+    except Exception as ex:  # pylint: disable=broad-except   (its reason is the line)
+        return "", f"it does not fill in the form: {_why(ex)}", time.time() - t0
+    only = got[0][0][0][2].get("only") if got and got[0] else None
+    if not only or [str(v) for v in only[0][2]] != ["FAILED"]:
+        return "", "it fills in the form with something else than \"failed jobs\"", time.time() - t0
+    return "JSON form" if L._FORMS.get(client.base, True) and not client.reasons() else "tool call" if L._CALLS.get(client.base, True) else "text", "", time.time() - t0
 
 
 def _system(system: str) -> Line:
@@ -193,10 +221,70 @@ def _data() -> list[Line]:
             out.append(Line(f"data:{d.id}", d.database_name, WARN, "it answers, nothing is learned yet", "Settings, Daily learning: Learn now."))
         else:
             old = s.last_learned_at is None or (dt.datetime.utcnow() - s.last_learned_at).days >= 3
-            out.append(Line(f"data:{d.id}", d.database_name, WARN if old else OK, f"it answers; {what} known, learned {_when(s.last_learned_at)}",
-                            "The daily learning does not run: see Background work." if old else ""))
+            works, said = _one_query(s, kind)
+            out.append(Line(f"data:{d.id}", d.database_name, WARN if old or not works else OK, f"it answers; {what} known, learned {_when(s.last_learned_at)}; {said}",
+                            "The daily learning does not run: see Background work." if old else "" if works else "Try this query in SQL Lab: the chat asks this database in the same way."))
     out += [Line(f"data:{name}", name, WARN, why, "") for name, why in left.items() if not why.startswith("not in ")]
     return out or [Line("data", "Data", BAD, "no Prometheus / Mimir (promagg) or OpenSearch (osagg) database in Superset", "Superset, Settings, Database Connections: add one.")]
+
+
+def _one_query(source: Any, kind: str) -> tuple[bool, str]:
+    """(0.20.0) (it works, what was read): the query of a question, really run, on the largest index of this database, or on the metric that the dashboards read the most."""
+    from flask import g
+
+    from supagent.common import now
+    from supagent.light import finder
+    from supagent.light import window as W
+    from supagent.light.measures import read_named
+    from supagent.light.reading import Shared, human
+    from supagent.models import KObject
+
+    if source.id not in {s.id for s in _mine()}:
+        return False, "this person may not query it"
+    rows = db.session.query(KObject).filter(KObject.source_id == source.id, KObject.kind == kind, KObject.gone_at.is_(None)).limit(5000).all()
+    used = finder.index().used
+    best = sorted(rows, key=lambda o: (-float(d if isinstance(d := (o.stats or {}).get("docs"), (int, float)) else 0), -len(used.get(f"{o.kind}:{o.name}".lower(), ())), o.id))[:3]
+    at = now()
+    got = read_named(g.user.username, [(o.id, [], "count" if kind == "index" else None) for o in best], Shared(W.default(at), at, where={}), 12)
+    good = next(((o, r) for o, r in zip(best, got) if r.status == "ok" and r.lines and r.lines[0].value is not None), None)
+    if good is not None:
+        return True, f"{good[0].name} read: {human(good[1].lines[0].value, good[1].unit)}{' records' if kind == 'index' else ''}, last 24 hours"
+    lost = next(((o, r) for o, r in zip(best, got) if r.status not in ("empty", "ok", "quiet")), None)
+    return lost is None, f"a query on {lost[0].name} fails: {lost[1].reason or lost[1].status}" if lost is not None else f"no data in the last 24 hours in {best[0].name}" if best else "nothing to query"
+
+
+def _mine() -> list[Any]:
+    from supagent.knowledge.curated import sources_of_user
+
+    return sources_of_user()
+
+
+def _rights() -> Line | None:
+    """(0.20.0) Who has the chat and not the data: these people are answered by the dashboards alone, whatever they ask."""
+    from superset.extensions import security_manager as sm
+    from superset.models.core import Database
+
+    from supagent.models import Source
+
+    sources = [(s, d) for s in db.session.query(Source) if (d := db.session.get(Database, s.database_id)) is not None]
+    if not sources:
+        return None
+    mine = {s.id for s in _mine()}
+    closed = [d.database_name for s, d in sources if s.id not in mine]
+    if closed:
+        return Line("rights", "Rights", BAD if len(closed) == len(sources) else WARN, f"this person may not query {first_of(closed, 4, False)}: questions on it find no data",
+                    "Superset, Settings, List Roles: give one of their roles \"database access on\" this database.")
+    lacking: dict[str, list[str]] = {}
+    for role in db.session.query(sm.role_model):
+        held = {(p.permission.name, p.view_menu.name) for p in role.permissions if p.permission is not None and p.view_menu is not None}
+        if ("can_read", "AIAgent") not in held or held & {("all_database_access", "all_database_access"), ("all_datasource_access", "all_datasource_access")}:
+            continue
+        if no := [d.database_name for _s, d in sources if ("database_access", d.perm) not in held]:
+            lacking[role.name] = no
+    if lacking:
+        return Line("rights", "Rights", WARN, "roles that have the chat and may not query the data by themselves: " + first_of([f"{r} ({first_of(no, 3, False)})" for r, no in lacking.items()], 4, False, "; "),
+                    "Who has only such a role gets no figure of its own query: give the role \"database access on\" these databases, or a second role that has it.")
+    return Line("rights", "Rights", OK, "each role that has the chat may query the data")
 
 
 def _asked(database: Any) -> str:
@@ -301,7 +389,7 @@ def check(username: str, seconds: float = SECONDS) -> list[Line]:
     from supagent.security import acting_as
 
     app = current_app._get_current_object()
-    what: list[tuple[str, str, Callable[[], Any]]] = [("version", "Version", _version), ("clock", "Clock", _clock), ("data", "Data", _data)] + [
+    what: list[tuple[str, str, Callable[[], Any]]] = [("version", "Version", _version), ("clock", "Clock", _clock), ("data", "Data", _data), ("rights", "Rights", _rights)] + [
         (s, NAMES[s], lambda s=s: _system(s)) for s in SYSTEMS] + [("production", "Production", _production), ("llm", "LLM", _llm), ("work", "Background work", _work), ("map", "Map", _map), ("taught", "Teach", _taught)]
     found: dict[str, Any] = {}
 

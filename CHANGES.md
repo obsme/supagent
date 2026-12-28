@@ -1,5 +1,70 @@
 # Changes
 
+## 0.20.0 — 2026-12-28
+
+**A question goes to the metrics and the indices; a dashboard is read only when you ask for it. Charts in the conversation.** Same tables (v24): from any version, install the wheel on every host, `superset supagent init` once, restart.
+
+**The data first, in every case**
+
+* A dashboard whose title looks like the question (*Failed jobs*, *Jobs status*, *CPU usage*) took it, and so did the words *chart* and *graph*, and the word *status* beside a value. All of these are asked of osagg and promagg now.
+* **When the data were not asked, the answer says why**: the LLM did not answer (with its reason), it does not fill in the form, this person may not query the database, nothing is learned of it yet. Until now a dashboard was read in their place, often
+  without a word. The dashboards that come near are buttons under the answer.
+* A dashboard is read for *how is production?*, *analyse ...*, *the dashboard ...*, *any problem on ...*, and for a platform that has only dashboards.
+* *Overview of SHOP*, *diagnose srv-3*, *health of srv-3* are what *check srv-3* is: these verbs were taken for the name of a figure.
+* An LLM server, or a gateway before it, that takes neither a JSON schema nor tools: the form is asked for in plain text. No question reached the data there.
+
+**The rights of each person**
+
+* **Fixed: what a person with fewer rights was given became the answer of everybody** (0.18.0 to 0.19.1). The chat keeps which source it chose for a question or a figure. A person who may not query Prometheus asked for the *CPU* of a server and got the hours of CPU of an index of jobs, the only thing they may
+  read; from then on it was the CPU for the administrator too. Now a choice is used again only for people who may read no more than the one who asked, and who may read the source. What the chat had chosen by itself before is chosen again; what you taught stays.
+* **Fixed: a missing right was hidden by a page of the team**. Who may query none of the databases and asked for a figure got *No metric data is available* as soon as a page of the wiki had the words of the question. The answer is now the reason, and which right to give. *Whom do I call for ...?* is still answered from the pages.
+
+**Charts**
+
+* *Chart of the failed jobs by application*, *plot the CPU of srv-3*, *compare SHOP and STOCK in a chart*, *the queue today against yesterday, as a graph*, and *make a chart of it* after an answer. A line over time, a line or a bar for each name, two bars
+  for two dates. The next questions of the conversation stay charts. When nothing can be drawn, the answer says so, with the figures.
+* **Fixed: a chart that stopped too early** (0.19.0 and 0.19.1 too): the page could receive the first 40 points only of a longer chart, so a day was drawn until 10:00, and a comparison of two servers showed one. The figures in the text and in the
+  table were right.
+* *The memory of the 5 busiest servers* is five servers, in words and in a chart; it was one average.
+
+**Filters**
+
+* **Said in the conversation**: *for us a bad job is FAILED or KILLED*, *by long I mean more than 2 hours*, *only PROD from now on*. Noted, used in each question after, said in the answer, and never given to somebody else. *Forget that* ends it.
+* **A second state takes the place of the first**: after *failed jobs in EMEA*, *and killed in EMEA?* counted the jobs that are failed and killed: 0, in every version, when the field is not called as it is said (*STATUS_INFO* for a status).
+* **Said about something**: *for batch jobs, "long" means longer than 4 hours*, *when we talk about tickets, urgent is P1 or P2*, *pour nous, « les nôtres » ce sont SHOP et STOCK*. It is used for that thing, not for the orders after the jobs.
+* **A limit that somebody says is the one that is read**: *took longer than 30 min*, *long means over 1 hour*, *running for more than 2 hours*. A ready flag of the index (*LONG_RUNNING = true*, whose limit is another one) was often read in its place, or the limit
+  was left out. When a limit cannot be applied, the answer says *Not limited to ...*. A record that has not ended has no duration: for *running* or *open*, it is the time since it began.
+* **"Still running right now"** is of all those that run now, whenever they began, not of the last hour. An index that writes a line at each change of status keeps its RUNNING lines after the end: the answer says that they do not tell which ones still run.
+* **A name that nobody said is no condition**: *how many jobs in EMEA* was of two servers, because a page of the team names them for something else.
+* **The next question**: *now only for SHOP* keeps the period (*now* made it the last hour), and *and how many are still running?* after the failed ones is of those that run, not of both.
+* The CPU of a server is its CPU, whatever the LLM adds about the modes (*mode != idle* gave the average of each mode).
+* **Taught as people write it**: *An abandoned job is STATUS = KILLED*, on the page *Teach*, was cut at the sign `=` and kept as the meaning of *An abandoned job is STATUS*.
+* A word of the glossary counts only for an index where it can be true: *late* of the reports was told for the orders too.
+* **Written in the catalog**: *a heavy job is a run with DURATION_S > 7200*, *an abandoned job is STATUS = KILLED* are applied wherever you wrote them: in a rule, in the description of the index or of the field, in the glossary, in a saved metric, beside the codes
+  of a field (*2 = failed*). Until now only the first 100 characters of a description (180 of the first index) and the first 240 of a rule were given to the LLM, with the two rules that have the most words of the question, and it made the limit up. The rule
+  that explains the unusual word (*heavy*) comes first, and the sentence with the condition is given, wherever it is in the text. A long description that you wrote is searched whole.
+
+**The opening page**
+
+* Only *How is production?*, when its dashboards are chosen, and the questions you add with their own dashboards: *Settings → What the chat does → More ready questions* (`light.questions`).
+
+**Is it ready?**
+
+* The LLM fills in a real form (it was asked to say *OK*), one real query runs on each database, and a new line, *Rights*, names the roles that have the chat and may not query the data: people who have only such a role got dashboards, whatever they asked.
+
+**Measured** (the lab, 2026-12-28): 4,655 unit tests passed, none failed, 97.1 % of the lines and 92.1 % of the branches; 29 more for the MCP server, 22 in a browser. 260 answers to earlier questions, read again with the same answers of the LLM: two said more, no figure changed.
+**Questions written by another model, each asked once to two versions, read without knowing which one answered:**
+
+* 69 questions to 0.19.1 and to a first build of 0.20.0, on a platform with 16 dashboards titled like questions: right 27, then **35**; limit said 18 and 18; wrong without a word 24, then **16**. 15 answers better, 4 worse.
+* 26 others, on limits, meanings and follow-ups, to that build and to the next one, with the corrections of *Filters* above: right 10, then **13**; limit said 9, then 6; wrong without a word **7 and 7**. A small set: it shows no fewer wrong answers.
+* After them, four corrections that no exam measured: a finished job is not counted for one that still runs; the whole chart reaches the page; a choice made by a person with fewer rights is not everybody's; a missing right is said. They were found by looking at the pictures and by asking as
+  people with fewer rights: the exams read the figures, and were asked as an administrator.
+
+Half of the last 26 answers took 11.1 s at most, nine in ten 17.5 s.
+
+**Not good yet**, seen in these exams: the regulatory reports taken for the daily reports of the chat (*combien de rapports ont été livrés en retard ?*); a list that is only mentioned (*our critical applications*, when nobody wrote which ones) is said to be read, and is not; a limit
+on the time that tasks wait, which no source holds, lost without a word; the load of a pool read as its number of tasks; a team that the data do not have replaced by another; *we call a server dead when it is down* is not noted; a typing mistake in a date (*yesterday insted*).
+
 ## 0.19.1 — 2026-12-26
 
 **The figure of one question given to the next person is corrected; one short question back when a word is not known here.** Same tables (v24), same settings: from any version, install the wheel on every host, `superset supagent init` once, restart.

@@ -53,10 +53,11 @@ def catalog(routes, data, monkeypatch):  # noqa: F811
     ("late means more than two hours after the plan", ["late"], "more than two hours after the plan"),
     ("“revenue” or “chiffre d'affaires” = sum of AMOUNT", ["revenue", "chiffre d'affaires"], "sum of AMOUNT"),
     ("un colis perdu c'est un colis sans scan depuis 3 jours", ["un colis perdu"], "un colis sans scan depuis 3 jours"),
+    ("An abandoned run is ROBOT_STATE = LOST.", ["An abandoned run"], "ROBOT_STATE = LOST."), ("A late run is a run with DELAY_S = 5", ["A late run"], "a run with DELAY_S = 5"), ("a run that is late = more than two hours", ["a run that is late"], "more than two hours"),
     ("Note: the belt = stop it first", ["Note: the belt"], "stop it first"), ("STATUS=FAILED", [], "STATUS=FAILED"), ("the night team restarts the robots at 5", [], "the night team restarts the robots at 5"),
     ("the robots that stop at night for more than an hour are restarted", [], "the robots that stop at night for more than an hour are restarted"),
     ("the = that", [], "the = that")])
-def test_what_is_explained_and_what_is_said_of_it(text, words, rest):
+def test_what_is_explained_and_what_is_said_of_it(light, text, words, rest):  # noqa: F811
     from supagent.light import teach
 
     assert teach.cut(text) == (words, rest)
@@ -108,6 +109,21 @@ def test_the_words_of_the_list_are_read_as_they_are(lessons, said, means):
     got = teach.read(f"run time = {said}", "admin")
     assert got["kind"] == "figure" and got["means"] == means
     assert teach.read(f"run time = {got['means']}", "admin")["keep"] == got["keep"]
+
+
+@pytest.mark.parametrize("sentence, only, asked, shown", [
+    ("An abandoned run is STATUS = FAILED.", ["STATUS=FAILED"], "how many abandoned runs yesterday?", "STATUS = FAILED"),
+    ("A heavy run is a run with DURATION_S > 60.", ["DURATION_S>60"], "number of heavy runs yesterday", "DURATION_S > 60")])
+def test_a_filter_written_as_people_write_it(lessons, data, monkeypatch, sentence, only, asked, shown):  # noqa: F811
+    """(0.20.0) "An abandoned run is STATUS = FAILED" was kept as the meaning of "An abandoned run is STATUS"."""
+    from supagent.light import teach
+
+    lessons(form(source="S1", calculate="count", only=only))
+    got = teach.read(sentence, "admin")
+    assert got["words"] == [sentence.split(" is ")[0]] and got["kind"] == "figure", got
+    teach.keep(got["keep"], "alice")
+    answer, _t, agent = _ask(monkeypatch, asked, Talk(RuntimeError("never asked")))
+    assert agent.calls == 0 and shown in answer, answer
 
 
 def test_what_is_no_figure_is_an_explanation(lessons, data, monkeypatch):  # noqa: F811
@@ -418,7 +434,7 @@ def test_what_the_chat_chose_is_listed_kept_or_forgotten(app, monkeypatch):
     one = routing.Chosen(["fail job"], ask="index:jobs", calculate="count", only=["STATUS=FAILED"], when="2026-12-24", called={"en": "failed jobs"})
     gone = []
     with app.app_context():
-        monkeypatch.setattr(known, "figures", lambda: [one])
+        monkeypatch.setattr(known, "figures", lambda *_a: [one])
         monkeypatch.setattr(known, "forget_figure", lambda w: gone.append(w) or w == "fail job")
         got = teach.listed()["chosen"]
         assert [(x["id"], x["words"], x["kind"]) for x in got] == [("chosen:fail job", ["failed jobs"], "chosen")] and got[0]["edit"].startswith("failed jobs = how many in jobs where")

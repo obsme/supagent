@@ -1,6 +1,6 @@
 # supagent user guide
 
-For supagent 0.19.1 on Apache Superset 6.1. The installation is in [START-HERE.md](START-HERE.md) (one page) and `INSTALL.txt`; every setting in [SETTINGS.md](SETTINGS.md).
+For supagent 0.20.0 on Apache Superset 6.1. The installation is in [START-HERE.md](START-HERE.md) (one page) and `INSTALL.txt`; every setting in [SETTINGS.md](SETTINGS.md).
 
 | You are | Read |
 |---|---|
@@ -22,6 +22,9 @@ ES|QL and DSL queries, traces, value scripts, derivatives, calculations on each 
 Before you ask anything, the empty chat says the state of production in one sentence: *2 of 15 figures need attention*, or *Nothing unusual*. Under it, the few lines to look at, the worst first, each with its figure and its
 usual value. **Click a line: its question is asked.** What was unusual in the last 24 hours and is back to usual is one line more. The LLM is not used for this, and the page follows production as long as it stays open (every two minutes).
 
+**The ready questions (0.20.0)** are *How is production?*, when its dashboards are chosen, and the ones that an administrator adds: *Settings → What the chat does → More ready questions*, a question and the dashboards that answer it
+(*How is the night batch?*: two titles). It is answered as *How is production?* is, from these dashboards only. No other question is proposed there.
+
 ## What to ask
 
 | You want | Write |
@@ -37,6 +40,8 @@ usual value. **Click a line: its question is asked.** What was unusual in the la
 | The first ones (0.19.0) | *Which 5 servers have the highest CPU now?*, *top 3 pools by failed jobs this week* |
 | A figure (0.15.0) | *Which server had the most failed runs last week?*, *average amount of the orders per country yesterday*, *in prometheus, network traffic per region* |
 | Several figures (0.18.0) | *Failed jobs and CPU per server yesterday*, *what share of the orders was returned, by country?* |
+| A chart (0.20.0) | *Chart of the failed jobs by application yesterday*, *plot the CPU of srv-12*, *compare SHOP and STOCK in a chart*; after an answer: *make a chart of it* |
+| What a word means, for this conversation (0.20.0) | *For us a bad job is FAILED or KILLED*, then *how many bad jobs yesterday?*; *only PROD from now on* |
 | Two dates (0.18.0) | *Compare the failed jobs of yesterday with last Monday, by application* |
 | Over time (0.18.0) | *Failed jobs per hour yesterday*, *open tickets per day over the last 7 days* |
 | Errors, wherever they are (0.19.0) | *Errors last night?*, *what failed yesterday?*, *what changed since yesterday?*, *what changed for SHOP?* |
@@ -100,12 +105,14 @@ that you write by its exact name is always found.
 
 ## A question to the data themselves
 
-**A figure is asked of the data (0.16.1)**: the indices (OpenSearch, through osagg) and the metrics (Prometheus, through promagg). The dashboards are read when you ask for them: the state of production, *analyse* a
-dashboard, one of their titles, *any problem on* a name. They are also read when the data cannot give the figure.
+**A question is asked of the data**: the indices (OpenSearch, through osagg) and the metrics (Prometheus, through promagg). **A dashboard is read only when you ask for it (0.20.0)**: the state of production, *analyse* or *open* a
+dashboard, *the dashboard ...*, *any problem on* a name. A dashboard whose title looks like your question (*Failed jobs*) does not take it any more, nor does the word *chart*. When the data cannot answer, the chat says why
+(the LLM did not answer, you may not query this database, nothing is learned of it yet, nothing here says this word) and gives the dashboards that come near as buttons: you decide.
 
 For a figure that is not one of the usual ones above:
 
-1. The program finds the one to three sources whose names, fields, values and descriptions fit your words; the definitions of the *Catalog* come with them.
+1. The program finds the one to three sources whose names, fields, values and descriptions fit your words; the definitions of the *Catalog* come with them:
+   its rules and guides (of a long text, the sentences that write the condition), its glossary, its saved metrics, what the codes of a field mean (*2 = failed*), and before them what was said in this conversation.
 2. The LLM fills in a small form: which source, what to calculate, which conditions, one line per what. It never writes a query.
 3. The form is checked against what the source really has. A field or a value that does not exist is refused with the right names, once. Then **each figure must prove its name (0.19.0)**: *cancelled orders* must be the ones with STATUS = CANCELLED, *errors* must be counted
    and not an average of something else. What cannot be proved is corrected, asked again, or said to be missing.
@@ -120,6 +127,9 @@ An index whose records had stopped before your period is taken only when no othe
 
 *How many tickets are still open?* counts all those that are open now, whatever the day they came. Say a date (*opened yesterday*) to count those of that day.
 
+**What you say of a word is kept for the conversation (0.20.0).** *For us a bad job is a job FAILED or KILLED*, *by long I mean more than 2 hours*, *only PROD from now on*: the chat answers *Noted*, uses it in every question after, and
+says *Read as you said* in the answer. Say what it is about when a word has two meanings: *for batch jobs, "long" means longer than 4 hours*; the orders keep their own. *Forget that* ends it. It stays in this conversation and is given to nobody else; what the whole team means is written in *Teach*.
+
 **Then go on in short; the conversation is kept (0.16.1).** *And the week before?*, *only for robot-3*, *only FR and DE*, *compare FR and DE*, *and its memory?*, *which one is higher?*, *what is the main error of them?*, *why?*, *who receives it?*, *which country has the most?*, *how often is it late?*, *the oldest one?*, *split it by channel*, *show me the first one*, *compare the top two*, *remove robot-3*, *just the first two*, *and the least?*, *and the total?*, *what is the average?*, *the best zone?*, *are they late?*, *when was the peak?*, *which one is getting worse?*, *is it worse than yesterday?*, *compare*, *the total last week?*, *and the trend?*, *in %*, *is it a lot?*, *the same for STOCK*: the subject, the period and the
 names of the last answers are carried on, until you name others. A name that nothing holds is said (*I do not know ABCD*), one that this figure does not have too (*Orders: no region here. It has: country, channel...*), and the subject stays. Most of these follow-ups need no LLM. When a short one leaves too much out (*what runs on the first?*), it is first written as a whole question, and the answer ends with how it was read: *Read as: what runs on
 srv-7?*. If that is not what you meant, ask the whole question yourself. To choose the source yourself, name it: *in the parcel-runs index, ...*, *in prometheus, ...*.
@@ -130,7 +140,12 @@ does not answer. Those that your dashboards show come first. Nothing to configur
 **To get better answers, teach the chat your words** (*Teach*, below), and describe the data in the *Catalog* (*Data dictionary*, below): a sentence on an index, on a field, and the team's own definitions as rules, for example *Failure rate: the part
 of the runs with STATUS = FAILED; the test channel is never counted*. They are given to the LLM with the sources they name.
 
-**A limit on a number (0.17.0)**: *failed jobs that ran more than one hour*, *trades above 5,000,000 EUR*. It is asked of a number field of an index, in the unit of the field: give the field its unit in the *Catalog* when the learning did not find it. When a limit could not be applied, the answer says so.
+**How to write a filter so that it is always applied (0.20.0)**: one short sentence, the word that people say, then the field and its value as the data write them. *A heavy job is a run with DURATION_S > 7200.* *An abandoned job is STATUS = KILLED.* *A red job
+is a run in ENV = PROD whose STATUS is FAILED or KILLED.* Write it where it is easiest: in *Teach*, in a rule, or in the description of the index. One place is enough. Then ask *how many heavy jobs yesterday?*: the answer shows the filter
+beside the name, *Heavy jobs (DURATION_S > 7200)*, and on its *Source* line. When it shows in neither, it was not applied.
+
+**A limit on a number (0.17.0)**: *failed jobs that ran more than one hour*, *trades above 5,000,000 EUR*. It is asked of a number field of an index, in the unit of the field: give the field its unit in the *Catalog* when the learning did not find it. Since 0.20.0 the limit that you say comes
+before a ready flag of the index (*LONG_RUNNING = true*). What has not ended has no duration: *running for more than 2 hours* is read from the time it began; an index that writes one line for each change of status cannot tell which jobs still run, and the answer says so. When a limit could not be applied, the answer says so.
 
 ## Several figures, two dates, a computation
 
@@ -184,7 +199,8 @@ A wiki on your intranet is refused until an administrator allows its domain: *Se
 ## How to read an answer
 
 1. **The first line is the answer**: the figure with its usual value, who comes first, or *yes* / *no* when you asked that. The code writes it, not the LLM.
-2. **A table** when there are several lines, **a small picture** when it says it quicker.
+2. **A table** when there are several lines, **a small picture** when it says it quicker. When you ask for a chart (0.20.0) there is always one: a line over time, a line or a bar for each name, two bars for two dates; or the answer
+   says why nothing can be drawn. The program draws what it read, never the LLM.
 3. **What was not applied** (*Not limited to SHOP: …*) is said before the figure; what was not read, right under it. Nothing is left out in silence.
 4. **Details** (one click): the source, the exact period, the conditions, the query.
 5. **What to ask next**: at most three whole questions that can be answered here, one click each.
@@ -202,7 +218,7 @@ An answer does not wait for one slow panel: when most of them are read, it comes
 Ask again a minute later: they are there.
 
 The figures appear first, the sentences a few seconds later. A number that the LLM writes and that was not read is removed from its text, and the answer says so. When the LLM was needed to understand the question and did not answer
-in time, the first line says it: what follows is then only what the dashboards show.
+in time, the first line says it, and no dashboard is read in its place: ask again, or click one.
 
 ## Daily reports
 
@@ -419,6 +435,8 @@ On a Superset host, with Superset's own configuration: `superset supagent <comma
 | "Also wanted for this answer, not read: ..." | The LLM asked for one more dashboard and it did not come in 10 seconds: ask about that dashboard |
 | "The LLM is busy at the moment, still waiting for it" | Nothing: it has up to 90 seconds. A question that was asked before, or that the team taught, needs no LLM |
 | "The LLM did not answer in time" | Ask again in a moment. Often: *Settings → LLM usage* shows what keeps it busy; its server may need more places (*slots*, *replicas*) for the number of people |
+| "The LLM answered, but it did not fill in the form" (0.20.0) | The server of the LLM, or a gateway before it, lets no form through (JSON schema, tools, plain JSON are tried in turn). *Is it ready?*, line *LLM*, tries this form and says so |
+| "You may not query ..." (0.20.0) | Superset, *List Roles*: one of your roles needs *database access on* this database. *Is it ready?*, line *Rights*, names the roles that have the chat and not the data |
 | "The AI service did not answer" | Settings → LLM → *Test*. The figures shown are right |
 | No "usual" value | Not one earlier day of history for this panel |
 | A question goes to the wrong source | *Not right?* under the answer, or *Teach*: write the question with its *?*, then the sentence that settles it |

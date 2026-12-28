@@ -39,6 +39,8 @@ def after(agent: Any) -> list[str]:
         t = agent.target
         other = getattr(agent, "_also_in", "")                 # (0.19.1) two sources have these records: the same question, of the other one
         first = [agent.question.strip(" ?!.") + (f" dans l'index {other}" if agent.french else f" in the {other} index")] if other else []
+        board = getattr(agent, "_board_too", "")               # (0.20.0) the data answered, and a dashboard has these words as its title
+        first += [("analyse le tableau de bord " if agent.french else "analyse the dashboard ") + board] if board else []
         out = _of_boards(agent) if t.cards else _of_figure(agent, t.measures[0]) if len(t.measures) == 1 and t.plan is None else []
         return list(dict.fromkeys(x[:1].upper() + x[1:] for x in [*first, *out] if x))[:MOST]
     except Exception:  # pylint: disable=broad-except

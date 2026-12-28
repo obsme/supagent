@@ -307,6 +307,47 @@ def test_the_robot_opens_the_chat(page):
     _no_errors(page)
 
 
+def test_the_opening_page_has_the_questions_that_were_set_and_no_other(page):
+    """(0.20.0) "How is production?" and those of the settings: at most eight, each one a button."""
+    _open(page, "/supagent/")
+    page.wait_for_selector(".welcome", timeout=WAIT)
+    chips = [x.inner_text() for x in page.locator(".welcome .chip").all()]
+    assert len(chips) <= 8 and not [x for x in chips if x.startswith("Analyse ") or x == "Errors last night?"], chips
+    _no_errors(page)
+
+
+def test_a_ready_question_is_written_with_its_dashboards(page):
+    """(0.20.0) Settings: a question, the dashboards chosen from the list; what is saved is under it. Nothing is saved here."""
+    _open(page, "/supagent/admin/")
+    page.wait_for_selector("#question-pick #question-add", timeout=WAIT)
+    n = page.locator("#question-pick .question-row").count()
+    page.click("#question-add")
+    row = page.locator("#question-pick .question-row").nth(n)
+    row.locator("input").fill("How is the UI test?")
+    title = row.locator("select option").nth(1).get_attribute("value")
+    row.locator("select").select_option(title)
+    row = page.locator("#question-pick .question-row").nth(n)
+    assert row.locator("input").input_value() == "How is the UI test?" and title in row.locator(".board-chip").inner_text()
+    assert page.evaluate("JSON.parse(document.getElementById('s-light-questions').value)['How is the UI test?'][0]") == title
+    row.locator("text=Remove").last.click()
+    assert page.locator("#question-pick .question-row").count() == n
+    assert "How is the UI test?" not in page.input_value("#s-light-questions")
+    _no_errors(page)
+
+
+def test_bars_are_drawn_one_or_two_for_each_name(page):
+    """(0.20.0) The chart that a question asks for."""
+    _open(page, "/supagent/")
+    drawn = page.evaluate("""() => {
+      const V = window.supagentViz, host = document.createElement("div"); host.style.width = "600px"; document.body.appendChild(host);
+      const res = {columns: ["ROBOT", "today", "yesterday"], rows: [["robot-3", 9, 3], ["robot-1", 1, null]], more: 2};
+      const ok = V.drawBars(host, res, {cats: [{name: "ROBOT", index: 0}]}, [{name: "today", index: 1}, {name: "yesterday", index: 2}], "Failed runs");
+      return [ok, host.querySelectorAll(".viz-bar").length, host.querySelectorAll(".viz-bar path").length, host.textContent];
+    }""")
+    assert drawn[0] and drawn[1] == 2 and drawn[2] == 3 and all(x in drawn[3] for x in ("Failed runs by ROBOT", "yesterday", "+ 2 more rows")), drawn
+    _no_errors(page)
+
+
 # ------------------------------------------------------------------------------------------------ writing
 @pytest.mark.skipif(not WRITE, reason="SUPAGENT_UI_WRITE not set: nothing written")
 def test_a_catalog_entry_made_and_deleted(page):

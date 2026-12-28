@@ -19,6 +19,7 @@ FIT = "fit"                   # set on a result once bounded: read again as it i
 ARGS_CHARS = 4000             # a step's arguments as the page shows them
 STEP_LIST = 40                # a step's found / read items
 TEXT_CHARS = 1000             # a string inside a step's arguments or items
+PICTURE_BYTES = 600_000       # (0.20.0) a chart (thousands of points): whole, or not at all. Cut like a list, a comparison of two servers over a day was one server until 10:00
 
 
 def _dumps(v: Any) -> str:
@@ -91,12 +92,16 @@ def fit_steps(steps: list | None) -> list:
         if not isinstance(s, dict):
             continue
         s = dict(s)
-        args = s.get("args")
+        args, whole = s.get("args"), {}
+        if isinstance(args, dict):                             # what the page draws and the buttons: never cut with the rest
+            whole = {k: args[k] for k in ("picture", "choices") if args.get(k) and len(_dumps(args[k])) <= PICTURE_BYTES}
+            args = {k: v for k, v in args.items() if k not in ("picture", "choices")}
+            s["args"] = {**args, **whole}
         if args is not None and len(_dumps(args)) > ARGS_CHARS:
             args = _short(args)
             if len(_dumps(args)) > ARGS_CHARS:
                 args = {"(cut)": _dumps(args)[:ARGS_CHARS] + " …"}
-            s["args"] = args
+            s["args"] = {**args, **whole} if isinstance(args, dict) else args
         for key in ("found", "read"):
             if isinstance(s.get(key), list) and len(_dumps(s[key])) > ARGS_CHARS:
                 s[key] = _short(s[key])

@@ -195,7 +195,8 @@ def test_a_new_subject_in_a_conversation_is_asked_of_the_data_first(data, monkey
 @pytest.mark.parametrize("name, things, wanted", [
     ("average duration of SHOP", ["SHOP"], "average duration"), ("dur\u00e9e moyenne SHOP", ["SHOP"], "dur\u00e9e moyenne"), ("SHOP errors", ["SHOP"], "errors"), ("SHOP's failed jobs", ["SHOP"], "failed jobs"),
     ("average duration (APPLICATION = SHOP)", ["SHOP"], "average duration"), ("failed jobs of SHOP and STOCK", ["SHOP", "STOCK"], "failed jobs"), ("SHOP", ["SHOP"], "SHOP"),
-    ("disk of srv-1", ["srv-10", "srv-1"], "disk"), ("SHOP_REPORT jobs", ["SHOP"], "SHOP_REPORT jobs"), ("nombre d'erreurs de STOCK", ["STOCK"], "nombre d'erreurs"), ("queue", [], "queue")])
+    ("disk of srv-1", ["srv-10", "srv-1"], "disk"), ("SHOP_REPORT jobs", ["SHOP"], "SHOP_REPORT jobs"), ("nombre d'erreurs de STOCK", ["STOCK"], "nombre d'erreurs"), ("queue", [], "queue"),
+    ("SHOP or STOCK jobs", ["SHOP"], "STOCK jobs"), ("jobs of SHOP or STOCK", ["SHOP", "STOCK"], "jobs")])
 def test_the_name_of_a_figure_does_not_hold_whose_it_is(name, things, wanted):
     """Seen: "same for STOCK" after "its average duration" of PARCEL: "average duration PARCEL (STOCK)"."""
     from supagent.light import several

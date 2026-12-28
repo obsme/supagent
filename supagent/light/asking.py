@@ -34,6 +34,7 @@ SOURCES = 4                # cards given to the LLM
 STOPPED = dt.timedelta(days=3)      # without a record for so long when it was learned: this index had stopped
 FIELDS = (12, 9, 6, 5)     # fields or labels of the first card, of the second, of the others
 VALUES = 6                 # values shown of a field
+SHOWN = (180, 100)         # characters of the description beside the name of the first source, of the others; the rest, when it says something of the question: _own_texts
 LEAST, LOW = 0.45, 0.12    # a source is offered from this part of the best one's score, and from this score
 
 NUMBER = {"long", "integer", "short", "byte", "double", "float", "half_float", "scaled_float", "unsigned_long", "bigint", "int"}
@@ -72,6 +73,8 @@ class Card:
     said: str = ""                                           # (0.19.0) its description, whole
     docs: float = 0.0                                        # its records, and the panels of the team that read it: which one of two is the main one
     shown: int = 0
+    codes: dict[str, str] = field(default_factory=dict)      # (0.20.0) field -> what somebody wrote that its codes mean: "0 = OK, 2 = failed"
+    notes: dict[str, str] = field(default_factory=dict)      # (0.20.0) field -> what somebody wrote of it in the catalog, whole
     keys: set[str] = field(default_factory=set)              # (0.19.0) the fields with one value for each record: RUN_ID, a JOB_ID of one run. They name nothing
 
 
@@ -180,6 +183,10 @@ def _card(key: str, o: Any, marked: set[str], said: list[str], words: set[str], 
         c.values[f.name] = values
         if f.unit:
             c.units[f.name] = str(f.unit)
+        if f.description and str(f.description_source or "") == "curated":
+            c.notes[f.name] = str(f.description)
+            if len(_CODES.findall(str(f.description))) > 1:
+                c.codes[f.name] = " ".join(str(f.description).split())[:TOLD]
         c.whole[f.name] = bool(values) and many is not None and many <= len(values)
         if o.kind == "index" and _is_key(f.name, stats, many or 0, (o.stats or {}).get("docs")):
             c.keys.add(f.name)
@@ -200,7 +207,7 @@ def _card(key: str, o: Any, marked: set[str], said: list[str], words: set[str], 
                 lines.append(((True, True, True, True, True, 0), str(x)))
     if o.kind == "index" and not c.fields:
         return None
-    said_ = " ".join(str(o.description or o.backend_help or "").split())[:180 if key == "S1" else 100]
+    said_ = " ".join(str(o.description or o.backend_help or "").split())[:SHOWN[key != "S1"]]
     head = f"{key}: " + (f"index {o.name}" if o.kind == "index" else f"metric {o.name} ({o.metric_type or 'type not known'}{f', {o.unit}' if o.unit else ''})")
     size = ", ".join(x for x in (f"{c.docs:,.0f} records" if c.docs else "", f"read by {c.shown} panel{'s' if c.shown > 1 else ''} of the team" if c.shown else "") if x)
     c.text = head + (f" ({size})" if size else "") + (f". {said_}" if said_ else "") + (f" Dated by {time_field}." if time_field else "") + (
@@ -234,9 +241,39 @@ def card_of(o: Any) -> Card | None:
     return _card("S1", o, set(), [], set(), set())
 
 
+TOLD = 240                                                   # characters of a definition given to the LLM, and as many again of the sentences after them that speak of the question
+_CODES = re.compile(r"(?<![\w.-])([A-Za-z]{1,3}|\d{1,3})\s*(?:=|:|->|\u2192|\bmeans\b|\bis\b|\bfor\b|\best\b|\bveut dire\b)\s*[\"']?[A-Za-z]")
+
+
+def _pieces(text: str) -> list[str]:
+    return [" ".join(x.split()) for x in re.split(r"\n\s*\n|\n(?=\s*(?:[-*#|]|\d+[.)])\s)|(?<=[.;!?])\s+(?=[\"'(A-Z\u00c0-\u00dd-])", text) if x.strip()]
+
+
+def _sentences(text: str, wanted: set[str], names: re.Pattern | None) -> str:
+    """(0.20.0) What a long text says of the question: its beginning, as always, then the sentences after it that hold a word of the question or write a condition, the best first, in their order.
+    Until 0.19.1 the text was cut after 240 characters: a filter written after them was never used."""
+    flat = " ".join(text.split())
+    if len(flat) <= TOLD:
+        return flat
+    pieces = _pieces(text)      # (a line that only goes on under another is no new sentence)
+    starts = [sum(len(x) + 1 for x in pieces[:n]) for n in range(len(pieces))]
+    first = [n for n, at in enumerate(starts) if at < TOLD]
+    worth = [(2 * len(wanted & finder.every_token(p)) + (names is not None and names.search(p) is not None and CONDITION.search(p) is not None), -n) for n, p in enumerate(pieces)]
+    more: list[int] = []
+    for score, n in sorted(worth, reverse=True):
+        if score and (-n not in first or -n == first[-1]) and sum(len(pieces[i]) + 1 for i in more) + len(pieces[-n]) <= TOLD:
+            more.append(-n)
+    if not more:
+        return flat[:TOLD]
+    begin = " ".join(pieces[i] for i in first if i not in more)
+    begin = begin if len(begin) <= TOLD else begin[:TOLD].rsplit(" ", 1)[0] + " ..."      # (cut in a sentence: what follows is another one)
+    return " ".join([begin, *(pieces[i] for i in sorted(more))]).strip()
+
+
 def definitions(words: list[str], some: list[Card] = (), split: list[str] = (), most: int = 2) -> list[str]:
     """What the team's catalog says of these words: its rules, its guides, its formulas; the best two, in short. One word is enough for
-    a rule that names a field of the sources ("revenue": STATUS PAID or DELIVERED); what the question splits by is not its subject."""
+    a rule that names a field of the sources ("revenue": STATUS PAID or DELIVERED); what the question splits by is not its subject.
+    (0.20.0) Then the words of its glossary, its saved metrics and what the codes of a field mean (STATUS: 2 = failed), when the question says them whole."""
     from supagent.knowledge import catalog
 
     wanted, out = set(words_asked(words)), []
@@ -244,14 +281,102 @@ def definitions(words: list[str], some: list[Card] = (), split: list[str] = (), 
     wanted = wanted - {finder.stem(norm(s)) for s in split} or wanted
     held = {f for c in some for f in c.fields} | {c.name for c in some}
     names = re.compile(r"(?<![\w-])(?:" + "|".join(re.escape(x) for x in sorted(held)) + r")(?![\w-])") if held else None
+    strange = _strange(words_asked(words), some) & wanted
     for e in [*catalog.rules(), *catalog.guides(), *catalog.formulas()]:
-        text = " ".join(str(e.get("text") or "").split())
-        own = set(finder.text_tokens(f"{e.get('title')} {text}"))
-        n = len(wanted & own) + (len(wanted & set(finder.text_tokens(str(e.get("title") or "")))))
+        text = str(e.get("text") or "")
+        own = finder.every_token(f"{e.get('title')} {text}")
+        n = len(wanted & own) + len(wanted & finder.every_token(str(e.get("title") or "")))
         linked = n > 0 and names is not None and names.search(text) is not None
         if linked or n >= max(1, min(2, len(wanted))):
-            out.append((-n - linked, f"- {e.get('title')}: {text[:240]}"))
-    return [t for _n, t in sorted(out)[:most]]
+            out.append((-len(strange & own), -n - linked, f"- {e.get('title')}: {_sentences(text, wanted, names)}"))
+    rules, terms = sorted(out), _words_told(wanted, some, held)
+    of_these = _own_texts(wanted, strange, some)
+    first = [t for k, _n, t in rules if k] + [t for t in terms if strange & finder.every_token(t)] + [t for k, t in of_these if k]      # (0.20.0) what explains a word that no source has: "heavy", "abandoned"
+    return list(dict.fromkeys([*first[:most + 1], *[t for _k, _n, t in rules][:most], *terms[:most], *(t for _k, t in of_these[:most])]))
+
+
+def _strange(words: list[str], some: list[Card]) -> set[str]:
+    """(0.20.0) The words of the question, and what else they are called, that no name, field or value of these sources says: only a definition can. "Heavy jobs": heavy. Every rule
+    speaks of the jobs, and the one that says what a heavy one is was the third."""
+    if not some:
+        return set()
+    known_ = finder.index().subjects | {t for c in some for x in (c.name, *c.fields, *c.units.values(), *(v for vs in c.values.values() for v in vs)) for t in finder.name_tokens(str(x))}
+    out: set[str] = set()
+    for w in words:
+        same = {w} | finder.family(w) | {x for x in finder.meaning(w) if finder.canonical(x) == finder.canonical(w)}
+        if len(w) > 2 and not same & known_ and not re.search(r"\d", w):
+            out |= same
+    return out
+
+
+_LIMITED = re.compile(r"(?<![\w.-])([A-Za-z_][\w.@-]*)\s*(?:=|!=|<>|>|<)")
+_LIMITED_IN_WORDS = re.compile(r"(?<![\w.-])([A-Za-z_][\w.@-]*)\s+(?:is|in|not|est|vaut|above|below|over|under)\b")      # (the field as it is written: "the application is ..." is a sentence)
+
+
+def _writes_a_limit(piece: str, fields: Iterable[str]) -> bool:
+    """Whether a sentence writes a condition on one of these fields: "STATUS = LATE", "DURATION_S > 60", "STATUS is LATE"."""
+    return any(_named(m, fields) for m in _LIMITED.findall(piece)) or any(m in fields for m in _LIMITED_IN_WORDS.findall(piece))
+
+
+def filter_words(o: Any) -> set[str]:
+    """(0.20.0) The words that the text of an index explains by a condition ("an abandoned job is STATUS = KILLED"): all its records are not what such a word means."""
+    from supagent.models import KObject
+
+    text = str(getattr(o, "description", "") or "")
+    if o is None or o.kind != "index" or _LIMITED.search(text) is None and _LIMITED_IN_WORDS.search(text) is None:
+        return set()
+    fields = {n for (n,) in db.session.query(KObject.name).filter(KObject.source_id == o.source_id, KObject.kind == "field", KObject.parent == o.name, KObject.gone_at.is_(None))}
+    its: tuple[set[str], set[str]] = (set(), set(finder.name_tokens(o.name)) | {t for f in fields for t in finder.name_tokens(f)})
+    for p in _pieces(text):
+        its[0 if _writes_a_limit(p, fields) else 1].update(finder.every_token(p))
+    return its[0] - its[1]
+
+
+def _own_texts(wanted: set[str], strange: set[str], some: list[Card]) -> list[tuple[int, str]]:
+    """(0.20.0) [(whether it explains a strange word, a line)]: what the catalog says of these very sources and of their fields, after the few words that are shown of each one:
+    the sentences that explain a word of the question, or that write a condition on a field. A filter written in the text of an index never reached the LLM."""
+    out = []
+    for c in some:
+        for name, text in ((c.name, c.said), *((f"{f} of {c.name}", x) for f, x in c.notes.items() if f not in c.codes)):
+            of_it, size, explains = [], 0, 0
+            for p in _pieces(text) if name != c.name or len(" ".join(text.split())) > SHOWN[c.key != "S1"] else ():
+                own = finder.every_token(p)
+                k = len(strange & own)
+                if (k or name == c.name and _writes_a_limit(p, c.fields)) and size + len(p) <= TOLD:
+                    of_it.append((k, p))
+                    size, explains = size + len(p), explains or k
+            if of_it:
+                out.append((-min(explains, 1), -len(wanted & {t for _k, p in of_it for t in finder.every_token(p)}), f"- {name}: {' '.join(p for _k, p in of_it)}"))
+    return [(-k, t) for k, _n, t in sorted(out)]
+
+
+_WRITTEN_AS = re.compile(r"(?<![\w.-])([A-Za-z_][\w.@-]*)\s*(?:=|==)\s*['\"\u2018\u201c]?([\w.-]+)")
+
+
+def _can_be(text: str, some: list[Card]) -> bool:
+    """Whether what a text writes, STATUS = LATE, can be true in one of these sources: "late" is explained for the reports, not for the orders, whose STATUS is never LATE."""
+    its = [(f, v) for f, v in _WRITTEN_AS.findall(text)]
+    return not its or not some or any((name := _named(f, c.fields)) and (not c.whole.get(name) or v.lower() in {str(x).lower() for x in c.values.get(name) or []}) for c in some for f, v in its)
+
+
+def _words_told(wanted: set[str], some: list[Card], held: set[str]) -> list[str]:
+    from supagent.knowledge import catalog
+
+    out = []
+    for t in catalog.terms():
+        if t["of"] and t["of"] not in held:
+            continue
+        for title in re.split(r"\s*/\s*", t["title"]):      # ("position date / business date": two names of one thing)
+            own = set(finder.name_tokens(title)) - finder.ASKING or set(finder.name_tokens(title))
+            if own and all(finder.meaning(w) & wanted for w in own) and _can_be(t["text"], some):
+                condition = bool(CONDITION.search(t["text"]))
+                out.append((not condition, -len(own), f"- {t['title']}: {_sentences(t['text'], wanted, None)}"))
+                break
+    for c in some:
+        for f, said in c.codes.items():
+            if wanted & (finder.every_token(said) | {w for t in finder.every_token(said) for w in finder.meaning(t)}):
+                out.append((False, 0, f"- {f} of {c.name}: {said}"))
+    return [x for *_o, x in sorted(out)]
 
 
 # --------------------------------------------------------------------------------------------- #
@@ -277,7 +402,7 @@ def definitions_of_each(parts: list[list[str]], words: list[str], some: list[Car
     """(0.18.0) What the team says of each figure of a question: the best two of each one. The best two of the whole question were all on its
     first figure, and "failed jobs and orders" counted the test orders."""
     found = [definitions(p, some, split) for p in (parts if len(parts) > 1 else [])] + [definitions(words, some, split)]
-    return list(dict.fromkeys(line for rank in range(2) for lines in found for line in lines[rank:rank + 1]))[:most]
+    return list(dict.fromkeys(line for rank in range(2 if len(found) > 2 else 4) for lines in found for line in lines[rank:rank + 1]))[:most]      # (0.20.0) one figure: its rules, then the words of the glossary and the texts of its sources
 
 
 CONDITION = re.compile(r"(?<![\w-])([\w.@-]+)\s*(?:=|==|!=|<>)\s*['\"\u2018\u2019]([^'\"\u2018\u2019]{1,60})['\"\u2018\u2019]")
@@ -413,6 +538,11 @@ def _limits(q: str) -> list[tuple[int, int, str]]:
             out.append((m.start(), m.start(3) if word else m.end(), m.group(2)[:len(m.group(2)) - len(m.group(3))].rstrip() if word else m.group(2)))
             out[-1] = (out[-1][0], out[-1][0] + len(text[out[-1][0]:out[-1][1]].rstrip()), out[-1][2])
     return out
+
+
+def limits_of(text: str) -> list[tuple[int, int, str]]:
+    """(0.20.0) The limits of any text, a meaning said in the chat for one."""
+    return _limits(text)
 
 
 def limits_of_figure(q: str) -> list[tuple[int, int, str]]:

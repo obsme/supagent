@@ -702,6 +702,11 @@ details.more-settings > summary { font-weight: 600; font-size: 14px; }
 .fields > details.advanced { order: 2; }
 .board-pick { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
 .board-pick select { width: auto; max-width: 320px; }
+.field[data-key="light.questions"] { grid-column: 1 / -1; order: 2; }
+.question-pick { display: grid; gap: 8px; justify-items: start; }
+.question-row { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; width: 100%; }
+.question-row input { width: auto; flex: 0 1 300px; }
+.question-row select { width: auto; max-width: 260px; }
 .board-chip { display: inline-flex; align-items: center; gap: 4px; padding: 4px 4px 4px 12px; background: var(--accent-soft); border-radius: 16px; font-size: 13px; }
 .board-chip.bad { color: var(--bad); }
 .board-chip button { border: 0; background: none; color: inherit; cursor: pointer; font-size: 16px; line-height: 1; padding: 4px 7px; border-radius: 12px; }

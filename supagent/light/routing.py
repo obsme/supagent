@@ -241,17 +241,17 @@ class Chosen(Route):
             ". The same source again, unless it has not what this question asks")
 
 
-def match(q: str, words: list[str] | None = None) -> tuple[Route, str] | None:
+def match(q: str, words: list[str] | None = None, sources: set[int] | None = None) -> tuple[Route, str] | None:
     """(the route of the question, its words that are there): the longest phrase whose words are all in the question; what the team taught, then
-    (`words`: what the question asks, without its dates, its names and its split) what was chosen before for exactly these words."""
-    return _among(q, current()[1]) or (chosen(words) if words else None)
+    (`words`: what the question asks, without its dates, its names and its split) what was chosen before for exactly these words, by who may read at least the same `sources`."""
+    return _among(q, current()[1]) or (chosen(words, sources) if words and sources else None)
 
 
-def chosen(words: list[str]) -> tuple[Route, str] | None:
+def chosen(words: list[str], sources: set[int]) -> tuple[Route, str] | None:
     from supagent.light import known
 
     asked = known.figure_words(words)
-    return next(((r, r.words[0]) for r in known.figures() if r.words[0] == asked), None)
+    return next(((r, r.words[0]) for r in known.figures(sources) if r.words[0] == asked), None)
 
 
 def _among(q: str, some: list[Route]) -> tuple[Route, str] | None:
@@ -266,9 +266,9 @@ def _among(q: str, some: list[Route]) -> tuple[Route, str] | None:
     return (best[2], best[3]) if best else None
 
 
-def said_in(q: str, most: int = 3) -> list[Route]:
+def said_in(q: str, sources: set[int] | None = None, most: int = 3) -> list[Route]:
     """(0.18.0) The routes to data whose words are all in the question ("the ratio of failed nightly runs to all the runs": failed runs): what the
-    team means by them is told to the LLM with a question about several figures. The longest first."""
+    team means by them is told to the LLM with a question about several figures. The longest first. `sources`: those that who asks may read (none said: what the team taught only)."""
     asked = set(stems(q))
     meant, out = asked | {finder.stem(x) for w in asked for x in finder.others(w)}, []
     from supagent.light import known
@@ -276,7 +276,7 @@ def said_in(q: str, most: int = 3) -> list[Route]:
     for r in current()[1]:
         if not r.off and r.kind != "dashboard" and (n := max((len(own) for x in r.words if (own := set(stems(x))) and own <= meant), default=0)):
             out.append((-n, r))
-    for r in known.figures():                                  # (0.19.0) then what was chosen before, when the team taught nothing of these words
+    for r in known.figures(sources) if sources else ():        # (0.19.0) then what was chosen before, when the team taught nothing of these words
         if (own := set(r.words[0].split())) <= {finder.canonical(w) for w in asked} and not any(own & {t for x in taught.words for t in stems(x)} for _n, taught in out if not isinstance(taught, Chosen)):
             out.append((1 - len(own) / 10, r))
     return [r for _n, r in sorted(out, key=lambda x: x[0])[:most]]

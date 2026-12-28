@@ -124,6 +124,33 @@ def guides() -> list[dict[str, str]]:
     return _entries_of("guide")
 
 
+def terms() -> list[dict[str, str]]:
+    """(0.20.0) What the glossary says of each word, and what the catalog says of an index or a metric that a query needs: its saved metrics (with their conditions). `of`: the index or the
+    metric, "" for any. Until 0.19.1 they were searched, and never given with a question."""
+    from supagent.knowledge.glossary import entry_terms
+
+    try:
+        from superset import db
+
+        from supagent.models import Entry
+
+        rows = db.session.query(Entry).filter(Entry.deleted_at.is_(None), Entry.enabled.is_(True), Entry.classification == "glossary").order_by(Entry.category, Entry.title).all()
+        out = [{"title": term, "text": text, "of": ""} for e in rows for _ref, term, text in entry_terms(e)]
+    except Exception:  # pylint: disable=broad-except
+        return []
+    cat = load_catalog()
+    if not rows:
+        out = [{"title": str(k), "text": " ".join(str(v).split()), "of": ""} for k, v in (cat.get("glossary") or {}).items() if isinstance(v, str)] if isinstance(cat.get("glossary"), dict) else []
+    tables = (cat.get("metrics") or {}).get("tables") if isinstance(cat.get("metrics"), dict) else None
+    for name, spec in [*(cat.get("indices") or {}).items(), *(tables or {}).items()]:
+        for k, v in ((spec or {}).get("saved_metrics") or {}).items() if isinstance((spec or {}).get("saved_metrics"), dict) else ():
+            sql = " ".join(str((v or {}).get("sql") or "").split()) if isinstance(v, dict) else " ".join(str(v or "").split())
+            if sql:
+                said = str((v or {}).get("description") or (v or {}).get("label") or "") if isinstance(v, dict) else ""
+                out.append({"title": str(k), "text": f"{sql}{f' ({said})' if said else ''} on {name}", "of": str(name)})
+    return out
+
+
 def formulas() -> list[dict[str, Any]]:
     """The enabled formula entries, with the database the agent learned each from (None: any)."""
     try:

@@ -309,44 +309,61 @@
   }
 
   // ------------------------------------------------------------------ horizontal bars (rankings)
-  function drawBars(host, res, p, measure) {
-    var rows = res.rows.filter(function (r) { return isNum(r[measure.index]); });
-    var more = Math.max(0, rows.length - MAX_BARS);
+  /* bars: one for each row; several measures of one unit (0.20.0: two dates side by side) are that many bars in each row, with a legend */
+  function drawBars(host, res, p, measure, title) {
+    var many = Array.isArray(measure) ? measure : [measure];
+    var rows = res.rows.filter(function (r) { return many.some(function (c) { return isNum(r[c.index]); }); });
+    var more = Math.max(0, rows.length - MAX_BARS) + (res.more || 0);
     rows = rows.slice(0, MAX_BARS);
     if (!rows.length) return false;
     var colors = palette(), ink = css("--ink"), ink2 = css("--ink-2"), muted = css("--muted"), grid = css("--grid"), axis = css("--axis"), surface = css("--panel");
     var label = function (r) { return p.cats.map(function (c) { return r[c.index] === null ? "(empty)" : short(r[c.index], 300); }).join(" · "); };
+    var by = p.cats.map(function (c) { return c.name; }).join(", ");
+    var said = title ? title + " by " + by : many.map(function (c) { return c.name; }).join(", ") + " by " + by;
     var W = Math.max(320, host.clientWidth || 640);
     var labelW = Math.min(W * 0.4, Math.max.apply(null, rows.map(function (r) { return textWidth(label(r), 12); })) + 4);
-    var vals = rows.map(function (r) { return r[measure.index]; });
+    var vals = [];
+    rows.forEach(function (r) { many.forEach(function (c) { if (isNum(r[c.index])) vals.push(r[c.index]); }); });
     var lo = Math.min(0, Math.min.apply(null, vals)), hi = Math.max(0, Math.max.apply(null, vals));
     var ticks = niceTicks(lo, hi, 5), t0 = ticks[0], t1 = ticks[ticks.length - 1];
     var valueW = Math.max.apply(null, vals.map(function (v) { return textWidth(fmt(v), 11); })) + 10;
-    var left = labelW + 10, right = valueW + 8, top = 30, band = 28, thick = Math.min(18, band - 8);
+    var thick = many.length > 1 ? 12 : 18, gap = many.length > 1 ? 2 : 0;
+    var left = labelW + 10, right = valueW + 8, top = 30, band = many.length > 1 ? many.length * (thick + gap) + 12 : 28;
+    var root = svg("svg", { class: "viz-svg", width: W, role: "img", "aria-label": said });
+    var back = svg("rect", { x: 0, y: 0, width: W, height: 10, fill: surface }, root);
+    text(root, 0, 16, clip(said, W, 13), { fill: ink, "font-size": 13, "font-weight": 600 });
+    if (many.length > 1) {
+      var lg = svg("g", {}, root);
+      top = legend(lg, many.map(function (c, i) { return { name: c.name, color: colors[i % colors.length] }; }), W, top + 12, "bar") + 12;
+    }
     var H = top + rows.length * band + 26 + (more ? 16 : 0);
+    root.setAttribute("height", H); root.setAttribute("viewBox", "0 0 " + W + " " + H); back.setAttribute("height", H);
     var sx = function (v) { return left + (v - t0) / (t1 - t0 || 1) * (W - left - right); };
-    var root = svg("svg", { class: "viz-svg", width: W, height: H, viewBox: "0 0 " + W + " " + H, role: "img", "aria-label": measure.name + " by " + p.cats.map(function (c) { return c.name; }).join(", ") });
-    svg("rect", { x: 0, y: 0, width: W, height: H, fill: surface }, root);
-    text(root, 0, 16, measure.name + " by " + p.cats.map(function (c) { return c.name; }).join(", "), { fill: ink, "font-size": 13, "font-weight": 600 });
     ticks.forEach(function (t) {
       svg("line", { x1: sx(t), x2: sx(t), y1: top - 4, y2: top + rows.length * band, stroke: t === 0 ? axis : grid, "stroke-width": 1 }, root);
       text(root, sx(t), top + rows.length * band + 16, fmt(t, true), { fill: muted, "font-size": 11, "text-anchor": "middle" });
     });
     var tip = tooltip(host);
     rows.forEach(function (r, i) {
-      var v = r[measure.index], y = top + i * band + (band - thick) / 2, xa = sx(Math.min(0, v)), xb = sx(Math.max(0, v));
-      var w = Math.max(1, xb - xa), rad = Math.min(4, w, thick / 2), pos = v >= 0;
-      var d = pos
-        ? "M" + xa + " " + y + "H" + (xb - rad) + "Q" + xb + " " + y + " " + xb + " " + (y + rad) + "V" + (y + thick - rad) + "Q" + xb + " " + (y + thick) + " " + (xb - rad) + " " + (y + thick) + "H" + xa + "Z"
-        : "M" + xb + " " + y + "H" + (xa + rad) + "Q" + xa + " " + y + " " + xa + " " + (y + rad) + "V" + (y + thick - rad) + "Q" + xa + " " + (y + thick) + " " + (xa + rad) + " " + (y + thick) + "H" + xb + "Z";
-      var g = svg("g", { class: "viz-bar", tabindex: 0, "aria-label": label(r) + ": " + fmt(v) }, root);
+      var says = many.map(function (c) { return (many.length > 1 ? c.name + " " : "") + (isNum(r[c.index]) ? fmt(r[c.index]) : "–"); }).join(", ");
+      var g = svg("g", { class: "viz-bar", tabindex: 0, "aria-label": label(r) + ": " + says }, root), end = left;
       svg("rect", { x: 0, y: top + i * band, width: W, height: band, fill: "transparent" }, g);   // the hit target: the whole band
-      svg("path", { d: d, fill: colors[0] }, g);
+      many.forEach(function (c, k) {
+        var v = r[c.index];
+        if (!isNum(v)) return;
+        var y = top + i * band + (band - many.length * thick - (many.length - 1) * gap) / 2 + k * (thick + gap), xa = sx(Math.min(0, v)), xb = sx(Math.max(0, v));
+        var w = Math.max(1, xb - xa), rad = Math.min(4, w, thick / 2), pos = v >= 0;
+        var d = pos
+          ? "M" + xa + " " + y + "H" + (xb - rad) + "Q" + xb + " " + y + " " + xb + " " + (y + rad) + "V" + (y + thick - rad) + "Q" + xb + " " + (y + thick) + " " + (xb - rad) + " " + (y + thick) + "H" + xa + "Z"
+          : "M" + xb + " " + y + "H" + (xa + rad) + "Q" + xa + " " + y + " " + xa + " " + (y + rad) + "V" + (y + thick - rad) + "Q" + xa + " " + (y + thick) + " " + (xa + rad) + " " + (y + thick) + "H" + xb + "Z";
+        svg("path", { d: d, fill: colors[k % colors.length] }, g);
+        text(g, pos ? xb + 6 : xa - 6, y + thick / 2 + 4, fmt(v), { fill: ink, "font-size": 11, "text-anchor": pos ? "start" : "end" });
+        end = Math.max(end, xb);
+      });
       text(g, labelW, top + i * band + band / 2 + 4, clip(label(r), labelW, 12), { fill: ink2, "font-size": 12, "text-anchor": "end" });
-      text(g, pos ? xb + 6 : xa - 6, top + i * band + band / 2 + 4, fmt(v), { fill: ink, "font-size": 11, "text-anchor": pos ? "start" : "end" });
       var show = function (ev) {
         var box = root.getBoundingClientRect(), scale = box.width / W;
-        tip.show(ev && ev.clientX ? ev.clientX - box.left : xb * scale, (top + i * band) * scale, label(r), [{ value: fmt(v), name: measure.name }]);
+        tip.show(ev && ev.clientX ? ev.clientX - box.left : end * scale, (top + i * band) * scale, label(r), many.map(function (c, k) { return { value: isNum(r[c.index]) ? fmt(r[c.index]) : "–", name: c.name, color: many.length > 1 ? colors[k % colors.length] : undefined }; }));
         g.classList.add("on");
       };
       var hide = function () { tip.hide(); g.classList.remove("on"); };

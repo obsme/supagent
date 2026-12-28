@@ -44,12 +44,21 @@ def cut(text: str) -> tuple[list[str], str]:
     for sign, most in ((EQUAL, 12), (SIGN, 10), (VERB, 4)):
         for m in sign.finditer(text):
             left, right = text[:m.start()].strip(" \"'\u201c\u201d"), text[m.end():].strip()
-            if not left or not right or len(left.split()) > most:
+            if not left or not right or len(left.split()) > most or sign is EQUAL and _of_a_condition(left):
                 break
             words = [w for w in (x.strip(" \"'\u201c\u201d") for x in OR.split(left)) if w and routing.stems(w)]
             if words:
                 return words[:routing.PHRASES], right
     return [], text
+
+
+def _of_a_condition(left: str) -> bool:
+    """(0.20.0) Whether this "=" compares a field, and explains no word: "An abandoned job is STATUS = KILLED" was kept as the meaning of "An abandoned job is STATUS"."""
+    before, last = left.rpartition(" ")[::2]
+    if not before or not any(sign.search(f"{before} ") for sign in (VERB, SIGN)):
+        return False
+    ix = finder.index()
+    return "_" in last or any(ix.names[d] == last for d in ix.by_name.get(last.lower(), ()))
 
 
 def sentence(r: routing.Route) -> str:

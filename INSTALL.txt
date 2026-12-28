@@ -1,8 +1,8 @@
-supagent 0.19.1 - ask your monitoring, inside Apache Superset
+supagent 0.20.0 - ask your monitoring, inside Apache Superset
 =============================================================
 
 What is in this folder
-  supagent-0.19.1-py3-none-any.whl     the package for Superset 6.1 (pure Python; nothing else to install)
+  supagent-0.20.0-py3-none-any.whl     the package for Superset 6.1 (pure Python; nothing else to install)
   START-HERE.md                        this file on one page: begin there
   USER-GUIDE.md                        how to use it every day, and the administrator's part
   SETTINGS.md                          every setting and its default
@@ -23,7 +23,7 @@ A NEW INSTALLATION
 1. Install in Superset's virtualenv, on every Superset host (web servers, workers, beat)
 
    PY=$(head -1 "$(command -v superset)" | sed 's/^#!//')
-   $PY -m pip install supagent-0.19.1-py3-none-any.whl
+   $PY -m pip install supagent-0.20.0-py3-none-any.whl
 
 2. Register it: one line in superset_config.py
 
@@ -131,7 +131,7 @@ A NEW INSTALLATION
 11. Other programs and AI assistants (optional)
 
    superset supagent api add <name> --user <the Superset user it reads as>      its key, shown once
-   The MCP server that relays these tools is in monitoring-mcp-server-0.19.1.zip, with its own README.
+   The MCP server that relays these tools is in monitoring-mcp-server-0.19.1.zip, with its own README (unchanged since).
 
 A new Superset 6.1.0 installed from PyPI needs three packages pinned, or Superset itself does not start (nothing to do with supagent):
    $PY -m pip install "apache-superset==6.1.0" "flask-caching==2.3.1" "flask-limiter<4" cachetools

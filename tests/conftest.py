@@ -76,6 +76,20 @@ def own_past():
     yield
 
 
+@pytest.fixture(autouse=True)
+def own_databases(request):
+    """The databases of Superset that other files left say nothing of what this person may query (a test of that is marked `their_databases`)."""
+    curated = sys.modules.get("supagent.knowledge.curated")
+    with pytest.MonkeyPatch.context() as patch:              # (its own: the test's is undone while its context is open)
+        if curated is not None and request.node.get_closest_marker("their_databases") is None:
+            patch.setattr(curated, "databases_here", lambda: [])
+        yield
+
+
+def pytest_configure(config):
+    config.addinivalue_line("markers", "their_databases: the databases of Superset are read as they are")
+
+
 @pytest.fixture(scope="module", autouse=True)
 def own_tables(request):
     """Each file begins with supagent's tables as the installation leaves them: what another file left there (a run still

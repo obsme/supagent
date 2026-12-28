@@ -15,7 +15,7 @@ from superset.extensions import db
 from supagent.knowledge.words import norm
 from supagent.light import asking, finder, form, kpis, ops, proof, several
 from supagent.light import measures as M
-from supagent.light.window import Window
+from supagent.light.window import Window, only_now
 
 _EACH = re.compile(r"\b(?:per|by|for each|for every|each|every|par|pour chaque|chaque)\s+(?:the\s+|l[ea]s?\s+)?([a-z][\w-]+)(?=(?:\s+([a-z][\w-]+))?)")
 _A_TIME = {"second", "seconde", "minute", "hour", "heure", "day", "jour", "week", "semaine", "month", "mois", "year", "an"}
@@ -249,9 +249,9 @@ def _of_the_last(t: Any, q: str, french: bool) -> bool:
 
 
 def stays(t: Any, q: str) -> str:
-    """RUNNING, of an index that writes one line for each change of status, when it is asked how long they have been so: its lines do not say which ones still are. "": nothing of this."""
+    """RUNNING, of an index that writes one line for each change of status, when it is asked which ones are so now (0.20.0), or for how long: its lines do not say which ones still are. "": nothing of this."""
     age = asking.age_said(q)
-    if age is None or age.always or t.cards or not t.measures:
+    if age is not None and age.always or t.cards or not t.measures or age is None and t.window is not None and t.window.named and not only_now(q, t.window):
         return ""
     return next((kpis.passing({**h, "stays": False}) for h in (M.form_of(m[2]) for m in t.measures) if h.get("stays")), "")
 

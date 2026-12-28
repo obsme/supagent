@@ -769,7 +769,7 @@ def test_the_settings_page_shows_few_basics_and_marks_what_is_not_used(light, ap
     words = c.get("/supagent/dictionary/").get_data(as_text=True)
     assert 'data-tab="map"' not in words and "full-only" not in words and all(f'data-tab="{t}"' in words for t in ("docs", "catalog", "dashboards", "notes", "browse", "search")) and "subnav" not in words
     chat = c.get("/supagent/").get_data(as_text=True)
-    assert "Daily reports" in chat and "Analyse Shop overview" in chat
+    assert "Daily reports" in chat and "Analyse Shop overview" not in chat and chat.count('class="chip"') == 1 and "How is production?" in chat      # (0.20.0) no ready question that nobody set
 
 
 def test_the_page_keeps_the_dashboards_ready_for_any_user_of_the_chat(app, monkeypatch):

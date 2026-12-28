@@ -45,6 +45,7 @@ COMMON = 20_000              # a word in more names than this never brings names
 VALUES_MAX = 300_000         # values (applications, hosts...) kept in the index
 VALUES_PER_FIELD = 200
 TEXT_WORDS = 24              # words of a description indexed
+WRITTEN_WORDS = 300          # of one that a person wrote in the catalog
 W_NAME, W_SYN, W_PREFIX, W_TEXT = 3.0, 2.0, 1.2, 1.0
 # (0.19.0) what a word of the question is worth to a source: in its name, in the name of one of its fields or labels, one of its values ("failed"),
 # in the titles of the panels that show it (the team's own words), in its description
@@ -101,7 +102,7 @@ SYN_FR = {"serveur": ("server", "host", "node", "instance"), "utilisateur": ("us
           "groupe": ("group",), "domaine": ("domain",), "courtier": ("broker",), "langue": ("language",), "modele": ("model",), "origine": ("origin",), "moteur": ("engine",), "cible": ("target",), "banque": ("bank",),
           # (0.19.1) what is done to an order, a ticket, a job; the everyday words of a team
           "expedition": ("shipment",), "renvoye": ("return", "returned"), "retourne": ("return", "returned"), "resolu": ("resolved",), "livre": ("delivered",), "paye": ("paid",), "bloque": ("blocked",),
-          "termine": ("finished", "done"), "abandonne": ("abandoned", "cancelled"), "expire": ("expired",), "echoue": ("failed", "fail"), "refuse": ("rejected", "refused"), "suspendu": ("suspended",), "limite": ("limit",),
+          "tourne": ("running",), "tournent": ("running",), "tue": ("killed",), "tuee": ("killed",), "termine": ("finished", "done"), "abandonne": ("abandoned", "cancelled"), "expire": ("expired",), "echoue": ("failed", "fail"), "refuse": ("rejected", "refused"), "suspendu": ("suspended",), "limite": ("limit",),
           "plafond": ("limit", "cap"), "incident": ("ticket", "incident"), "reclamation": ("complaint", "ticket"), "cout": ("cost",), "depense": ("cost", "spend"), "quantite": ("quantity", "qty"),
           "argent": ("pnl", "revenue", "amount"), "perdu": ("loss", "pnl"), "perd": ("loss", "pnl"), "gagne": ("profit", "pnl"), "repond": ("response",), "repondu": ("response",), "reponde": ("response",), "utilisateur": ("user",), "personne": ("user",)}
 SYN_EN = {"usage": ("used", "utilization", "busy"), "used": ("usage",), "slow": ("latency", "duration"),
@@ -152,14 +153,19 @@ def one_word(plain: str) -> str:
     return plain
 
 
-def text_tokens(text: str) -> list[str]:
-    out = []
+def text_tokens(text: str, most: int = 0) -> list[str]:
+    out, most = [], most or TEXT_WORDS
     for w in re.findall(r"[a-z0-9]+", one_word(norm(text))):
         if len(w) > 1 and w not in STOP and not w.isdigit():
             out.append(stem(w))
-            if len(out) >= TEXT_WORDS:
+            if len(out) >= most:
                 break
     return out
+
+
+def every_token(text: str) -> set[str]:
+    """(0.20.0) The words of a text that a person wrote for the agent (a rule, the text of an index), all of them: a filter comes after the explanations as often as before."""
+    return set(text_tokens(text, 5000))
 
 
 # (0.19.0) the endings that change from French to English, the word being the same: priorite, categorie, critique, secteur, primaire
@@ -346,6 +352,7 @@ class Index:
     daily: set[int] = field(default_factory=set)              # the metrics of the figures everybody asks: as good as shown on a panel
     ends: Any = None                                         # Counter: the names of metrics without their first word (alike)
     index_words: set[str] = field(default_factory=set)       # the words of the names of the indices
+    late: dict[str, array] = field(default_factory=dict)     # (0.20.0) the words after the first TEXT_WORDS of a text that a person wrote -> docs; until the end of the building
 
     # ---- building
     def source(self, source: int, kind: str, name: str) -> int:
@@ -396,6 +403,10 @@ class Index:
     def done(self) -> None:
         self.vocab = sorted(self.in_name)
         self.said_values -= self.subjects
+        for t, post in self.late.items():                      # (0.20.0) "heavy", at the end of a long description: found when nothing else says it; the other words rank as before
+            if t not in self.in_name and t not in self.in_text and t not in self.own_words and t not in self.values:
+                self.in_text[t] = post
+        self.late = {}
 
     # ---- asking
     def _idf(self, n: int) -> float:
@@ -707,10 +718,10 @@ def build(signature: str = "") -> Index:
                 some.append(at_panel[cid])
     everybody = resources.all_metrics()
     q = (db.session.query(KObject.id, KObject.source_id, KObject.kind, KObject.parent, KObject.name,
-                          KObject.description, KObject.backend_help, KObject.synonyms, KObject.verified)
+                          KObject.description, KObject.backend_help, KObject.synonyms, KObject.verified, KObject.description_source)
          .filter(KObject.kind.in_(("metric", "index", "field")), KObject.gone_at.is_(None))
          .order_by(KObject.id).yield_per(5000))
-    for oid, source, kind, parent, name, description, help_, synonyms, verified in q:
+    for oid, source, kind, parent, name, description, help_, synonyms, verified, by_whom in q:
         key = f"field:{parent}/{name}" if kind == "field" else f"{kind}:{name}"
         boost = (1.0 + min(0.6, 0.25 * math.log2(1 + shown[key.lower()])) if key.lower() in shown else 1.0) * \
             (1.1 if verified else 1.0)
@@ -718,9 +729,13 @@ def build(signature: str = "") -> Index:
             boost = 0.5
         text = " ".join(str(x) for x in (description, help_, " ".join(map(str, synonyms or []))) if x)
         words = text_tokens(text) if text else []
+        by_people = text if by_whom == "curated" else " ".join(map(str, synonyms or []))
+        after = set(text_tokens(by_people, WRITTEN_WORDS)) - set(words) if by_people else ()
         if kind == "field":
             words = words + name_tokens(parent or "")
         doc = ix.add(kind, oid, source or 0, name, parent or "", name_tokens(name), words, boost)
+        for t in after:
+            ix.late.setdefault(t, array("I")).append(doc)
         if kind == "metric" and name in everybody:
             ix.daily.add(ix.place[doc])
     known = {(kind, name.lower()): [] for _s, kind, name in ix.places_of}

@@ -188,6 +188,8 @@ def test_the_same_figure_twice_is_one_and_what_nothing_holds_is_said(data):  # n
 
 
 def test_a_form_that_is_not_right_is_asked_once_more(data):  # noqa: F811
+    from supagent.light import several
+
     llm = Talk(told(FAILED, one("weight", field="WEIGHT", calculate="average"), by="ROBOT"), told(FAILED, LONG, by="ROBOT"))
     measures, _p, _l = fill(data, llm)
     assert len(measures) == 2 and "weight: S1 has no field WEIGHT" in llm.asked[1][0][-1]["content"]
@@ -198,7 +200,8 @@ def test_a_form_that_is_not_right_is_asked_once_more(data):  # noqa: F811
     assert len(measures) == 1
     with pytest.raises(RuntimeError):
         fill(data, Talk(RuntimeError("away")))
-    assert fill(data, Talk({"content": "no idea"}, {"content": "{broken"})) is None
+    with pytest.raises(several.NoForm):
+        fill(data, Talk({"content": "no idea"}, {"content": "{broken"}))
     assert fill(data, Talk(told(one(source="S9")), told("x", one(source="S9")))) is None
 
 

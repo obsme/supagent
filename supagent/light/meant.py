@@ -43,7 +43,7 @@ def _has(s: str) -> bool:
 NOTHING = frozenset(finder.stem(w) for w in _NO_THING) - finder.STATE_WORDS
 
 
-def unknown(q: str, places: Iterable[str] = ()) -> str:
+def unknown(q: str, places: Iterable[str] = (), sources: set[int] | None = None) -> str:
     """The thing this question is about, as it is written, when no name, no text, no value and no word of the team has it. "": every one is known, or it is no thing (a verb, a word of the calculation)."""
     from supagent.light import kpis, known, routing, say
 
@@ -78,7 +78,7 @@ def unknown(q: str, places: Iterable[str] = ()) -> str:
             after = re.match(r"\s+([a-z]{3,})\b", rest)
             if _ON_ITS_OWN.match(rest) or after is not None and after.group(1) not in known.SMALL and after.group(1) not in _NO_THING and _has(finder.stem(after.group(1))) or re.search(rf"\b{w[:-1]}\u00e9(?:s|es)?\b", q.lower()):
                 break                                          # ("the regulatory reports": of the reports; "a fini", "bloqu\u00e9": no thing)
-            if _has(s) or any(_has(finder.stem(y)) for y in finder.english(w)) or ix.places(w) or asking.definitions([s]) or routing.said_in(w):
+            if _has(s) or any(_has(finder.stem(y)) for y in finder.english(w)) or ix.places(w) or asking.definitions([s]) or routing.said_in(w, sources):
                 subject = True
                 break
             if subject or _subject_before(plain[:len(plain) - len(rest) - len(w)]) or re.search(r"\b(?:by|per|par|each|every|chaque)\W+$", plain[:len(plain) - len(rest) - len(w)]):

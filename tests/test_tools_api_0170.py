@@ -334,8 +334,8 @@ def test_a_panel_with_the_same_words_does_not_hide_the_data(light, data, monkeyp
 
     db.session.query(Known).delete()
     db.session.commit()
-    _a, _t, agent = _ask(monkeypatch, "how many failed runs by robot yesterday?")          # the LLM is away, and nobody asked it before: the panel answers
-    assert agent.read == [("Failed runs by robot", "yesterday")]
+    answer, _t, agent = _ask(monkeypatch, "how many failed runs by robot yesterday?")      # (0.20.0) the LLM is away, and nobody asked it before: the reason, and the panel is one click away
+    assert not agent.read and answer.startswith("**The LLM did not answer**") and "analyse Failed runs by robot" in agent.choices, (answer, agent.choices)
 
 
 def test_a_caller_is_made_for_a_real_user_only(caller):
@@ -473,7 +473,7 @@ def test_a_limit_on_a_number_is_asked(data, monkeypatch):  # noqa: F811
     answer, _t, agent = _ask(monkeypatch, q, Talk(form(source="S1", calculate="count", only=["STATUS=FAILED", "DURATION_S > 2h"])))
     assert "DURATION_S > 7200" in answer and "Not limited" not in answer and any('"DURATION_S" > 7200' in s for s in data.asked), data.asked
     answer, _t, agent = _ask(monkeypatch, q, Talk(form(source="S1", calculate="count", only=["STATUS=FAILED"])))
-    assert "**Not limited to \u201clonger than 2 hours\u201d**" in answer                 # left out by the LLM: said, never lost
+    assert "DURATION_S > 7200" in answer and "Not limited" not in answer                 # (0.20.0) left out by the LLM: put in by the program, the limit is the person's own
     assert measures._condition("A", "<=", ["1.5"]).endswith("<= 1.5") and measures.told_of([["A", ">=", ["3"]]]) == "A >= 3"
     with pytest.raises(ValueError):
         measures._condition("A", ">", ["1 OR 1=1"])
@@ -647,15 +647,10 @@ def test_other_programs_get_what_the_answer_says_of_its_figures(caller, data, mo
         assert "The LLM did not answer in time" in got["text"] and not got["data"].get("rows") and not got["data"].get("sources"), got
 
 
-def test_the_dashboards_say_that_the_llm_was_late(caller, data, monkeypatch):  # noqa: F811
-    from supagent.light.agent import LightAgent
-
-    real = LightAgent._of_panels
-    seen = []
-    monkeypatch.setattr(LightAgent, "_of_panels", lambda self, *a, **k: seen.append(1) or real(self, *a, **k))
+def test_an_llm_that_was_late_opens_no_dashboard_by_itself(caller, data, monkeypatch):  # noqa: F811
     talk = Talk(TimeoutError("30 s"), "The parcels were late at 10:00.")
     answer, _t, agent = _ask(monkeypatch, "longest queue length by shop yesterday?", talk)
-    assert agent._silent and seen and answer.startswith("**The LLM did not answer in time**") and "What the dashboards show of it" in answer and "usually 6" in answer, answer
+    assert agent._silent and not agent.read and answer.startswith("**The LLM did not answer in time**") and "one click below" in answer and agent.choices, answer
     assert len(talk.asked) == 1 and "at 10:00" not in answer, answer      # silent once: its explanation is not waited for
 
 

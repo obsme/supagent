@@ -40,6 +40,8 @@ SPECS: list[Spec] = [
          "the query and compares with the usual. Dashboards are read when the question asks for one, or for the state of production. Off: dashboards only"),
     Spec("light.status_boards", [], "list", "Production dashboards: their titles, one per line. They answer \"how is "
          "production?\" and make the daily report. Empty: those whose title says production, health, status or overview"),
+    Spec("light.questions", {}, "json", "More ready questions on the chat's opening page, beside \"How is production?\": each one with the dashboards that answer it, "
+         "{\"How is the night batch?\": [\"title\", \"title\"]}. It is answered as \"How is production?\" is, from these dashboards only"),
     Spec("light.prepare", True, "bool", "When someone opens the chat, read the production dashboards for them at once: \"how is "
          "production?\" is then answered without waiting"),
     Spec("light.read_seconds", 30, "int", "Seconds the panels of one question may take to be read; those not read by "
@@ -445,7 +447,7 @@ def set_value(key: str, value: Any, by: str = "") -> None:
 # what the settings page shows first: enough to connect, choose what the chat reads and start; the others are folded under "Advanced",
 # with their defaults
 BASIC = {
-    "light.superset", "light.grafana", "light.kibana", "light.status_boards", "reports.enabled",
+    "light.superset", "light.grafana", "light.kibana", "light.status_boards", "light.questions", "reports.enabled",
     "llm.base_url", "llm.model", "llm.auth", "llm.token", "llm.middleware.token_url", "llm.middleware.consumer_key",
     "llm.middleware.consumer_secret", "llm.middleware.cert_path", "llm.middleware.key_path", "llm.middleware.scope",
     "grafana.mcp_url", "grafana.mcp_token", "grafana.url", "osd.url", "osd.auth", "osd.user", "osd.secret",

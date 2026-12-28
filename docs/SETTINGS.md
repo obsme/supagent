@@ -1,6 +1,6 @@
 # Every setting of supagent
 
-141 settings. Most are never changed: the ones to set are on the Settings page, in the order of the user guide.
+142 settings. Most are never changed: the ones to set are on the Settings page, in the order of the user guide.
 
 On the page, or `superset supagent settings --set key=value`, or `SUPAGENT_<KEY>` in `superset_config.py` or in the environment (capitals, dots as underscores: `SUPAGENT_LLM_BASE_URL`).
 The page wins over the configuration, which wins over the environment. No restart is needed. This file is written by `lab/make_settings_doc.py`.
@@ -16,6 +16,7 @@ The page wins over the configuration, which wins over the environment. No restar
 | `light.metrics` | on | Also read one metric or one index field asked for by its name or its meaning, when no dashboard shows it |
 | `light.ask_data` | on | Ask the metrics (Prometheus) and the indices (OpenSearch) themselves, first: the CPU, the memory, the disk or the network of a server without the LLM; else the LLM chooses the source, the calculation and the conditions in a form (one call more), the program checks it, writes the query and compares with the usual. Dashboards are read when the question asks for one, or for the state of production. Off: dashboards only |
 | `light.status_boards` |  | Production dashboards: their titles, one per line. They answer "how is production?" and make the daily report. Empty: those whose title says production, health, status or overview |
+| `light.questions` |  | More ready questions on the chat's opening page, beside "How is production?": each one with the dashboards that answer it, {"How is the night batch?": ["title", "title"]}. It is answered as "How is production?" is, from these dashboards only |
 | `light.prepare` | on | When someone opens the chat, read the production dashboards for them at once: "how is production?" is then answered without waiting |
 | `light.read_seconds` | 30 | Seconds the panels of one question may take to be read; those not read by then are said, never waited for |
 | `light.max_panels` | 24 | Panels read for one question at most (a report: all of them) |

@@ -145,7 +145,7 @@ Rules:
    *not* cancelled. The title that the LLM writes proves nothing. Check in code that each word of the question is in the name of the source, in the field, in a condition or in a rule of the team.
 10. **Wait once; never ask twice because it is slow.** A second request starts from the beginning, at the end of the queue of a server that is already busy. Of 870 forms none was longer than 160 tokens: a limit on the length
    (400) stops a model that got lost, and the clock is left for the server.
-11. **Keep for everybody only what is proved.** Playing an answer again makes it fast. It also repeats a wrong one every day: keep a choice only when check 9 leaves no doubt.
+11. **Keep for everybody only what is proved.** Playing an answer again makes it fast. It also repeats a wrong one every day: keep a choice only when check 9 leaves no doubt. And keep with it which sources the person could read: what was chosen among fewer sources is no answer for who may read more.
 12. **A follow-up is written whole before it is read** (0.19.0). *"The top 3"* means nothing to a search. Word rules for this never end: on conversations they had not seen, one follow-up in three was wrong. One small call does it: ten fixed examples, then QUESTION BEFORE,
     NAMES (of the lines shown), PERIOD, LAST MESSAGE, and one field to fill in, the whole question (800 tokens, most of them in the server's cache; 90 at most out). Never give it the figures of the answer: it copies them. Check in code that it added no name nobody said and lost no
     word, ask once for a lost one, and **show how it was read** under the answer. What is exact without it (another date, another name, "by region") does not go through it.
@@ -166,7 +166,7 @@ Rules:
 
 ## 7. Where to start with your own 100,000 names
 
-1. **Choose 3 to 5 production dashboards** and put their titles in *Settings → Production dashboards*. Most questions are answered there.
+1. **Choose 3 to 5 production dashboards** and put their titles in *Settings → Production dashboards*. *How is production?* is answered there; every other question is asked of the metrics and the indices.
 2. **Give panels clear titles** ("Failed jobs by application", not "Panel 7"), units and thresholds. This is the best prompt
    engineering you can do: titles are what the search reads.
 3. **Exclude noise from the learning**: `go_*`, `promhttp_*`, test indices, internal indices (`learn.metrics_exclude`, `learn.indices_exclude`).
@@ -186,7 +186,7 @@ Rules:
 | Describing every metric with an LLM | a learning that never ends |
 | Hiding what failed | one missing panel, and nobody trusts the rest |
 
-## 9. Measured in the lab with supagent 0.19.0 and 0.19.1
+## 9. Measured in the lab with supagent 0.19.0 to 0.20.0
 
 A local model of 35 billion parameters without a fast GPU, shared with other programs; 31 indices, 28 metrics, 34 dashboards; nothing taught, nothing remembered from before.
 
@@ -196,9 +196,11 @@ A local model of 35 billion parameters without a fast GPU, shared with other pro
 | Questions that go on from an answer (*only these two*, *in %*, *and the trend?*, *without that one*) | 121 of 171 needed no LLM: nine in ten of these in 1.6 s. Over all 171: half in 1.3 s, nine in ten in 15 s |
 | Other questions of a conversation | 5 to 17 s when the LLM is needed |
 | LLM calls for a question | 0 or 1; 2 when its first form is not right; 3 with the sentence that explains several figures |
-| The LLM does not answer | after one minute the answer says so, with what the dashboards show |
+| The LLM does not answer | after one minute the answer says so, with the reason; since 0.20.0 no dashboard is read in its place, the near ones are one click away |
 | Questions never seen before, while 0.19.0 was built: four sets, each asked once, each answer read by hand | exactly what was asked: 27 of 41, 23 of 41, 25 of 41, and 30 of 48 for the last set |
 | 58 other questions (40 subjects, 12 of them unclear on purpose), written by another model; asked once to each version, read without knowing which version answered | right: 38 with 0.19.0, **45 with 0.19.1**; wrong without a word: 18 and **8**; limit said, or a needless question back: 2 and 5 |
+| 69 other questions, on a platform with 16 dashboards titled like questions; asked once to 0.19.1 and to a first build of 0.20.0, read the same way | right: 27 with 0.19.1, **35 with 0.20.0**; wrong without a word: 24 and **16**; limit said: 18 and 18 |
+| 26 more, on limits, meanings said in the chat and follow-ups; that build of 0.20.0 and the next one | right: 10 and **13**; wrong without a word: **7 and 7**; limit said: 9 and 6 |
 
 The sets never seen before are the honest number: what is measured on the questions used to build a tool is always better. Of the 18 other answers of the last set, 8 were partly right, 4 were read another way that the
 answer shows, and **6 gave a wrong figure without a word**: a peak judged by its average, one bad night taken for a trend, a condition that was lost. What caused these six was corrected afterwards, and the set was not asked
@@ -208,6 +210,9 @@ again for a better number.
 broken others. They were corrected, that set became a practice set, and the figures above are of the second one, asked once. The same model wrote both sets: 14 questions of the second are close to one of the
 first; without them, 28 right against 33 and 14 wrong without a word against 7, of 44. 58 questions are few: the difference is likely, not certain. No question of these two sets was asked back well: 0.19.1 asks
 back for a word or a name that it does not know, not yet for a clear sentence that has several meanings (*are we over the limit?*).
+
+**0.20.0**: one question in four of the 69 still gave a wrong figure without a word. The questions were harder than those of the sets before (charts, several turns, states and limits), so the sets do not compare with one another, only the two versions of one line. The same person wrote
+the program and read the answers, without knowing the version. Four corrections came after the last set and no exam measured them. The faults that were left are in `CHANGES.md`.
 
 So read the line *Source* of an answer before you act on it: it says what was counted, where, over which period. These are lab figures on lab data: measure yours with your own 25
 questions, and teach the words that come out wrong.

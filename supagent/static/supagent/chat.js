@@ -594,6 +594,14 @@
       Array.prototype.forEach.call(answer.children, function (c) { if (sources.length && c.tagName === "P" && /^Normal ?: /.test(c.textContent)) sources.push(c); });
       if (sources.length) said = sources[0].textContent.replace(/^Source ?: /, "");
       if (p && p.kind === "bars" && tables.length && tables[0].querySelectorAll("tr").length === p.parts.length + 1) barsIn(tables[0].querySelector("table"), p.parts);
+      if (p && p.kind === "bar") {                              // (0.20.0) a chart was asked for: bars, over the table
+        var chart = el("div", { class: "picture viz-body" }), its = { columns: p.columns, rows: p.rows, more: p.more };
+        answer.insertBefore(chart, answer.children[0].nextSibling);
+        requestAnimationFrame(function () {
+          var nums = p.columns.slice(1).map(function (n, i) { return { name: n, index: i + 1 }; });
+          if (!V.drawBars(chart, its, { cats: [{ name: p.columns[0], index: 0 }] }, nums, p.title)) chart.remove();
+        });
+      }
       if (p && (p.kind === "line" || p.kind === "lines")) {     // "lines": figures of two scales, a picture each over the same hours
         var lines = p.lines || [p], before = p.instead && tables.length ? tables[0] : answer.children[0].nextSibling;
         var drawn = lines.map(function (one) {

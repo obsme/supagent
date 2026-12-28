@@ -36,6 +36,7 @@ _CHOICE: dict[str, bool] = {}       # servers that accept tool_choice "required"
 _EFFORT: dict[str, bool] = {}       # servers that accept reasoning_effort (unknown: tried)
 _NONE: dict[str, bool] = {}         # servers that accept tool_choice "none" (unknown: tried)
 _FORMS: dict[str, bool] = {}        # (0.18.0) servers that write a JSON answer to a schema (response_format; unknown: tried)
+_CALLS: dict[str, bool] = {}        # (0.20.0) servers that fill in a form as a tool call (unknown: tried); else it is asked for as plain text
 _REASONING: dict[str, bool] = {}    # base URL|model -> a model that reasons before each answer (seen in its answers)
 # (0.10.7) models that always reason before they answer, their reasoning counted in max_tokens (gpt-oss: the harmony
 # analysis channel, no enable_thinking): known by name before their first answer, else by what they answer
@@ -125,7 +126,7 @@ def apply_profile(prof: dict) -> None:
     """A stored profile in this process's tables (what this process learned by itself is kept)."""
     base = str(prof.get("base") or "")
     for table, field in ((_CHOICE, "tool_choice_required"), (_NONE, "tool_choice_none"),
-                         (_EFFORT, "reasoning_effort"), (_TEMPLATE_KWARGS, "template_kwargs"), (_FORMS, "json_schema")):
+                         (_EFFORT, "reasoning_effort"), (_TEMPLATE_KWARGS, "template_kwargs"), (_FORMS, "json_schema"), (_CALLS, "form_as_tool")):
         if isinstance(prof.get(field), bool) and base not in table:
             table[base] = prof[field]
     if prof.get("reasons") and not prof.get("thinking"):
@@ -627,7 +628,8 @@ class LLM:
     def form(self, messages: list[dict], tool: list[dict], max_tokens: int, example: str = "") -> dict:
         """(0.18.0) A form filled in, and nothing written before it: the parameters of the tool as the schema of a JSON answer. Asked as a
         tool call, a local model first explains its choice (measured: 195 tokens, for 65 of form; 10 s for 4). A server that refuses the
-        schema or does not follow it, and a model that reasons first: the tool call, as before. `example`: a form filled in (the schema holds the
+        schema or does not follow it, and a model that reasons first: the tool call, as before. (0.20.0) A server or a gateway that refuses the tools too, or takes them out
+        without a word: the form in plain text (until 0.19.1 no question reached the data then, and a dashboard was read instead). `example`: a form filled in (the schema holds the
         answer to its shape, the model does not read it)."""
         spec = tool[0]["function"]
         if _FORMS.get(self.base, True) and not self.reasons():
@@ -644,7 +646,23 @@ class LLM:
             log.info("supagent: the LLM %s fills in no JSON form (%s): asked as a tool call", self.model, said[:200])
             _FORMS[self.base] = False
             _learned(self.base, self.model, "json_schema", False)
-        return self.chat(messages, tools=tool, max_tokens=2 * max_tokens, tool_choice="required")      # (room for what it explains first)
+        if _CALLS.get(self.base, True):
+            try:
+                msg = self.chat(messages, tools=tool, max_tokens=2 * max_tokens, tool_choice="required")      # (room for what it explains first)
+                if msg.get("tool_calls") or "{" in str(msg.get("content") or ""):
+                    return msg
+                said = "it called no tool"
+            except LLMError as ex:
+                said = str(ex)
+                if not re.search(r"HTTP (400|404|415|422|500|501)", said) or CONTEXT_ERROR.search(said):
+                    raise
+            log.info("supagent: the LLM %s fills in no form as a tool call (%s): asked for as text", self.model, said[:200])
+        ask = f"Write no sentence and call no tool: answer with the arguments of {spec['name']} alone, as JSON on one line, that follow this schema:\n{json.dumps(spec['parameters'], separators=(',', ':'))}"
+        msg = self.chat([{**messages[0], "content": f"{messages[0]['content']}\n{ask}" + (f"\nLike {example}" if example else "")}, *messages[1:]], max_tokens=2 * max_tokens)
+        if "{" in str(msg.get("content") or "") and _CALLS.get(self.base, True):
+            _CALLS[self.base] = False                    # (known once the text works: one bad answer of a good server teaches nothing)
+            _learned(self.base, self.model, "form_as_tool", False)
+        return msg
 
     def chat(self, messages: list[dict], tools: list[dict] | None = None, max_tokens: int | None = None,
              tool_choice: str | None = None, stop: list[str] | None = None, answer: dict | None = None) -> dict:
@@ -906,7 +924,7 @@ class LLM:
         if save:
             save_profile(prof)
         _PROFILE["read_at"].pop(f"{self.base}|{model}", None)
-        for table in (_CHOICE, _NONE, _EFFORT, _TEMPLATE_KWARGS, _FORMS):
+        for table in (_CHOICE, _NONE, _EFFORT, _TEMPLATE_KWARGS, _FORMS, _CALLS):
             table.pop(self.base, None)                   # what the probe found, over what this process had guessed
         apply_profile(prof)
         return prof

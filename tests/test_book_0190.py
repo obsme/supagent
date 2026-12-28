@@ -54,8 +54,8 @@ def test_a_near_word_is_not_the_same_figure(data, monkeypatch):  # noqa: F811
 
     assert finder.canonical("echec") == "fail" and finder.canonical("commande") == "order" and finder.canonical("revenue") == "revenue" and finder.canonical("fail") == "fail"
     assert "revenue" in finder.meaning("order") and known.figure_key(["echec", "job"]) == known.figure_key(["job", "fail"]) != known.figure_key(["error", "job"])
-    monkeypatch.setattr(known, "figures", lambda: [routing.Chosen(["order"], "index:orders", "count")])
-    assert routing.match("revenue yesterday", ["revenue"]) is None and routing.match("commandes hier", ["commande"])[0].ask == "index:orders" and routing.said_in("revenue yesterday") == []
+    monkeypatch.setattr(known, "figures", lambda *_a: [routing.Chosen(["order"], "index:orders", "count")])
+    assert routing.match("revenue yesterday", ["revenue"], {1}) is None and routing.match("commandes hier", ["commande"], {1})[0].ask == "index:orders" and routing.said_in("revenue yesterday", {1}) == []
 
 
 def test_the_first_choice_stays_until_somebody_says_it_is_wrong(data, monkeypatch):  # noqa: F811
@@ -66,7 +66,7 @@ def test_the_first_choice_stays_until_somebody_says_it_is_wrong(data, monkeypatc
 
     _t, trace, _a = _ask(monkeypatch, "how many failed runs yesterday?", Talk(form(**FAILED)))
     ident = db.session.query(KObject.id).filter_by(kind="index", name="parcel-runs").scalar()
-    assert known.keep_figure(["run", "fail"], (ident, [], {"agg": "count", "only": [], "part": []})) == "" and known.figures()[0].only == ["STATUS=FAILED"]
+    assert known.keep_figure(["run", "fail"], (ident, [], {"agg": "count", "only": [], "part": []}), seen={data.source}) == "" and known.figures()[0].only == ["STATUS=FAILED"]
     _t, trace, agent = _ask(monkeypatch, "failed runs per robot today", away())
     assert "failed runs" in agent.route["said"] and "is read from the index parcel-runs since" in agent.route["said"]
     assert known.forget(trace) == 1 and known.figures() == []

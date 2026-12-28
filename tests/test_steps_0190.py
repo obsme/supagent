@@ -500,7 +500,7 @@ def test_a_part_says_what_it_is_of(data, by_robot, monkeypatch):
 @pytest.mark.parametrize("q", ("and the trend?", "show me the trend", "is it going up?", "is it still increasing?", "how does it evolve?", "over time", "as a chart", "draw it", "per day", "day by day", "daily"))
 def test_the_trend_of_the_figure(one, monkeypatch, q):
     text = _chain(monkeypatch, one, q)
-    assert text.startswith("**Runs (STATUS = FAILED): stable**. 144.9 a day over the last 7 days, 144 over the 7 days before.") and "| Wed 23/09 | 150 |" in text, text
+    assert text.startswith("**Failed runs: stable**. 144.9 a day over the last 7 days, 144 over the 7 days before.") and "| Wed 23/09 | 150 |" in text, text
 
 
 @pytest.mark.parametrize("q", ("et la tendance ?", "\u00e7a monte ?", "c'est en hausse ?", "\u00e7a \u00e9volue comment ?", "comment \u00e7a \u00e9volue ?", "par jour", "en graphique"))
@@ -523,7 +523,7 @@ def test_a_trend_says_which_way():
 @pytest.mark.parametrize("q", ("in %", "as a percentage", "what percentage?", "what share?", "which part is that?", "what percentage is that?", "en pourcentage", "quelle part ?", "\u00e7a fait quel pourcentage ?"))
 def test_in_percent(one, monkeypatch, q):
     text = _chain(monkeypatch, one, q)
-    assert text.startswith(("**Percentage of runs (STATUS = FAILED)**: **20.8%**, yesterday.", "**Pourcentage de runs (STATUS = FAILED)**: **20,8%**")) and "**720**" in text, text
+    assert text.startswith(("**Percentage of failed runs**: **20.8%**, yesterday.", "**Pourcentage de failed runs**: **20,8%**")) and "**720**" in text, text
 
 
 def test_in_percent_of_a_list_and_of_an_average(data, one, monkeypatch):
@@ -535,9 +535,9 @@ def test_in_percent_of_a_list_and_of_an_average(data, one, monkeypatch):
 
 
 @pytest.mark.parametrize("q, said", (("is it normal?", "**Yes, this is normal.**"), ("c'est normal ?", "**Oui, c\u2019est normal.**"), ("is it a lot?", "**No, this is as usual.**"), ("a lot?", "**No, this is as usual.**"), ("is it high?", "**No, this is as usual.**"),
-                                     ("is that bad?", "**No, this is as usual.**"), ("c'est beaucoup ?", "**Non, c\u2019est comme d\u2019habitude.**"), ("how come?", "**150** runs"), ("what happened?", "**150** runs"), ("comment \u00e7a se fait ?", "**150** runs"),
+                                     ("is that bad?", "**No, this is as usual.**"), ("c'est beaucoup ?", "**Non, c\u2019est comme d\u2019habitude.**"), ("how come?", "**150** failed runs"), ("what happened?", "**150** failed runs"), ("comment \u00e7a se fait ?", "**150** failed runs"),
                                      ("are you sure?", "**\"Usual\" is the median"), ("really?", "**\"Usual\" is the median"), ("tu es s\u00fbr ?", "**\u00ab Habituel \u00bb est la m\u00e9diane"),
-                                     ("again", "Runs (STATUS = FAILED), yesterday: **150**"), ("refresh", "Runs (STATUS = FAILED), yesterday: **150**")))
+                                     ("again", "Failed runs, yesterday: **150**"), ("refresh", "Failed runs, yesterday: **150**")))
 def test_a_word_or_two(one, monkeypatch, q, said):
     assert _chain(monkeypatch, one, q).startswith(said)
 
@@ -589,7 +589,7 @@ def test_split_by_what_was_its_condition(one, monkeypatch, q):
     (("by robot", "and the trend?", "and last week?"), ("| Mon 14/09 | 24 | 48 | 72 |",), ()),
     (("by robot", "and the trend?", "which one is the worst?"), ("**robot-3** has the most",), ("| Day |",)),
     (("by robot", "and the trend?", "and the total?"), ("last 15 days: **2,298**",), ("| Day |",)),
-    (("by robot", "per hour", "why?"), ("**150** runs", "BATTERY 99"), ("robot-1",)),
+    (("by robot", "per hour", "why?"), ("**150** failed runs", "BATTERY 99"), ("robot-1",)),
     (("by robot", "per hour", "why?", "by status"), ("| SUCCESS | 570 |",), ("stands out",)),
     (("by zone", "and the average?"), ("average per zone**: **75**",), ()),
     (("when was the peak?", "in %"), ("**20.8%**",), ("| Hour |",)),
@@ -818,7 +818,7 @@ def test_what_is_done_to_the_answer_is_done_at_the_date_asked(one, monkeypatch, 
     assert all(x in text.replace("\u00a0", "\u202f") for x in there), text
 
 
-@pytest.mark.parametrize("q, there", (("and the worst today?", "yesterday"), ("the least last week?", "**robot-1** has the fewest runs: **168**"), ("only the top 2 this week", "| robot-2 | 190 |"),
+@pytest.mark.parametrize("q, there", (("and the worst today?", "yesterday"), ("the least last week?", "**robot-1** has the fewest failed runs: **168**"), ("only the top 2 this week", "| robot-2 | 190 |"),
                                       ("which one is getting worse this week?", "biggest increase"), ("in % last week", "**50%**")))
 def test_a_list_and_another_date(by_robot, monkeypatch, q, there):
     text = _chain(monkeypatch, ("", by_robot), q)

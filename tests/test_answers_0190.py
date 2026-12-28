@@ -355,7 +355,9 @@ def test_several_figures_and_a_silent_llm(data, monkeypatch):  # noqa: F811
     ("quels sont les 5 serveurs les plus charges en cpu", 5, ["serveurs"]), ("quels sont les 5 serveurs les plus charg\u00e9s en cpu", 5, ["serveurs"]), ("les 3 applications les plus lentes", 3, []),
     ("quelle est l'application la plus lente", 0, ["application"]), ("quel est le taux d'\u00e9chec par application", 0, ["application"]), ("quel est le taux d'\u00e9chec", 0, []), ("which is the failure rate", 0, []),
     ("the first 2 weeks of september by region", 0, ["region"]), ("the last 3 days by pool", 0, ["pool"]), ("best two days of the month", 0, []), ("which application failed most", 0, ["application"]),
-    ("cpu by the server", 0, ["server"]), ("top 5 error messages", 5, []), ("compare the two databases", 0, [])])
+    ("cpu by the server", 0, ["server"]), ("top 5 error messages", 5, []), ("compare the two databases", 0, []),
+    ("the memory of the 5 busiest servers", 5, ["servers"]), ("la m\u00e9moire des 5 serveurs les plus charg\u00e9s", 5, ["serveurs"]), ("failed jobs of the top 3 applications", 3, ["applications"]),
+    ("the orders of the first 2 weeks", 0, []), ("average duration of the 10 slowest runs", 10, []), ("failed jobs of the 3 biggest pools by hour", 3, [])])
 def test_how_many_names_and_of_what(ctx, q, top, by):
     from supagent.light import several
     from supagent.light.agent import LightAgent

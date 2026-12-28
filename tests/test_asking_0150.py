@@ -141,11 +141,14 @@ def test_a_wrong_form_is_refused_with_what_is_right(data, args, said):
 
 
 def test_a_form_is_kept_as_the_source_writes_it(data):
+    from supagent.light import several
+
     some = cards_of("failed runs of the robots", data)
     llm = Talk(form(source="S1", calculate="count", only=["COLOUR=RED"]), form(source="S1", calculate="count", by="ROBOT"))
     got = fill(llm, "q", some)
     assert got[0][0][0][1] == ["ROBOT"] and "S1 has no field COLOUR" in llm.asked[1][0][-1]["content"]
-    assert fill(Talk({"content": "no idea"}, {"content": "still none"}), "q", some) is None
+    with pytest.raises(several.NoForm):                                            # (0.20.0) no form at all is not "nothing fits": it is said as it is
+        fill(Talk({"content": "no idea"}, {"content": "still none"}), "q", some)
     assert fill(Talk(form(source="none", calculate="count")), "q", some) is None
     text = {"content": 'Here: {"asks": "figures", "figures": [{"source": "S1", "calculate": "count"}], "by": ""} and {broken}'}       # a form written as text
     assert fill(Talk(text), "q", some)[0][0][0][0] == data.index.id
@@ -285,7 +288,8 @@ def test_panels_that_only_come_near_a_precise_question_leave_it_to_the_data(data
     llm = Talk(form(source="S1", calculate="count", only=["STATUS=FAILED"], by="ROBOT"))
     answer, trace, _a = _ask(monkeypatch, "how many failed runs per robot with a battery problem?", llm)      # ("Battery level" is a panel)
     assert "| robot-3 |" in answer and [t for t in trace if t["tool"] == "plan"]
-    _answer, _t, agent = _ask(monkeypatch, "battery level", Talk("fine"))                    # (0.17.0) the data are tried first; they hold nothing: the panel
+    nothing = form(source="none", calculate="count")
+    _answer, _t, agent = _ask(monkeypatch, "battery level", Talk(nothing, nothing, "fine"))       # (0.17.0) the data are tried first; they hold nothing: the panel
     assert [t for t, _w in agent.read] == ["Battery level"]
     _answer, trace, agent = _ask(monkeypatch, "analyse battery level")                       # asked for: that panel, nothing is tried
     assert [t for t, _w in agent.read] == ["Battery level"] and not [t for t in trace if t["tool"] == "plan"]

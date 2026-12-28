@@ -151,6 +151,17 @@ def after_change(before: dict[tuple[str, str, str], dict[str, Any]]) -> dict[str
     return out
 
 
+def databases_here() -> list[tuple[str, bool]]:
+    """(0.20.0) [(the name, whether it was learned)] of the osagg and promagg databases of this Superset, whoever may query them: what is said to a person who may query none."""
+    from superset.extensions import db as sdb
+    from superset.models.core import Database
+
+    from supagent.sources import agent_databases
+
+    learned = {src.database_id for src in sdb.session.query(Source) if src.last_learned_at is not None}
+    return [(d.database_name, d.id in learned) for d in agent_databases(sdb.session.query(Database).all())]
+
+
 def sources_of_user() -> list[Source]:
     """The learned sources whose database the current user may query."""
     from superset.extensions import db as sdb, security_manager

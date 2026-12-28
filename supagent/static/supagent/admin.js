@@ -36,7 +36,7 @@
     "docs.allowed_domains": "Allowed domains for documents", "docs.max_kb": "Largest page or file (KB)", "chats.keep_days": "Keep chats (days, 0: always)",
     "agent.queue_keep_days": "Keep delivered queue messages (days, 0: always)", "light.superset": "Read Superset",
     "light.superset_new": "New Superset dashboards read", "light.grafana": "Read Grafana", "light.kibana": "Read Kibana",
-    "light.status_boards": "Production dashboards", "reports.enabled": "Daily reports", "light.metrics": "Single metrics and fields too",
+    "light.status_boards": "Production dashboards", "light.questions": "More ready questions", "reports.enabled": "Daily reports", "light.metrics": "Single metrics and fields too",
     "light.ask_data": "Ask the data themselves", "light.prepare": "Read production when the chat opens", "light.read_seconds": "Time to read the panels (s)",
     "light.max_panels": "Panels per question", "light.threads": "Panels read at once", "light.max_llm_calls": "LLM calls per question",
     "light.llm_timeout": "Wait for the LLM (s)", "light.answer_tokens": "Length of an answer (tokens)",
@@ -150,6 +150,7 @@
         missing.length ? el("div", { class: "board-missing", text: missing.join(" · ") }) : null].filter(Boolean)));
     });
     addBoard();
+    addQuestions();
   }
   /* (0.19.0) the titles chosen, each with its ×, and one box to add another; the text box under them (one title per line) is what is saved */
   function addBoard() {
@@ -172,6 +173,35 @@
     }
     if (old) old.remove();
     area.hidden = !!(boards.titles || []).length;
+    area.parentNode.appendChild(box);
+    draw();
+  }
+  /* (0.20.0) the ready questions of the chat's opening page: each its text, its dashboards (each with its ×) and one box to add another; the text box under them is what is saved */
+  function addQuestions() {
+    var area = $("s-light-questions");
+    if (!area) return;
+    var old = $("question-pick"), box = el("div", { id: "question-pick", class: "question-pick" }), list = [];
+    try { var had = JSON.parse(area.value || "{}"); list = Object.keys(had).map(function (q) { return { q: q, boards: [].concat(had[q]) }; }); } catch (e) { return; }
+    function keep() {
+      var out = {};
+      list.forEach(function (x) { if (x.q.trim() && x.boards.length) out[x.q.trim()] = x.boards; });
+      area.value = JSON.stringify(out);
+    }
+    function draw() {
+      box.replaceChildren.apply(box, list.map(function (x, i) {
+        var left = (boards.titles || []).filter(function (t) { return x.boards.indexOf(t) < 0; });
+        var ask = el("input", { type: "text", value: x.q, placeholder: "How is the night batch?", "aria-label": "Ready question " + (i + 1) });
+        ask.addEventListener("input", function () { x.q = ask.value; keep(); });
+        var sel = el("select", { "aria-label": "Add a dashboard to question " + (i + 1) }, [el("option", { value: "", text: x.boards.length ? "Add another\u2026" : "Choose a dashboard\u2026" })].concat(left.map(function (t) { return el("option", { value: t, text: t }); })));
+        sel.addEventListener("change", function () { if (sel.value) { x.boards.push(sel.value); keep(); draw(); } });
+        return el("div", { class: "question-row" }, [ask].concat(x.boards.map(function (t) {
+          return el("span", { class: "board-chip" }, [t, el("button", { type: "button", text: "\u00D7", "aria-label": "Remove " + t, onclick: function () { x.boards = x.boards.filter(function (y) { return y !== t; }); keep(); draw(); } })]);
+        }), left.length ? [sel] : [], [el("button", { type: "button", class: "linkish", text: "Remove", "aria-label": "Remove question " + (i + 1), onclick: function () { list.splice(i, 1); keep(); draw(); } })]));
+      }).concat([el("button", { type: "button", class: "btn small", id: "question-add", text: "Add a question", onclick: function () { list.push({ q: "", boards: [] }); draw(); box.querySelectorAll("input")[list.length - 1].focus(); } })]));
+    }
+    if (old) old.remove();
+    area.hidden = !!(boards.titles || []).length;
+    if (!area.hidden) return;
     area.parentNode.appendChild(box);
     draw();
   }

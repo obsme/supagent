@@ -408,6 +408,7 @@ class Plan:
     trend: bool = False                                      # (0.19.0) "is it going up?": said first, from the days that were read
     split: list[str] = field(default_factory=list)          # the question's own word for `by`: "region" of XY_SALES_REGION
     whose: tuple[str, str] = ("of all", "")                  # (0.19.0) what the parts are of, when only some names were read: see whose_part
+    drawn: bool = False                                      # (0.20.0) a chart is asked for (light.drawing)
 
     def kept(self) -> dict[str, Any]:
         o = self.other
@@ -808,6 +809,10 @@ def _ends(new: tuple[list[tuple[tuple, asking.Card | None]], Plan, list[str]], q
 _AGAIN_AND_AGAIN = re.compile(r"\b(?:times|repeat\w*|recur\w*|again|keeps?|always|often|each time|every time|several|multiple|many times|flapping|fois|toujours|souvent|repet\w*|recurr\w*|encore|sans cesse)\b")
 
 
+class NoForm(ValueError):
+    """(0.20.0) The LLM answered, twice, and never with the form: a server without a JSON schema nor tool calls, a model too small. It is not "nothing fits"."""
+
+
 def _fill(llm: Any, q: str, some: list[asking.Card], known: list[Known], defined: list[str], period: str, split: list[str], told: Callable[[Any], None] = lambda usage: None,
          before: str = "", asks: str = "", seconds: float = SECONDS) -> tuple[list[tuple[tuple, asking.Card | None]], Plan, list[str]] | None:
     """The form the LLM filled in, checked: ([(measure, its source)], the plan, the names of the figures no source holds). None: nothing fits.
@@ -822,7 +827,7 @@ def _fill(llm: Any, q: str, some: list[asking.Card], known: list[Known], defined
         f"QUESTION: {q}\nITS DATES (read by the program): {period}" + _split_of(q, some, split) + ("\nIt asks for a result between figures, or for a part in %: compute, or share." if a_result(q) else "") + (
             f"\nIts words say: asks = {asks}." if asks and asks != "figures" else "")])
     messages: list[dict] = [{"role": "system", "content": form.SYSTEM}, {"role": "user", "content": head}]
-    until, best = time.time() + seconds, None
+    until, best, filled = time.time() + seconds, None, False
     for turn in range(2):
         with bounded(llm, max(5.0, until - time.time())):
             try:
@@ -842,7 +847,8 @@ def _fill(llm: Any, q: str, some: list[asking.Card], known: list[Known], defined
         try:
             if got is None:
                 raise asking.Wrong("call ask_figures with its figures")
-            new, wrong = _checked(got, q, some, ready, split, defined)
+            filled = True
+            new, wrong = _checked(got, q, some, ready, split, defined, before)
             best = new if new is not None else best            # (what was right the first time is kept)
             if new is not None:
                 kind = str(got.get("asks") or "").strip().lower()
@@ -876,6 +882,8 @@ def _fill(llm: Any, q: str, some: list[asking.Card], known: list[Known], defined
         except asking.Wrong as ex:
             log.info("supagent: the form was not right: %s", ex)
             if turn or until - time.time() < 8:
+                if not filled:
+                    raise NoForm("the LLM answered without the form") from ex
                 return best
             messages += [{"role": "assistant", "content": json.dumps(got, ensure_ascii=False)[:1200] if got else "-"},
                          {"role": "user", "content": f"This is not in the form. {ex}\nWhen it is about what is asked, call ask_figures again with its condition; else call it again with the same form." if maybe else
@@ -1020,8 +1028,18 @@ _WORDS_OF = {w: i for i, both in enumerate("two deux|three trois|four quatre|fiv
 _MANY = rf"(\d{{1,2}}|{'|'.join(_WORDS_OF)})(?!\s+(?:first\s+|last\s+|premiere?s?\s+|dernieres?\s+)?(?:second|minute|hour|day|week|month|quarter|year|heure|jour|semaine|mois|trimestre|annee|an)s?\b)"
 _BEST = r"(?:first|worst|best|highest|lowest|biggest|largest|busiest|slowest|fastest|longest|shortest|premiere?s?|meilleure?s?|pires?)"
 TOP = re.compile(rf"\b(?:top|{_BEST})\s+{_MANY}\b|\b{_MANY}\s+{_BEST}\b"
-                 rf"|\b(?:the|les)\s+{_MANY}\s+[\w-]+\s+(?:with the (?:most|least|highest|lowest)|(?:qui ont|avec|ayant) le (?:plus|moins)|(?:les|la|le) (?:plus|moins|pires?|meilleure?s?))\b"
+                 rf"|\b(?:the|les|des)\s+{_MANY}\s+[\w-]+\s+(?:with the (?:most|least|highest|lowest)|(?:qui ont|avec|ayant) le (?:plus|moins)|(?:les|la|le) (?:plus|moins|pires?|meilleure?s?))\b"
                  rf"|\b(?:which|what|quel(?:le)?s?)\s+(?:(?:are|were|sont|etaient)\s+)?(?:(?:the|les)\s+)?{_MANY}\s+[a-z]")
+
+
+_OF_THE_FIRST = re.compile(rf"\b(?:of|for|on|des|de|pour|sur)\s+(?:the\s+|les\s+|our\s+|nos\s+)?(?:(?:top|{_BEST})\s+{_MANY}|{_MANY}\s+{_BEST})\s+(?P<a>[a-z][\w-]+)|"
+                           rf"\b(?:of|for|on|des|de|pour|sur)\s+(?:the\s+|les\s+)?{_MANY}\s+(?P<b>[a-z][\w-]+)\s+(?:with the (?:most|highest)|(?:les|la|le) plus)\b")
+
+
+def of_the_first(q: str) -> str:
+    """(0.20.0) "servers" of "the memory of the 5 busiest servers": one line for each of them. "": not said."""
+    m = _OF_THE_FIRST.search(_plain(q))
+    return m.group("a") or m.group("b") if m else ""
 
 
 def positive(q: str, measure: tuple) -> None:
@@ -1172,8 +1190,10 @@ def _told_apart(names: list[str], measures: list[tuple[tuple, asking.Card | None
 _THEIRS = re.compile(r"\b(?:their|its|his|her|leurs?|ses|son|sa|these|those|ces|of them|of which|dont)\b")
 
 
-def _checked(got: dict[str, Any], q: str, some: list[asking.Card], ready: dict[str, Known], split: list[str], defined: list[str]) -> tuple[Any, str]:
+def _checked(got: dict[str, Any], q: str, some: list[asking.Card], ready: dict[str, Known], split: list[str], defined: list[str], before: str = "") -> tuple[Any, str]:
     """((measures, plan, not held) or None, what is wrong): the figures that are right are kept, whatever the others."""
+    from supagent.light.entities import is_thing
+
     measures: list[tuple[tuple, asking.Card | None]] = []
     names, lost, wrong, place = [], [], [], {}
     by = str(got.get("by") or "").strip()
@@ -1199,14 +1219,18 @@ def _checked(got: dict[str, Any], q: str, some: list[asking.Card], ready: dict[s
                         got["asks"] = end
                 measure, card = _one({**f, "by": by}, q, some, split, defined)
                 measure = proof.settled(name, measure, card, q, defined) if name else measure
+                measure = proof.instead_of(proof.timed(measure, card, q), card, q, before)
                 lost_most(q, measure, next((n for n, i in card.idents.items() if i == measure[0]), card.name))
         except asking.Wrong as ex:
             wrong.append(f"{name or source}: {ex}")
             continue
-        if card is not None and card.kind == "metric" and not (measure[2].get("only") or measure[2].get("part")) and card.name not in q and (own := resources.formula_of(card.name)) is not None:
+        things = [c for c in measure[2].get("only") or [] if c[0].lower() != "mode"]
+        if card is not None and card.kind == "metric" and not measure[2].get("part") and card.name not in q and (own := resources.formula_of(card.name)) is not None and (
+                all(c[1] == "=" and is_thing(c[0]) for c in things) and "mode" not in [str(b).lower() for b in measure[1]]):
             from supagent.light.say import is_french           # (0.19.0) "servers down: 1" of `up`, that is 1 when it answers
 
             measure = resources.measure(measure[0], own[0], own[1], measure[1], False, is_french(q))
+            measure[2]["only"] = things                        # (0.20.0) (of this server; "mode != idle" is in the formula)
             name = measure[2]["title"]
         if any(m == measure for m, _c in measures):              # the same figure twice, for two dates: once
             place[n] = next(i for i, (m, _c) in enumerate(measures) if m == measure)
@@ -1317,6 +1341,19 @@ def is_name(c: list[Any]) -> bool:
 _NTH = re.compile(r"\b(?:second|third|fourth|fifth|last|other|next|previous|\d(?:nd|rd|th)|deuxieme|troisieme|quatrieme|dernier\w*|autres?|suivant\w*|precedent\w*) (?:ones?|\w+)\b|\ble (?:deuxieme|dernier|second|troisieme)\b")
 
 
+_OF_BEFORE = re.compile(r"\b(?:it|its|they|them|their|that one|those|these|il|elle|ils|elles|ca|cela|leurs?)\b")
+
+
+def _is_about(line: str, said: set[str]) -> bool:
+    """(0.20.0) The question is about what this line of the team explains: "the paint grid servers: srv-1, srv-2" gives its names to a question on the paint grid, not to one on the jobs of a region."""
+    from supagent.light.entities import is_thing
+
+    head = re.match(r"\W*(?:note:\s*)?(?:said in this chat, it comes before the others:\s*)?([^:=]{2,80})[:=]", norm(line))
+    about = set(finder.words_of(head.group(1) if head else norm(line)))
+    of_its_own = {w for w in about if not is_thing(w) and w not in {finder.stem(k) for k in _KIND_WORDS} and w not in finder.ASKING}
+    return bool((of_its_own or about) & {finder.stem(w) for w in said})
+
+
 def invented(c: list[Any], q: str, defined: list[str] = ()) -> bool:
     """A condition on a thing (an application, a server), or on a name (DAILY_SALES_REPORT), which is neither in the question nor in what the team defined: seen, "who receives
     it?" was answered for a report that nobody had named."""
@@ -1324,8 +1361,10 @@ def invented(c: list[Any], q: str, defined: list[str] = ()) -> bool:
 
     if c[1] not in ("=", "!=") or not is_thing(c[0]) and (not is_name(c) or _NTH.search(norm(q))):      # ("the second one": of the list before)
         return False
-    text = norm(" ".join([q, *defined]))
+    text = norm(q)
     said, numbers = set(re.findall(r"[a-z]{2,}", text)), {x.lstrip("0") for x in re.findall(r"\d+", text)}
+    if any(proof.written(v, norm(line)) and (c[1] == "!=" or _OF_BEFORE.search(text) or _is_about(line, said)) for line in defined for v in c[2]):      # (what a rule leaves out is left out of every question)
+        return False
     kind = {finder.stem(t) for t in finder.name_tokens(c[0])}
 
     def told_(v: Any) -> bool:
@@ -2026,10 +2065,10 @@ def _picture(columns: list[Column], keys: list[str], most: int, plan: Plan, w: W
     at = {k: str(k).replace(" ", "T")[:16] for k in done}
     if plan.other is not None:
         c = columns[0]
-        return picture.line(_cap(c.name), [(w.label, [(at[k], c.value(k)) for k in done]), (plan.other.label, [(at[k], c.value(k, True)) for k in done])], c.unit) if len(columns) == 1 else None
-    if any(c.unit != columns[0].unit for c in columns) or max(tops) > 8 * min(tops):      # (never two scales on one picture, nor a line that looks flat: one picture each, the same hours)
-        return picture.each([picture.line(_cap(c.name), [(c.name, [(at[k], c.value(k)) for k in done])], c.unit) for c in columns])
-    return picture.line(_cap(columns[0].name) if len(columns) == 1 else _cap(" / ".join(c.name for c in columns)), [(c.name, [(at[k], c.value(k)) for k in done]) for c in columns], columns[0].unit)
+        return picture.line(_cap(c.name), [(w.label, [(at[k], c.value(k)) for k in done]), (plan.other.label, [(at[k], c.value(k, True)) for k in done])], c.unit, True, plan.drawn) if len(columns) == 1 else None
+    if any(c.unit != columns[0].unit for c in columns) or not (plan.drawn and len(columns) > 3) and max(tops) > 8 * min(tops):      # (never two scales on one picture, nor a line that looks flat: one picture each, the same hours)
+        return picture.each([picture.line(_cap(c.name), [(c.name, [(at[k], c.value(k)) for k in done])], c.unit, True, plan.drawn) for c in columns])
+    return picture.line(_cap(columns[0].name) if len(columns) == 1 else _cap(" / ".join(c.name for c in columns)), [(c.name, [(at[k], c.value(k)) for k in done]) for c in columns], columns[0].unit, True, plan.drawn)
 
 
 # the words that link a sentence and name nothing: "orders were paid", "there are more errors than", "ont \u00e9t\u00e9"
@@ -2059,7 +2098,7 @@ def of_all(name: str, things: Iterable[str]) -> str:
     for v in sorted({str(x) for x in things if x}, key=len, reverse=True):
         v = re.escape(v)
         out = re.sub(rf"\s*\([\w.]+ = {v}\)|(?:\s*\b(?:of|for|on|in|at|de|du|des|pour|sur)\s+(?:the\s+|l[ea]\s+)?|\s*\bd['\u2019])?(?<![\w.-]){v}(?![\w-]|\.\w)(?:['\u2019]s\b)?", "", out, flags=re.I)
-    out = re.sub(r"\(\s*\)|(?:\s*(?:,|\b(?:and|et|vs|versus)\b))+\s*$|^\s*(?:(?:,|\b(?:and|et)\b)\s*)+", "", out)
+    out = re.sub(r"\(\s*\)|(?:\s*(?:,|\b(?:and|et|or|ou|vs|versus)\b))+\s*$|^\s*(?:(?:,|\b(?:and|et|or|ou)\b)\s*)+", "", out)
     return " ".join(out.split()).strip(" ,;:-") or name
 
 

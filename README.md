@@ -29,6 +29,7 @@ The rule of the whole program: **the LLM reads the question, the code reads the 
 ```
 question
   |  what the team taught, a server's CPU / memory / disk..., a question already understood      -> no LLM
+  |  a dashboard, or the state of production, asked for by name                                   -> the dashboards
   |  the names, the dates, "by", "top 5", "compared with"                 light/window.py finder.py texts.py
   |  the few sources that fit the words, among all the names learned      light/finder.py names.py kpis.py
   |  one small form filled in by the LLM: which source, what to count     light/asking.py form.py
@@ -55,7 +56,7 @@ An answer comes in every case, and says what it could not read.
 
 | | What the chat does |
 |---|---|
-| The LLM does not answer | After the first wait it is tried for 2 seconds at a time until it answers. What was taught, the servers' figures, the questions already understood and the dashboards are answered without it; for the rest, the answer says that the LLM is silent |
+| The LLM does not answer | After the first wait it is tried for 2 seconds at a time until it answers. What was taught, the servers' figures, the questions already understood and the dashboards you ask for are answered without it; for the rest, the answer says that the LLM is silent, and why |
 | One source hangs | Each source has its own threads: the others are read, the answer says which one is missing. A source that was silent twice is given 10 seconds in the next minute, not 30 |
 | A worker is stopped in the middle | The answer is begun again by itself, once, within a minute or two; if its process stops again, it is said lost and the conversation goes on |
 | No worker at all | The web server answers; *Is it ready?* says that the learning and the reports wait |

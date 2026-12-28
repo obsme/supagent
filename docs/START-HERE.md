@@ -1,4 +1,4 @@
-# supagent 0.19.1: install it and use it on your platform
+# supagent 0.20.0: install it and use it on your platform
 
 For Apache Superset 6.1. One page; the details are in `INSTALL.txt` (every option) and `USER-GUIDE.md` (every page).
 
@@ -15,7 +15,7 @@ For Apache Superset 6.1. One page; the details are in `INSTALL.txt` (every optio
 
 ```bash
 PY=$(head -1 "$(command -v superset)" | sed 's/^#!//')
-$PY -m pip install supagent-0.19.1-py3-none-any.whl
+$PY -m pip install supagent-0.20.0-py3-none-any.whl
 superset supagent init          # once, on one host: tables v24 and the permissions
 superset supagent check         # what works, what is missing, what to do
 ```
@@ -36,7 +36,8 @@ Its old tables stay in the database, unused, until you type `superset supagent o
 | 2 | Give the addresses of Grafana's MCP server and of OpenSearch Dashboards, *Test the connection* | Connections (closed: click it) |
 | 3 | *Refresh the dashboards*, then choose the **production dashboards**: 3 to 5 titles | What the chat does |
 | 4 | *Learn now* | Daily learning |
-| 5 | **Check everything**: every line should be green; the others say what to do | Is it ready? |
+| 5 | **Check everything**: every line should be green; the others say what to do. Since 0.20.0 it fills in a real form with the LLM, runs a real query on each database, and names the roles that have the chat without the right to query | Is it ready? |
+| 6 | If you want: *More ready questions*, each with its dashboards (they are shown when the chat opens) | What the chat does |
 
 `agent.now` must be empty on a live platform (the check says so when it is not).
 
@@ -49,6 +50,11 @@ Its old tables stay in the database, unused, until you type `superset supagent o
 5. Two figures at once: *failed jobs and CPU per server yesterday*; then the same with *last Monday*.
 6. **Teach**: *failed jobs = runs with STATUS=FAILED*, with a word and a field of yours. See what is understood, keep it, ask.
 7. *Send me the production report every day at 8:00*
+
+8. *Chart of the failed jobs by application yesterday*, then *and today?*
+
+**If the chat still answers from the dashboards**, or says that the data were not asked, type this on a Superset host, with the login of the person who asked:
+`superset supagent check --user LOGIN`, then `superset supagent ask "number of failed jobs today" --user LOGIN --steps`. The lines *LLM*, *Rights* and the databases say what is missing.
 
 ## Before showing it to people
 
@@ -72,4 +78,4 @@ Its old tables stay in the database, unused, until you type `superset supagent o
 
 ## Go back
 
-Install the wheel of the version you had and restart: the tables of 0.19.1 are those of 0.18.0. Nothing has to be removed.
+Install the wheel of the version you had and restart: the tables of 0.20.0 are those of 0.18.0 and 0.19.1. Nothing has to be removed.

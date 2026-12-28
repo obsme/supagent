@@ -314,7 +314,7 @@ def test_questions_on_the_learned_platform(learned):
     assert "Memory of the pods" in answer and "212,300,000" in answer, answer                        # the sum of all of them, made this one's
 
 
-@pytest.mark.parametrize("q", ["Load of the servers on srv-3", "load of the servers for SRV-3 yesterday", "node_load1 on srv-3", "analyse srv-3:9100", "What is wrong with srv-3?"])
+@pytest.mark.parametrize("q", ["analyse Load of the servers on srv-3", "analyse load of the servers for SRV-3 yesterday", "node_load1 on srv-3", "analyse srv-3:9100", "What is wrong with srv-3?"])
 def test_a_server_is_found_under_each_of_its_names(learned, q):
     """`host = srv-3` in the logs, `instance = "srv-3:9100"` in the metrics: one server, and the figures of no other one."""
     answer, _t = ask(q)
@@ -330,10 +330,10 @@ def test_a_panel_that_adds_up_every_server_gives_the_part_of_one(learned):
     assert said == 'sum(rate(nginx_requests{instance=~"srv\\\\-3(:[0-9]+)?"}[5m])) / sum by (app) (rate(http_requests_total{code="500"}[5m]))' and rest == {}
     said, rest = a.expr("db_connections_count")
     assert said == "db_connections_count" and rest == {"host": "srv-3"}
-    answer, _t = ask("Web servers of srv-2")
-    whole, _t = ask("Web servers")
+    answer, _t = ask("Analyse Web servers of srv-2")
+    whole, _t = ask("Analyse Web servers")
     assert "Web servers" in answer and answer.split("on average")[0] != whole.split("on average")[0]
-    answer, _t = ask("Connections of srv-3")
+    answer, _t = ask("Analyse Connections of srv-3")
     assert "Not limited to srv-3, nothing in this panel says which one it is: Connections." in answer, answer
     answer, _t = ask("What is wrong with srv-3?")
     assert "Connections" not in answer and "Logs of the shop" in answer and "Load of the servers, srv-3:9100" in answer and "No data" not in answer, answer

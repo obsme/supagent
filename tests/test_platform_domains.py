@@ -16,7 +16,7 @@ def test_servers_written_with_their_domain(platform, monkeypatch):  # noqa: F811
     learn()
     kind = E.atlas(True).kinds["servers"]
     assert kind.total == 40 and {h.name: h.proof.level for h in kind.holders} == {"instance": "sure", "host": "sure"}
-    for q in ("Load of the servers on srv-3", "Load of the servers on srv-3.example.com"):
+    for q in ("analyse Load of the servers on srv-3", "analyse Load of the servers on srv-3.example.com"):
         answer, _t = ask(q)
         assert "srv-3" in answer and "srv-4" not in answer and "srv-30" not in answer, answer
     answer, _t = ask("What is wrong with srv-3?")

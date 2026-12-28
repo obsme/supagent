@@ -97,18 +97,6 @@ def test_what_is_asked_to_do_is_no_part_of_a_name(q, words):
     assert [w for w in finder.words_of(q) if w != "list"] == words, finder.words_of(q)
 
 
-def test_the_empty_chat_offers_what_can_be_answered(data):  # noqa: F811
-    from supagent.light.agent import LightAgent
-    from supagent.security import acting_as
-
-    with acting_as("admin"):
-        got = LightAgent("admin").first_questions()
-        assert "Errors last night?" in got and len(got) <= 4 and len(set(got)) == len(got), got
-        a = LightAgent("admin")
-        a.sources, a._status_boards, a._boards = lambda: set(), lambda: [], lambda most=1: []      # (a user without any right)
-        assert a.first_questions() == ["Which dashboards do you know?"]
-
-
 def test_two_scales_are_two_small_pictures():
     """Never two scales on one picture: the CPU in % and the number of failed jobs have a picture each, over the same hours."""
     day = [(f"2026-09-23T{h:02d}:00", float(h % 5)) for h in range(24)]

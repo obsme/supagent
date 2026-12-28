@@ -27,6 +27,9 @@ LAST_N = (re.compile(rf"\b(?:last|past|previous|over the last|in the last)\s+{_N
 LAST_1 = re.compile(r"\b(?:last|past)\s+(hour|day|minute)\b|\b(?:la\s+)?derniere\s+(heure|journee|minute)\b")
 NOW = re.compile(r"\b(?:right now|now|currently|at the moment|live|current|maintenant|en ce moment|actuellement|actuel|actuelle|"
                  r"a l'instant|tout de suite)\b")
+# (0.20.0) "now only for SHOP", "and now by zone", "maintenant montre-le par zone": the talk goes on, and the period with it; "and now?" and "now vs yesterday" ask for now
+_GOES_ON = re.compile(r"^(\W*(?:(?:ok|okay|and|et|so|donc|then|alors|good|great|thanks|merci|yes|oui)\b\W*)*)(?:now|maintenant)\b\W*(?=(?:only|just|for|with|without|by|per|in|on|the same|same|show|plot|draw|graph|chart|compare|split|group|sort|add|remove|give|list|"
+                      r"make|do|put|exclude|limit|filter|seulement|uniquement|juste|pour|avec|sans|par|dans|sur|le meme|la meme|pareil|montre|affiche|trace|dessine|ajoute|enleve|donne|liste|fais|mets|filtre)\b)")
 OF_THE = re.compile(r"(?<!day )(?<!days )(?<!end )(?<!start )(?<!beginning )(?<!time )(?<!hour )(?<!jour )(?<!fin )(?<!d\u00e9but )(?<!debut )(?<!heure )\b(?:(?:of|over|during) the (day|week|month)|(?:de la|du) (semaine|mois))\b(?! (?:before|of|after|d'avant|d\u2019avant|derni|pass|pr[e\u00e9]c))", re.I)
 ORDINARILY = re.compile(r"\b(?:how (?:long|many|much|often|high|big|busy|fast)|what|when|combien|quel(?:le)?s?|quand)\b.*\b(?:normally|usually|typically|ordinarily|in general|on an average day|normalement|d.habitude|habituellement|en general|en temps normal)\b"
                         r"|\bwhat(?:'?s| is| are| was)? (?:the|its|their|a) (?:usual|normal|typical) (?!one)[a-z]+|^\W*(?:(?:and|et) )?(?:usually|normally|typically|d.habitude|normalement|habituellement)\W*$")
@@ -217,12 +220,17 @@ def read(question: str, now: dt.datetime, french: bool = False) -> Window | None
     return w if w is None or not re.match(r"\w+ \d{1,2} \w+$|\d\d/\d\d", w.label) else replace(w, label=with_year(w.label, w.end, now))
 
 
+def only_now(question: str, w: Window) -> bool:
+    """(0.20.0) "Right now", "currently", and no other period: for what is still open or running, those that are so now, whenever they began."""
+    return w.label in ("last hour", "derni\u00e8re heure") and NOW.search(norm(question or "")) is not None and not any(rx.search(norm(question)) for rx in (*LAST_N, LAST_1))
+
+
 def _read(question: str, now: dt.datetime, french: bool) -> Window | None:
     from supagent.knowledge.period import period_window
 
     now = now.replace(second=0, microsecond=0)
     question = OF_THE.sub(lambda m: OF_THE_SAID[(m.group(1) or m.group(2)).lower()], question or "")      # (0.19.0) "now and the peak of the week": the week, whose last value is now
-    q = " ".join(norm((question or "").replace("’", "'")).split())
+    q = _GOES_ON.sub(r"\1", " ".join(norm((question or "").replace("’", "'")).split()))
     midnight = dt.datetime.combine(now.date(), dt.time())
     say = (lambda en, fr: fr if french else en)
     m = next((m for m in (rx.search(q) for rx in AGO) if m), None)

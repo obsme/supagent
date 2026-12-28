@@ -109,7 +109,9 @@ def test_the_open_ones_are_counted_whatever_the_llm_reads(monkeypatch):
     assert derived.stays(t, q) == ""
     t.measures = [(7, [], {**t.measures[0][2], "stays": True})]      # (one line for each change of status: its RUNNING lines are no running jobs)
     assert derived.stays(t, q) == "RUNNING" and derived.older(t, q, now, False) is False
-    assert derived.stays(t, "how many jobs are running?") == ""
+    assert derived.stays(t, "how many jobs are running?") == "RUNNING"      # (0.20.0) no date: those that run now, and these lines do not say it
+    t.window = Window(now - dt.timedelta(days=2), now - dt.timedelta(days=1), "yesterday", True)
+    assert derived.stays(t, "how many jobs were running yesterday?") == ""
     t = NS(cards=[], measures=[(3, [], {"agg": "max", "only": [["STATUS", "=", ["FAILED"]]], "part": []})], plan=None)
     derived.count_the_open(t, q, False)
     assert t.measures[0][2]["agg"] == "max"

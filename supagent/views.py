@@ -262,7 +262,7 @@ def _light_questions() -> list[str]:
 
         return LightAgent(g.user.username).first_questions()
     except Exception:  # pylint: disable=broad-except   (never an empty page for a suggestion)
-        return ["Which dashboards do you know?"]
+        return []
 
 
 def _remove_doc(doc_id: int) -> Response:

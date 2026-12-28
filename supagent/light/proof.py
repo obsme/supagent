@@ -58,6 +58,62 @@ def taught(c: list[Any], defined: list[str]) -> bool:
     return all(any(written(v, x) and (c[1] != "!=" or re.search(r"<>|!=", x) or NOT.search(x)) for x in said) for v in c[2]) if said else False
 
 
+_LENGTH = {finder.stem(w) for w in "long longer slow slower lengthy duration elapsed lent lente lents lentes longue longues duree".split()}
+_LASTS = re.compile(r"\b(?:took|takes?|taking|taken|last(?:s|ed|ing)|ran|runs? (?:for|over|more|longer|less)|running|long|longer|shorter|slow\w*|duration|dur\w+|mis|mettent|prend|prennent|pris|tourn\w+|longue?s?|lente?s?)\b")
+_OF_ANOTHER_TIME = re.compile(r"\b(?:wait\w*|queue\w*|pending|late|delay\w*|old\w*|response|answer\w*|repl(?:y|ied)|ago|attend\w*|attente|retard\w*|reponse|vieux|ancien\w*)\b")
+
+
+# what runs now ("are still running for more than 5 hours", "tournent encore"), not how long it took ("running time above 30 min", "long running jobs")
+_RUNS_NOW = re.compile(r"\b(?:still|encore|toujours|en cours|tourne(?:nt)?)\b|\b(?:is|are|been|currently|now) running\b|(?<!long )(?<!long-)\brunning (?:for|since|now|right now)\b")
+
+
+def timed(measure: tuple, card: asking.Card, q: str, term: set[str] = frozenset()) -> tuple:
+    """(0.20.0) "Took longer than 30 min": the duration of the records, more than 1800 s, and no ready flag (LONG_RUNNING = true) in its place, whose limit is another one. What has not ended
+    yet has no duration: it is of when it began (light.derived.older). `term`: the words that somebody said this limit is the meaning of."""
+    from supagent.light import kpis
+
+    ident, by, how = measure
+    some = [(a, b, said) for a, b, said in asking.limits_of_figure(q) if (m := re.search(r"([a-z]+)$", said.strip())) and (m.group(1).rstrip("s") or m.group(1)) in asking.TIME]
+    if card.kind != "index" or how.get("agg") not in ("count", "distinct", *LEVELS) or how.get("part") or len(some) != 1:
+        return measure
+    text, (a, b, said), only = norm(q), some[0], [list(c) for c in how.get("only") or []]
+    verbs = sorted((m.end(), rx is _LASTS) for rx in (_LASTS, _OF_ANOTHER_TIME) for m in rx.finditer(text[:a]))      # ("late runs that took more than 1 hour" is of how long, "long runs that waited more than 10 min" is not)
+    lasted = verbs[-1][1] if verbs else _LASTS.search(text) is not None and _OF_ANOTHER_TIME.search(text) is None
+
+    def stands_in(c: list[Any]) -> bool:                       # LONG_RUNNING = true
+        its = {t for t in finder.name_tokens(c[0]) if t not in ("is", "has", "flag")}
+        return c[1] == "=" and all(str(v).lower() in YES for v in c[2]) and bool(its & (_LENGTH | term))
+
+    only = [c for c in only if not stands_in(c)]
+    field = length_of(card)
+    open_ = kpis.passing({"agg": "count", "only": only})
+    if not open_ and _RUNS_NOW.search(text):                  # (the form says no state: the ones that have ended are not counted in place of those that run; the answer says what it is not limited to)
+        return measure
+    if field and not open_ and how["agg"] in ("count", "distinct") and lasted and not any(c[1] in (">", ">=", "<", "<=") for c in only):
+        way = text[a:b]
+        op = ">=" if re.match(r"at least|au moins", way) else "<=" if re.match(r"at most|au plus", way) else "<" if re.match(r"(?:less|fewer|lower|shorter|smaller) than|below|under|moins|inferieur|sous", way) else ">"
+        try:
+            only.append([field, op, [f"{asking.amount(said, card.units.get(field) or '', field):.12g}"]])
+        except asking.Wrong:                                   # (nobody said the unit of this field: the answer says that the limit is not applied)
+            log.info("supagent: the unit of %s is not known: %s", field, said)
+    return ident, by, {**how, "only": only}
+
+
+_AND_TOO = re.compile(r"\b(?:too|also|as well|add|plus|together|with|both|including|along|aussi|egalement|ajoute\w*|avec|ensemble|les deux)\b")
+
+
+def instead_of(measure: tuple, card: asking.Card, q: str, before: str) -> tuple:
+    """(0.20.0) "How many failed?", then "and how many are still running?": of those that run. The state of the question before goes, unless both are asked ("the running ones too")."""
+    ident, by, how = measure
+    if not before or how.get("part") or _AND_TOO.search(norm(q)):
+        return measure
+    own, was, only = {x for w in finder.words_of(q) for x in _meant(w)}, norm(before), []
+    for c in how.get("only") or []:
+        said = [v for v in c[2] if {finder.stem(t) for t in re.findall(r"[a-z0-9]+", norm(str(v)))} & own or written(v, norm(q))]
+        only.append([c[0], c[1], said] if c[1] == "=" and said and any(v not in said and written(v, was) for v in c[2]) else c)
+    return ident, by, {**how, "only": only}
+
+
 def _of_the_number(q: str, card: asking.Card) -> list[str]:
     """The limits that are of the number of records, as they are written: 100 in "the pools above 100 failed jobs"."""
     ix, plain, out = finder.index(), norm(q), []
@@ -209,7 +265,7 @@ def uncovered(name: str, measure: tuple, card: asking.Card, q: str, defined: Ite
     conditions = [*(how.get("only") or []), *(how.get("part") or [])]
     values = [str(v) for c in conditions for v in c[2]]
     own = set(finder.name_tokens(_field_of(measure, card)))
-    covered = _source_says(measure, card) - finder.index().subjects | set(finder.name_tokens(card.name)) | set(finder.text_tokens(f"{card.said} {' '.join(defined)}")) | {
+    covered = _source_says(measure, card) - finder.index().subjects | set(finder.name_tokens(card.name)) | finder.every_token(f"{card.said} {' '.join(defined)}") | {
         t for x in (*(b for b in measure[1] or []), *(c[0] for c in conditions)) for t in finder.name_tokens(str(x))} | {
         m for x in (*values, *things) for t in finder.name_tokens(str(x)) for m in _meant(t) | finder.meaning(t)}      # ("sold": DIRECTION = SELL says it)
     if any(set(finder.name_tokens(c[0])) & _RANKED for c in conditions):
@@ -248,7 +304,7 @@ def proved(words: list[str], measure: tuple, card: asking.Card, part: str, defin
     again = settled(part, measure, card, part, defined)
     if (again[0], again[2].get("agg"), again[2].get("only")) != (measure[0], measure[2].get("agg"), [list(c) for c in measure[2].get("only") or []]) or doubt(part, measure, card, part):
         return False
-    rules, count, source = set(finder.text_tokens(" ".join(defined))), measure[2].get("agg") == "count", _source_says(measure, card)
+    rules, count, source = finder.every_token(" ".join(defined)), measure[2].get("agg") == "count", _source_says(measure, card)
     conditions: set[str] = set()
     asked = {x for w in words for x in _meant(w)}
     for c in measure[2].get("only") or []:
@@ -272,7 +328,7 @@ def nearest(name: str, measure: tuple, card: asking.Card, defined: list[str]) ->
     field = _field_of(measure, card)
     if card.kind != "index" or not field or measure[2].get("agg") not in LEVELS:
         return "", ""
-    known = _source_says(measure, card) | set(finder.text_tokens(" ".join(defined))) | {t for c in measure[2].get("only") or [] for x in (c[0], *c[2]) for t in finder.name_tokens(str(x))}
+    known = _source_says(measure, card) | finder.every_token(" ".join(defined)) | {t for c in measure[2].get("only") or [] for x in (c[0], *c[2]) for t in finder.name_tokens(str(x))}
     known |= {t for b in measure[1] for t in finder.name_tokens(b)} | several.RANK
     lost = [w for w in asking.words_asked(finder.words_of(asking.without_limit(name))) if w not in asking.CALCULATES and not _meant(w) & known and not values_said(w, card)]
     said = [x for x in re.findall(r"[^\W\d_][\w-]*", name) if finder.stem(norm(x)) in lost]
@@ -326,7 +382,7 @@ def not_applied(text: str, measure: tuple, card: asking.Card, defined: list[str]
         return []
     if card.kind == "index" and (wrong := [w for w in _wrong_words(text) if not _counts(w, measure, card, defined)]):
         return wrong
-    known = _source_says(measure, card) | set(finder.text_tokens(" ".join(defined))) | {t for c in [*(measure[2].get("only") or []), *(measure[2].get("part") or [])] for x in (c[0], *c[2]) for t in finder.name_tokens(str(x))}
+    known = _source_says(measure, card) | finder.every_token(" ".join(defined)) | {t for c in [*(measure[2].get("only") or []), *(measure[2].get("part") or [])] for x in (c[0], *c[2]) for t in finder.name_tokens(str(x))}
     known |= {t for f, k in card.fields.items() if k == "date" for t in finder.name_tokens(f)}      # ("tickets opened this week": OPENED_AT)
     free = card.kind == "index" and not of_a_state(measure[2])
     return [w for w in dict.fromkeys(re.findall(r"[^\W\d_][\w-]*", text)) if (_UNDER_WAY.fullmatch(norm(w)) or free and _ENDED.fullmatch(norm(w))) and not _meant(finder.stem(norm(w))) & known]
