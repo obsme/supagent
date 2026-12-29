@@ -283,6 +283,24 @@ def words_of(question: str, names: Iterable[str] = ()) -> list[str]:
 RECORDS = {stem(w) for w in "report reports alert alerts incident incidents issue issues ticket tickets event events rapport rapports alerte alertes".split()}
 
 
+@functools.lru_cache(maxsize=4096)
+def _a_kind(w: str) -> bool:
+    from supagent.light.entities import family_of
+
+    return any(family_of(x) is not None for one in (w, *english(w)) for x in (one, one[:-1] if one.endswith("s") else one))
+
+
+def _beside_a_name(q: str, start: int, end: int) -> bool:
+    """"the server srv-3", "the SHOP application": the word at this place says what the name beside it is."""
+    near = [*re.findall(r"([\w][\w.:@/-]*)\W{1,3}$", q[:start]), *re.findall(r"^\W{1,3}([\w][\w.:@/-]*)", q[end:])]
+    return any(re.search(r"\w[_.:@-]\w|\d", x) or len(x) > 1 and x.isupper() and not q.isupper() for x in near)
+
+
+def names_a_kind(w: str) -> bool:
+    """(0.20.1) "server", "serveurs", "application", "job": the kind of the thing that is named beside it, never a value by itself, whatever label has a value of this name."""
+    return _a_kind(norm(w))
+
+
 def subject_words() -> set[str]:
     """The words of the names of the indices, and the French ones of the records they hold: "les rapports", of an index of reports."""
     names = index().index_words
@@ -352,6 +370,8 @@ class Index:
     daily: set[int] = field(default_factory=set)              # the metrics of the figures everybody asks: as good as shown on a panel
     ends: Any = None                                         # Counter: the names of metrics without their first word (alike)
     index_words: set[str] = field(default_factory=set)       # the words of the names of the indices
+    late_names: set[str] = field(default_factory=set)        # (0.20.1) the names that light.lookup found, and that were not learned before
+    asked: dict[tuple[int, str, str], tuple[float, frozenset[str]]] = field(default_factory=dict)      # (0.20.1) (source, label, name) -> the metrics that hold it, asked of the data themselves
     late: dict[str, array] = field(default_factory=dict)     # (0.20.0) the words after the first TEXT_WORDS of a text that a person wrote -> docs; until the end of the building
 
     # ---- building
@@ -600,6 +620,30 @@ class Index:
         field_ = KINDS.index("field")
         return {self.place[d] for d in self.in_name.get(noun, ()) if self.kinds[d] == field_ and [t for t in name_tokens(self.names[d]) if t not in ("name", "id", "label", "nom")] == [noun]}
 
+    def learn(self, name: str, places: Iterable[tuple[str, int, str, str, str]], metrics: dict[tuple[int, str], set[str]] | None = None) -> None:
+        """(0.20.1) A name that the data were just asked for (light.lookup): known from now on, like those that were learned. The lists that are learned are cut, and most of the
+        servers of a large company are not in them. `metrics`: {(source, label): the metrics that hold it}, which says where its CPU is read."""
+        if len(self.asked) > 5000:                             # (many people, many names: as much as this, then again from the beginning)
+            for x in self.late_names:
+                self.values.pop(x, None)
+            self.asked.clear()
+            self.late_names.clear()
+        key = name.strip().lower()
+        if key not in self.values:
+            self.late_names.add(key)
+        have = self.values.setdefault(key, [])
+        have += [p for p in places if p not in have]
+        for (source, label), some in (metrics or {}).items():
+            self.asked[(source, label.lower(), key)] = (time.monotonic(), frozenset(some))
+
+    def held_by(self, source: int, label: str, names: Iterable[str]) -> frozenset[str] | None:
+        """The metrics of this source that hold one of these names in this label, asked of the data less than an hour ago; None: they were not asked."""
+        for name in names:
+            at, some = self.asked.get((source, label.lower(), name)) or (0.0, None)
+            if some is not None and time.monotonic() - at < 3600:
+                return some
+        return None
+
     def fields_of(self, source: int, index: str) -> list[str]:
         """The names of the fields of an index."""
         at, kind = self.place_at.get((source, "index", index), -1), KINDS.index("field")
@@ -619,17 +663,21 @@ class Index:
 
     def places(self, question: str, sources: set[int] | None = None) -> dict[str, list[tuple[str, int, str, str, str]]]:
         """The values of the data the question names: {"risk": [("field", source, "APPLICATION", "batch-jobs", "RISK")]}."""
-        from supagent.light.entities import is_thing
+        from supagent.light import stated
+        from supagent.light.entities import family_of, is_thing
         from supagent.light.resources import WORDS as RESOURCE_WORDS
 
-        out: dict[str, list[tuple[str, int, str, str, str]]] = {}
+        out: dict[str, list[tuple[str, int, str, str, str]]] = stated.places(question or "", self, sources)      # (0.20.1) "POSITION_LABEL = D": as it is typed
+        typed = {w.lower() for w in out}
         said = re.findall(r"[a-z0-9]+", norm(question or ""))
         question = re.sub(r"(?i)\b((?:long|longest|longer|short|shortest|slow|slowest))[- ]running\b", r"\1", question or "")      # (0.19.0) the longest running jobs: no status = RUNNING
         for m in re.finditer(r"[\w][\w.:@/-]*[\w]", question or ""):
             w = m.group(0)
-            if w.lower() in out or len(w) < 2:
+            if w.lower() in typed or w in out or len(w) < 2:
                 continue
             found = [p for p in self.values.get(w.lower(), ()) if sources is None or p[1] in sources]
+            if found and w.isalpha() and w.islower() and names_a_kind(w):      # (0.20.1) "the cpu of the server srv-3": what srv-3 is, no application = server; "on the app or on the web": a channel
+                found = [] if _beside_a_name(question, m.start(), m.end()) else [p for p in found if family_of(p[2]) is None]
             named = w.isupper() and not question.isupper() and any(p[4] == w for p in found)      # (0.19.0) written as the data write it: WEB, a channel, whatever title has "web"
             if not named and not re.search(r"[\d_]", w) and stem(norm(w)) in self.titles:
                 continue                                       # "Shop jobs": the word of a title, not a value to keep

@@ -1,5 +1,74 @@
 # Changes
 
+## 0.20.1 — 2026-12-29
+
+**When a question names its fields, its condition or its server, the data are asked, and asked again in another place before "nothing" is said.** Same tables (v24), same settings: install the wheel on every host, `superset supagent init` once, restart.
+
+**Errors, with a condition and the fields to show**
+
+* **Fixed: the fields that osagg computes could not be asked** (0.15.0 to 0.20.0). Their type is `varchar`, which was missing in a list of types: a label of the business day, for example, was *no field* of its index, and each question that named it was refused. A
+  type that is not known is a text now.
+* **Fixed: one condition that was refused lost the whole question.** The LLM writes *DAY = today*, *CATEGORY != null* or a field that does not exist beside three right conditions: nothing was read, and a page of the team was given. What is right is kept; what cannot
+  be applied is left out, and the answer says so. Dates are read by the program, *is not null* is understood.
+* **What you type on a field is applied by the program**: *STATUS = FAILED*, *for the position label D*, *REGION != EMEA*. It is in each figure, whatever the LLM filled in, or the answer says that this source has no such field. If the LLM gives no form at all, the
+  program makes it when the question says enough.
+* **A sentence that explains is not the question**: *The fields of the errors are STATUS, CATEGORY and DAY_LABEL. Give me today's errors*. The first sentence guides the reading, for the whole conversation; until now its words were searched as if they were asked.
+* **"Show me their categories and their descriptions"**: the total, how many of each category, then the last ten records with the fields that you asked. Works after an answer too: *and their descriptions?*
+* When no record has the value that you typed, the answer says which values there are. The condition is never dropped in silence.
+* The value is read as the data write it (*STATUS = failed* is FAILED; it counted 0), also in another form (*CATEGORY = timeouts* is TIMEOUT, and the answer says how it was read), and a part of a field's name is enough when one field only has it (*REGION* for SALES_REGION).
+* **A list is one list**: *the last 5 failures with their error message and their server*, *list the failed jobs of yesterday*, *the last errors, with the details*: the records with these fields, no split that nobody asked.
+* Other ways to explain are understood: *for failures I look at A, B and C*, *what matters is ...*, *ce qui compte c'est ...*. A message that explains and asks was sometimes only *noted*, and not answered.
+* What happened to you is not the question: *Show me today's errors. I got the alert this morning.* is about today.
+* **Fixed: the last failure was not the last one** when the errors have thousands of different texts: only the most frequent ones were compared.
+* A label that moves every day (D, D-1) is not compared with last week, whose records have another label now: the answer said *not there before*.
+
+* **Fixed: the word "error" in the name of a field was read as a condition**: *the jobs for DAY_LABEL D-1 by ERROR_CATEGORY* counted the failed jobs only.
+* What was asked to be shown of each record, and cannot be (a metric, several figures at once), is said.
+
+**The CPU of a server**
+
+* **Fixed: the word "server" was taken for a name** when an application of this name exists in the metrics: the CPU was asked of *application = server*, and there was no data. The words server, host, application, job say what the name beside them is.
+* **A server that is not among the learned names is looked for in the metrics themselves**, then its CPU is read in a metric that has it. With or without its domain (*srv-3*, *srv-3.example.com*), and with several exporters on several ports.
+* **An empty reading is followed by another one**: the metrics that do have this server are asked, and the figure is read there; the answer names the metric when it is one of your own. When none gives it, the answer says which metrics the server is in, or that none has it.
+* *And for srv-4?* after *I do not know srv-3* asks the same figure of srv-4.
+* The CPU is in a Prometheus that this person may not query: said at once, with the name of the database. It took half a minute, and ended with the nearest field with *cpu* in its name.
+
+**The next question**
+
+* **Every way to say "the same" is understood, without the LLM** (under a second): *do the same for STOCK*, *can you give me the same thing for srv-4?*, *same but yesterday*, *same for all the servers*, *fais pareil pour STOCK*, *et la même chose hier ?*. *Same for STOCK* worked; *do the same for STOCK* gave
+  how STOCK goes, which is another question. The list, its columns, its split and its conditions stay.
+* *And for this server yesterday?*, *et pour ce serveur hier ?*: the server of the question before. All the servers were read.
+* A condition alone (*use DAY_LABEL D-1*, *only STATUS = KILLED*) is added to the question before; the application was lost.
+
+**No page in the place of a figure**
+
+* When figures are asked, a page of the wiki or of a git repository never answers. The answer says what was looked at and why nothing was read; the page is one link under it. Questions for a page (*whom do I call*, *what is the procedure*) are answered as before.
+
+**For programs** (`/ask`, the MCP server)
+
+* **The same message needs the LLM once**, also when it explains its fields, or when a panel of a dashboard has these words as its title: these were read again by the LLM each time. 1.5 s in place of 8 s on our lab.
+* The MCP server waits up to 40 seconds for its turn when many programs ask at the same moment (it gave up after three tries). Update `mcp-server/remote.py` if you use it with several assistants.
+* The same agent, so all of the above; the records are in `table`, with `asks: records`. When the person has no right on the database that has the answer, the status is
+  `not_allowed` (it was *no_data*), with the right to give. Update `mcp-server/` too: it describes this status.
+
+Measured (the lab, 2026-12-29): 4,922 unit tests passed, none failed, 97.0 % of the lines and 92.0 % of the branches; 30 more for the MCP server, 22 in a browser. 260 earlier questions, read again with the same answers of the LLM: 254 the same as 0.20.0, six with other words (where it looked, a title, which of two identical databases), no figure changed.
+
+**24 conversations (38 messages) written by another model, on what was reported: fields that are explained, a condition on a field, the CPU of one server, errors with their details. Asked once to each version, on a platform made like the one where it failed:**
+
+| | 0.20.0 | 0.20.1 |
+|---|---|---|
+| Right | 14 | **33** |
+| Not answered, or in part, and it says so | 11 | **2** |
+| Wrong without a word | 13 | **3** |
+
+* What these figures do not say: the set is only on what was reported, not on every question. Six messages only explain fields: without them, 28 right of 32 (14 before). The person who wrote the program read the answers; the versions were mixed, but some sentences exist in 0.20.1 only and give it away.
+* **Four corrections came after this set, and it was not asked again**: the three wrong answers (*and for this server yesterday?* read all the servers; *with STATUS FAILED, show CATEGORY and REGION* gave the number only; *the jobs by ERROR_CATEGORY* counted the failed ones, because of the word *error* in the name of
+  the field), and one that is counted above as *it says so*: *CATEGORY = timeouts* explained that the value is TIMEOUT, then gave 0, where 0.20.0 gave the right number. Each was asked again by itself and is right.
+* Time: a question that needs the LLM takes 7 to 27 s here (8 to 36 s with 0.20.0). The next questions of a conversation take 0.5 to 2 s when they do not need it, and fewer of them do.
+* Many programs at the same moment, on questions that were asked before: 24 at once, 72 of 72 answered, half in 4.3 s, the slowest in 40 s; a page of Superset still took 0.02 s.
+
+**Not good yet**: a question on one application, when several indices hold jobs, sometimes gets a second column that counts **all the applications** under another name (*batch jobs*); the column of the application is right, and the line *Source* says what each one counts; an explanation written with *I use ...* is not always noted (the next question is answered all the same); what 0.20.0 lists below, except the conditions on fields.
+
 ## 0.20.0 — 2026-12-28
 
 **A question goes to the metrics and the indices; a dashboard is read only when you ask for it. Charts in the conversation.** Same tables (v24): from any version, install the wheel on every host, `superset supagent init` once, restart.

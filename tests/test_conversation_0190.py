@@ -246,7 +246,7 @@ def test_which_one_is_the_worst_is_the_ranking_itself(q, called, wanted):
     assert talk.meant("laquelle est la plus lente ?", {"measures": [[1, ["APPLICATION"], {"called": "dur\u00e9e moyenne"}]], "french": True}, False, lambda _q: []) == "pareil"
 
 
-def test_a_name_that_nobody_said_is_no_condition():
+def test_a_name_that_nobody_said_is_no_condition(data):  # noqa: F811
     from supagent.light import several
 
     c = ["REPORT", "=", ["DAILY_SALES_FLASH"]]

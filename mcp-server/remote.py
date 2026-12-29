@@ -6,6 +6,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import random
 import time
 from typing import Any
 
@@ -22,7 +23,7 @@ from config import tls
 log = logging.getLogger("monitoring.remote")
 AGAIN = 5.0                                                   # seconds before a service that did not answer is asked again for its list
 LIST = 10.0                                                   # seconds for the list of the tools: a service that hangs never holds the others
-TURNS = 3                                                     # times a call is sent when the service says it is busy (429)
+PATIENCE = 40.0                                               # seconds a call waits for its turn when the service says it is busy (429): it costs nothing here, and a client often gives up after 60
 
 
 class RemoteTool(Tool):
@@ -66,9 +67,8 @@ class ToolsApi(Provider):
 
     async def _send(self, method: str, url: str, body: dict[str, Any] | None = None) -> dict[str, Any]:
         """The answer, or a sentence for the AI (ToolError): never an address with a secret, never a page of a gateway."""
-        token, renewed, turn = "", False, 0
+        token, renewed, until = "", False, time.monotonic() + PATIENCE
         while True:
-            turn += 1
             head = {"Accept": "application/json", **({"X-Supagent-Key": self.cfg["key"]} if self.cfg["key"] else {})}
             try:
                 if self.cfg["auth"] == "middleware" and self.middleware is not None:
@@ -86,8 +86,8 @@ class ToolsApi(Provider):
             if r.status_code == 401 and self.cfg["auth"] == "middleware" and not renewed:
                 renewed = True                                # (ended or taken back before its time)
                 continue
-            if r.status_code == 429 and turn < TURNS:
-                await asyncio.sleep(min(10.0, _wait(r.headers.get("Retry-After"))))
+            if r.status_code == 429 and (left := until - time.monotonic()) > 0:      # (not all of them at the same second)
+                await asyncio.sleep(min(10.0, left, _wait(r.headers.get("Retry-After")) * random.uniform(0.5, 1.0)))
                 continue
             try:
                 got = r.json()

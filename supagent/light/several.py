@@ -21,7 +21,7 @@ import sqlalchemy as sa
 from superset import db
 
 from supagent.knowledge.words import norm, singular
-from supagent.light import asking, finder, form, proof, resources, spelled
+from supagent.light import asking, finder, form, proof, resources, spelled, stated
 from supagent.light import window as W
 from supagent.light.reading import FULL, Reading, Shared, first_of, how_far, said_by
 from supagent.light.window import Window, dated
@@ -275,7 +275,9 @@ _RANKED = re.compile(r"^\W*(?:(?:the|les?|which|what|quels?|show|list|give|donne
 # a figure against what there is of it: "memory used as a percentage of its maximum"
 OF_ITS = re.compile(r"(?:%|\b(?:percent\w*|ratio|share|part|pourcentage|proportion|compared?|comparez?|comparer|versus|vs))\b.{0,60}\b(?:max(?:imum)?|limite?s?|capacit(?:y|e|ies|es)|quotas?|plafond)\b")
 MINUS = re.compile(r"\b(?:minus|difference|ecart|less the|moins (?:les?|la|des)|net of)\b")
-_SPLIT = re.compile(r"\b(?:by|per|par|for each|for every|each|pour chaque|chaque)\s+(?:the\s+|l[ea]s?\s+)?[\w.-]+(?:\s+(?!(?:and|et|with|avec|plus|versus|vs|then|puis|against|contre)\b)[\w.-]+)?", re.I)
+_BY = (r"(?:(?:split|splitted|group(?:ed)?|broken down|break ?down|divided|sorted|counted|detailed|distribution|distributed|r[e\u00e9]parti(?:e?s?|tion)|ventil\w+|regroup\w+|group[e\u00e9]e?s?|class[e\u00e9]e?s?|"
+       r"tri[e\u00e9]e?s?|d[e\u00e9]taill[e\u00e9]e?s?|d[e\u00e9]coup[e\u00e9]e?s?)\s+(?:it |them |these |those |up )?)?")      # (0.20.1) the verb goes with it: "not answered: grouped" stood under the right table
+_SPLIT = re.compile(rf"\b{_BY}(?:by|per|par|for each|for every|each|pour chaque|chaque)\s+(?:the\s+|l[ea]s?\s+)?[\w.-]+(?:\s+(?!(?:and|et|with|avec|plus|versus|vs|then|puis|against|contre)\b)[\w.-]+)?", re.I)
 # one line for each day, each hour
 TIMES = re.compile(r"\b(?:per|by|each|every|for each|par|chaque|pour chaque)\s+(hour|day|week|heure|jour|semaine)\b|\b(hour by hour|day by day|week by week|heure par heure|jour par jour|semaine par semaine)\b|"
                    r"\b(evolution|evolue\w*|over time|au fil du temps|follow(?:s|ed)?|correlat\w*|correl\w*|suit|suivent|suivi|(?:links?|relation(?:ship)?|connection|liens?) (?:between|entre)|(?:related|linked|lie(?:e?s)?) (?:to|with|a|au|aux|avec))\b")
@@ -537,10 +539,47 @@ _COMPUTES = re.compile(r"(?:%|\b(?:ratio|rate|share|part|percent\w*|minus|differ
 
 
 def fill(llm: Any, q: str, some: list[asking.Card], known: list[Known], defined: list[str], period: str, split: list[str], told: Callable[[Any], None] = lambda usage: None,
-         before: str = "", asks: str = "", seconds: float = SECONDS) -> tuple[list[tuple[tuple, asking.Card | None]], Plan, list[str]] | None:
+         before: str = "", asks: str = "", seconds: float = SECONDS, faults: list[str] | None = None) -> tuple[list[tuple[tuple, asking.Card | None]], Plan, list[str]] | None:
     """The form the LLM filled in, checked, then put right by the code where the words leave no doubt."""
-    got = _fill(llm, q, some, known, defined, period, split, told, before, asks, seconds)
+    tried: list[dict[str, Any]] = []
+    got = _fill(llm, q, some, known, defined, period, split, told, before, asks, seconds, tried, faults if faults is not None else [])
+    for form_ in reversed(tried) if got is None else ():       # (0.20.1) refused twice: what is right in it is kept, and what was left out is said
+        if (got := mended(form_, q, some, known, defined, split, before, asks)) is not None:
+            break
     return _put_right(got, q, some) if got is not None else None
+
+
+def mended(form_: dict[str, Any], q: str, some: list[asking.Card], known: list[Known], defined: list[str], split: list[str], before: str = "", asks: str = "") -> tuple[Any, Plan, list[str]] | None:
+    """A form without the conditions that no source can read: one wrong word in it lost the whole figure. What was left out is said, unless the code has put its own in its place
+    (STATUS = ERROR, where the failures are STATUS = FAILED)."""
+    left: list[tuple[str, str]] = []
+    try:
+        got, _wrong = _checked(form_, q, some, {f"R{n}": k for n, k in enumerate(known, 1)}, split, defined, before, left)
+    except asking.Wrong:
+        return None
+    if got is None:
+        return None
+    kind = str(form_.get("asks") or "").strip().lower()
+    got[1].asks = asks or (kind if kind in ("since_when", "last_time", "why") else "")
+    _ends(got, q)
+    limited = {str(c[0]).lower() for m, _c in got[0] for c in [*(m[2].get("only") or []), *(m[2].get("part") or [])]}
+    for text, why in left:
+        name = re.match(r"\s*([\w.@-]+)", text)
+        if name is None or name.group(1).lower() not in limited:
+            got[1].notes.append(("left out", dict(what=text[:80], why=why[:160])))
+    return got
+
+
+def by_code(q: str, name: str, conditions: list[str], by: str, some: list[asking.Card], defined: list[str]) -> tuple[Any, Plan, list[str]] | None:
+    """(0.20.1) The form made by the code, when the LLM gives none: the records of the source that holds each condition that is written, counted. None: no source holds them all."""
+    names = [re.split(r"!=|=", c, maxsplit=1)[0].lower() for c in conditions]
+    for card in some:
+        if card.kind != "index" or not names or not all(n in {f.lower() for f in card.fields} for n in names):
+            continue
+        got = mended({"asks": "figures", "figures": [{"name": name, "source": card.key, "calculate": "count", "field": "", "only": conditions}], "by": by, "compute": []}, q, some, [], defined, [by] if by else [])
+        if got is not None and not got[1].notes:
+            return _put_right(got, q, some)
+    return None
 
 
 _CAPACITY = {finder.stem(w) for w in "max maximum total limit capacity size quota allocatable available".split()}
@@ -558,7 +597,7 @@ _LOST = re.compile(r"\b(?:loss(?:es)?|lost|pertes?|perdu\w*)\b")
 
 def first_said(notes: list[tuple[str, dict[str, Any]]]) -> list[str]:
     """The notes that come before the answer: what was asked has no field, so what follows is something else ("the top 5 users" by application)."""
-    return [k for k, _kw in notes if k in ("no name", "no time", "not calculated", "not of it")]
+    return [k for k, _kw in notes if k in ("no name", "no time", "not calculated", "not of it", "left out")]
 
 
 def elsewhere(plan: Plan) -> bool:
@@ -814,7 +853,7 @@ class NoForm(ValueError):
 
 
 def _fill(llm: Any, q: str, some: list[asking.Card], known: list[Known], defined: list[str], period: str, split: list[str], told: Callable[[Any], None] = lambda usage: None,
-         before: str = "", asks: str = "", seconds: float = SECONDS) -> tuple[list[tuple[tuple, asking.Card | None]], Plan, list[str]] | None:
+         before: str = "", asks: str = "", seconds: float = SECONDS, tried: list[dict[str, Any]] | None = None, faults: list[str] | None = None) -> tuple[list[tuple[tuple, asking.Card | None]], Plan, list[str]] | None:
     """The form the LLM filled in, checked: ([(measure, its source)], the plan, the names of the figures no source holds). None: nothing fits.
     `asks`: the kind of answer that the words of the question say (light.form.asks_said): told to the LLM, and never lost.
     `seconds`: all the time there is. A server that is slow is waited for: asked again, it would begin again, at the end of its queue."""
@@ -848,6 +887,8 @@ def _fill(llm: Any, q: str, some: list[asking.Card], known: list[Known], defined
             if got is None:
                 raise asking.Wrong("call ask_figures with its figures")
             filled = True
+            if tried is not None:
+                tried.append(got)
             new, wrong = _checked(got, q, some, ready, split, defined, before)
             best = new if new is not None else best            # (what was right the first time is kept)
             if new is not None:
@@ -881,6 +922,8 @@ def _fill(llm: Any, q: str, some: list[asking.Card], known: list[Known], defined
             raise asking.Wrong(wrong)
         except asking.Wrong as ex:
             log.info("supagent: the form was not right: %s", ex)
+            if faults is not None:
+                faults.append(str(ex))
             if turn or until - time.time() < 8:
                 if not filled:
                     raise NoForm("the LLM answered without the form") from ex
@@ -941,7 +984,9 @@ def _another(q: str, used: list[asking.Card | None], some: list[asking.Card]) ->
     """"Late batch jobs" read from the reports, because these have a status LATE: the source of the message that the question names, and that no figure reads."""
     own = {c.key: set(finder.name_tokens(c.name)) for c in some if c.kind == "index"}
     shared = {t for t in set().union(*own.values()) if sum(t in x for x in own.values()) > 1} if len(own) > 1 else set()
-    asked = set(finder.words_of(q))
+    from supagent.light import stated
+
+    asked = set(finder.words_of(stated.without(q)))            # (0.20.1) ("for position_label D": a condition, not an index of labels)
     split = _each_word(q)
     named = [c for c in some if (mine := own.get(c.key, set()) - shared) and mine <= asked and not mine <= split]      # (0.19.1) "the slowest apps" are asked of the runs, by application: not of the list of the apps
     if named and used and all(c is not None and _says_more(q, c, named[0], own[named[0].key] - shared) for c in used):
@@ -1190,13 +1235,14 @@ def _told_apart(names: list[str], measures: list[tuple[tuple, asking.Card | None
 _THEIRS = re.compile(r"\b(?:their|its|his|her|leurs?|ses|son|sa|these|those|ces|of them|of which|dont)\b")
 
 
-def _checked(got: dict[str, Any], q: str, some: list[asking.Card], ready: dict[str, Known], split: list[str], defined: list[str], before: str = "") -> tuple[Any, str]:
-    """((measures, plan, not held) or None, what is wrong): the figures that are right are kept, whatever the others."""
+def _checked(got: dict[str, Any], q: str, some: list[asking.Card], ready: dict[str, Known], split: list[str], defined: list[str], before: str = "", mend: list[tuple[str, str]] | None = None) -> tuple[Any, str]:
+    """((measures, plan, not held) or None, what is wrong): the figures that are right are kept, whatever the others. `mend`: see light.asking.checked."""
+    from supagent.light import kpis
     from supagent.light.entities import is_thing
 
     measures: list[tuple[tuple, asking.Card | None]] = []
     names, lost, wrong, place = [], [], [], {}
-    by = str(got.get("by") or "").strip()
+    by, every = str(got.get("by") or "").strip(), stated.of_everything(q)
     for n, f in enumerate(got["figures"][:MOST]):
         if not isinstance(f, dict):
             continue
@@ -1217,8 +1263,10 @@ def _checked(got: dict[str, Any], q: str, some: list[asking.Card], ready: dict[s
                     f = {**f, "calculate": "count", "field": ""}
                     if len(got["figures"]) == 1 and str(got.get("asks") or "") in ("", "figures"):
                         got["asks"] = end
-                measure, card = _one({**f, "by": by}, q, some, split, defined)
-                measure = proof.settled(name, measure, card, q, defined) if name else measure
+                measure, card = _one({**f, "by": by}, q, some, split, defined, mend)
+                if every and not any(kpis.is_state(c) for c in measure[2].get("only") or []):      # ("failed jobs", the LLM's name of what are all the jobs)
+                    name = re.sub(r"\s+(?:by|per|par)$", "", " ".join(w for w in name.split() if not kpis.went_wrong(w))) or name
+                measure = proof.settled(name, measure, card, stated.nameless(stated.without(q)) if every else q, defined) if name else measure
                 measure = proof.instead_of(proof.timed(measure, card, q), card, q, before)
                 lost_most(q, measure, next((n for n, i in card.idents.items() if i == measure[0]), card.name))
         except asking.Wrong as ex:
@@ -1306,14 +1354,14 @@ def _of_same(a: tuple, b: tuple) -> bool:
     return int(a[0]) == int(b[0]) and a[2].get("agg") == b[2].get("agg")
 
 
-def _one(form: dict[str, Any], q: str, some: list[asking.Card], split: list[str], defined: list[str]) -> tuple[tuple, asking.Card]:
+def _one(form: dict[str, Any], q: str, some: list[asking.Card], split: list[str], defined: list[str], mend: list[tuple[str, str]] | None = None) -> tuple[tuple, asking.Card]:
     """One figure, as measures.py reads it. A source without the split gives its total; a condition on a thing that nobody named is left out."""
     try:
-        got = asking.checked(form, some, split, q)
+        got = asking.checked(form, some, split, q, mend)
     except asking.Wrong as ex:
         if "(in by)" not in str(ex) and "by needs a word field" not in str(ex):
             raise
-        got = asking.checked({**form, "by": ""}, some, (), "")
+        got = asking.checked({**form, "by": ""}, some, (), "", mend)
         if (near := akin(str(form.get("by") or ""), got["card"])):
             got["measure"][1] = [near]
     card = got["card"]
@@ -1357,8 +1405,11 @@ def _is_about(line: str, said: set[str]) -> bool:
 def invented(c: list[Any], q: str, defined: list[str] = ()) -> bool:
     """A condition on a thing (an application, a server), or on a name (DAILY_SALES_REPORT), which is neither in the question nor in what the team defined: seen, "who receives
     it?" was answered for a report that nobody had named."""
+    from supagent.light import kpis
     from supagent.light.entities import is_thing
 
+    if c[1] == "=" and kpis.is_state(c) and stated.of_everything(q) and not any(s.name.lower() == c[0].lower() for s in stated.conditions(q)):      # (0.20.1) (nothing says a state, but the name of a field)
+        return not any(proof.written(v, norm(line)) and _is_about(line, set(re.findall(r"[a-z]{2,}", norm(stated.nameless(stated.without(q)))))) for line in defined for v in c[2])
     if c[1] not in ("=", "!=") or not is_thing(c[0]) and (not is_name(c) or _NTH.search(norm(q))):      # ("the second one": of the list before)
         return False
     text = norm(q)
@@ -1632,6 +1683,7 @@ _SAY = {
     "read state": ("**{what}** was read as {how}: nothing here has this word.", "**{what}** a \u00e9t\u00e9 lu comme {how} : rien ici n'a ce mot."),
     "read as": ("**{what}**: nothing here has this name; read as **{name}**.", "**{what}** : rien ici ne porte ce nom ; lu comme **{name}**."),
     "nearest": ("**{what}**: no field of {name} says it; {field} was read, the nearest.", "**{what}** : aucun champ de {name} ne le dit ; {field} a \u00e9t\u00e9 lu, le plus proche."),
+    "left out": ("**Without \u201c{what}\u201d**, which could not be applied: {why}.", "**Sans \u00ab {what} \u00bb**, qui n\u2019a pas pu \u00eatre appliqu\u00e9 : {why}."),
     "no name": ("{name} has no field that names the {things}: shown by {by}.", "{name} n\u2019a pas de champ qui nomme les {things} : pr\u00e9sent\u00e9 par {by}."),
     "part of all": ("part of all {of}", "part du total, {of}"),
     "part of these": ("part of the {of} of these {names}", "part du total de ces {names}, {of}"), "part without": ("part of all {of} without {names}", "part du total sans {names}, {of}"),

@@ -60,11 +60,13 @@ ALL = 500                                                     # (0.18.0) values 
 
 
 def told_of(only: list[list[Any]]) -> str:
-    return " and ".join(f"{k} {'is not' if op == '!=' else op} {' or '.join(v)}" for k, op, v in only)
+    return " and ".join(f"{k} {'is not' if op == '!=' else op} {' or '.join(v)}" for k, op, v in only)      # ("ERROR_CATEGORY is set": 0.20.1)
 
 
 def _matcher(k: str, op: str, values: list[str]) -> str:
     """A condition on a label, in PromQL."""
+    if op == "is":
+        return f'{k}{"!=" if values[0] == "set" else "="}""'
     if len(values) == 1:
         return f'{k}{op}"{_quoted(values[0])}"'
     return f'{k}{"=~" if op == "=" else "!~"}"{_quoted("|".join(re.escape(v) for v in values))}"'
@@ -72,6 +74,8 @@ def _matcher(k: str, op: str, values: list[str]) -> str:
 
 def _condition(k: str, op: str, values: list[str]) -> str:
     """A condition on a field, in SQL."""
+    if op == "is":                                            # (0.20.1)
+        return f"{_ident(k)} IS {'NOT ' if values[0] == 'set' else ''}NULL"
     if op in (">", ">=", "<", "<="):                         # (0.17.0) on a number, its values are one
         return f"{_ident(k)} {op} {float(values[0]):.15g}"
     if len(values) == 1:
@@ -723,9 +727,9 @@ def read_field(obj: Any, shared: Shared, by: list[str] | None = None, agg: str |
     """A field of an index (or an index: its documents) over the window, as the current user: one SQL per period."""
     from supagent.sources import _run
 
-    from supagent.light.kpis import passing
+    from supagent.light.kpis import moves, passing
 
-    leaves = bool(passing(agg))
+    leaves = bool(passing(agg)) or moves(agg, shared.where)
     usual = usual and not leaves
     planned, lowest = isinstance(agg, dict), isinstance(agg, dict) and bool(agg.get("lowest"))
     agg_ = agg if planned else {}                            # ("sure": a count written by the program: nothing to ask before)
@@ -904,8 +908,10 @@ def edges(obj: Any, shared: Shared, agg: Any, by: list[str] | None = None) -> di
     if x.r.status == "skipped":
         return {}
     t, cols = _ident(x.time_field), ", ".join(_ident(c) for c in x.split)
-    _c, rows, _cut = _run(x.database, f"SELECT {cols + ', ' if cols else ''}MIN({t}) AS a, MAX({t}) AS b, COUNT(*) AS n FROM {_ident(x.index)} WHERE {x.during(shared.window)}{x.cond}" + (
-        f" GROUP BY {cols} ORDER BY n DESC" if cols else ""), ALL, extract=False)
+    sql = f"SELECT {cols + ', ' if cols else ''}MIN({t}) AS a, MAX({t}) AS b, COUNT(*) AS n FROM {_ident(x.index)} WHERE {x.during(shared.window)}{x.cond}"
+    _c, rows, cut = _run(x.database, sql + (f" GROUP BY {cols} ORDER BY n DESC" if cols else ""), ALL, extract=False)
+    if cut and cols:                                           # (0.20.1) the texts of the errors, by thousands: the last one is not among the most frequent ones
+        return edges(obj, shared, agg)
     return {", ".join(str(v) for v in row[:-3]): (_moment(row[-3]), _moment(row[-2]), int(row[-1])) for row in rows if row[-1]}
 
 

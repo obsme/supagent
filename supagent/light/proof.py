@@ -210,7 +210,8 @@ def unread(q: str, measures: list[tuple[tuple, asking.Card | None]]) -> str:
 
 _HOW = {finder.stem(w) for w in """peak pic oldest newest latest earliest first last next recent recently different distinct unique main mostly principal principale principaux cause reason raison usual
     normal typical share percentage percent pourcentage average moyen moyenne maximum minimum median sum whole entire every each ancien recent premier derniere dernier present current actual list detail breakdown
-    evolution trend tendance difference increase decrease growth change per by vs top worst best more less fewer most least long kind type sort way""".split()}      # (words of the calculation: no field says them)
+    evolution trend tendance difference increase decrease growth change per by vs top worst best more less fewer most least long kind type sort way
+    group grouped split splitted divided broken reparti repartis repartie reparties repartition ventile ventiles ventilee regroupe regroupes regroupees groupe groupes groupees""".split()}      # (words of the calculation: no field says them)
 _LENGTHS = {finder.stem(w) for w in "delay delai duration duree time temps latency latence long age wait attente resolution response".split()}
 _TIME_UNITS = {finder.stem(w) for w in "s sec second seconds ms millisecond milliseconds minute minutes min hour hours day days jours heures duration latency time age".split()}
 _AN_ERROR = re.compile(r"[45](?:\d\d|xx)$", re.I)

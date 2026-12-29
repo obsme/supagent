@@ -23,6 +23,29 @@ class Found:
     said: list[str] = field(default_factory=list)             # "38 metrics (label instance)", "12,400 records of logs-app (field host)"
     metrics: list[str] = field(default_factory=list)          # the metrics that hold it, the first ones
     whole: bool = True                                        # every place that could hold it answered
+    places: list[tuple[str, int, str, str, str]] = field(default_factory=list)      # (0.20.1) as finder.Index.values keeps them: ("label" | "field", source, its name, metric or index, as written)
+    held: dict[tuple[int, str], set[str]] = field(default_factory=dict)      # (source, label) -> the metrics that hold it; an empty set: it was asked, and none does
+
+
+def _ways(name: str) -> tuple[str, str]:
+    """(the name as the metrics may write it, in a pattern; the name alone). "srv-3" is srv-3.example.com too, and "srv-3.example.com" is srv-3 where nobody writes the domain; never
+    srv-3 of another domain."""
+    from supagent.light.entities import DOMAIN, PORT
+
+    name = PORT.sub("", name.strip())
+    m = DOMAIN.match(name.lower())
+    short = name[:len(m.group(1))] if m and re.search(r"\d|-", m.group(1)) else ""
+
+    def quoted(x: str) -> str:
+        return re.escape(x).replace("\\", "\\\\").replace('"', '\\"')
+    return (f"(?i:{quoted(name)}|{quoted(short)})(:[0-9]+)?" if short else f"(?i:{quoted(name)})([.].*)?(:[0-9]+)?"), short
+
+
+def _one_way(written: set[str]) -> str:
+    """How the metrics write it. (0.20.1) A server has a port for each of its exporters (srv-3:9100, srv-3:3000): its name without any, else its CPU is asked with the port of another one."""
+    from supagent.light.entities import PORT
+
+    return next(iter(written)) if len(written) == 1 else min((PORT.sub("", x) for x in written), key=lambda x: (len(x), x), default="")
 
 
 def _places(sources: set[int]) -> list[tuple[str, int, str, str]]:
@@ -58,23 +81,47 @@ def _ask(place: tuple[str, int, str, str], name: str, moment: dt.datetime) -> tu
         conn = _promagg_connection(database)
         db.session.commit()
         try:
-            rx = "(?i:" + re.escape(name).replace("\\", "\\\\").replace('"', '\\"') + ")([.].*)?(:[0-9]+)?"
+            rx, _short = _ways(name)
             got = [s for s in conn.client.query(f'count by (__name__, {own}) ({{{own}=~"{rx}"}})', conn.zone.utc_ms(moment)) if s.labels.get(own)]
         finally:
             conn.close()
         metrics = sorted({s.labels.get("__name__") or "" for s in got} - {""})
-        return (got[0].labels[own] if got else ""), metrics, f"{len(metrics):,} metric{'s' if len(metrics) > 1 else ''} (label {own})" if got else ""
+        return _one_way({s.labels[own] for s in got}), metrics, f"{len(metrics):,} metric{'s' if len(metrics) > 1 else ''} (label {own})" if got else ""
     head = db.session.query(KObject.stats).filter_by(source_id=sid, kind="index", name=parent).first()
     t = ((head[0] if head else None) or {}).get("time_field")
     since = f"{_ident(t)} >= '{moment - dt.timedelta(days=DAYS):%Y-%m-%d %H:%M:%S}' AND " if t else ""
-    written = ", ".join(_text(x) for x in dict.fromkeys((name, name.lower(), name.upper())))
+    written = ", ".join(_text(x) for n in (name, _ways(name)[1]) if n for x in dict.fromkeys((n, n.lower(), n.upper())))
     _c, rows, _more = _run(database, f"SELECT {_ident(own)}, COUNT(*) AS v FROM {_ident(parent)} WHERE {since}{_ident(own)} IN ({written}) "
                                      f"GROUP BY {_ident(own)} ORDER BY v DESC", 3, extract=False)
     rows = [(str(a), float(b)) for a, b in rows if a not in (None, "")]
     return (rows[0][0], [], f"{int(rows[0][1]):,} records of {parent} in {DAYS} days (field {own})") if rows else ("", [], "")
 
 
+_KEPT: dict[tuple[str, str, tuple[int, ...]], tuple[float, Found]] = {}
+KEPT_FOR = 300.0                                             # seconds that an answer is kept for the same person: a follow-up asks the same name
+
+
 def find(name: str, username: str, sources: set[int], seconds: float = 4.0) -> Found:
+    """(0.20.1) The answer of `_find`, kept a few minutes for this person, and learned by the finder: from then on the name is one like the others."""
+    from supagent.light import finder
+
+    key, at = (name.strip().lower(), username, tuple(sorted(sources))), time.monotonic()
+    before = _KEPT.get(key)
+    if before is not None and at - before[0] < KEPT_FOR:
+        out = before[1]
+    else:
+        out = _find(name, username, sources, seconds)
+        if len(_KEPT) > 2000:
+            _KEPT.clear()
+        if out.whole and out.where:
+            _KEPT[key] = (at, out)
+    if out.places:
+        for n in dict.fromkeys((name, *(p[4] for p in out.places))):
+            finder.index().learn(n, out.places, out.held)
+    return out
+
+
+def _find(name: str, username: str, sources: set[int], seconds: float) -> Found:
     from flask import current_app
 
     from supagent.common import now
@@ -105,9 +152,12 @@ def find(name: str, username: str, sources: set[int], seconds: float = 4.0) -> F
         th.join(max(0.0, end - time.time()))
     for i, place in enumerate(places):
         hit = got.get(i)
+        if hit is not None and place[0] == "label":
+            out.held.setdefault((place[1], place[2]), set()).update(hit[1])
         if hit is None:
             out.whole = False
         elif hit[0]:
+            out.places.append((place[0], place[1], place[2], place[3] or next(iter(hit[1]), ""), hit[0]))
             out.where.setdefault(place[2].lower(), hit[0])
             out.said += [hit[2]] if hit[2] not in out.said else []      # (two databases on the same metrics)
             out.metrics += [m for m in hit[1] if m not in out.metrics]

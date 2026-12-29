@@ -152,14 +152,34 @@ def test_a_refused_token_is_renewed_once_and_the_call_answers(world):
 
 def test_a_busy_service_is_asked_again_and_an_error_is_a_sentence(world):
     mine = world.middleware.make("assistant")
-    world.supagent.busy = 2
-    assert not call(world.url, mine, "ask", question="cpu").is_error
+    world.supagent.busy = 12                                  # (many programs at the same moment: it waits for its turn)
+    assert not call(world.url, mine, "ask", question="cpu").is_error and world.supagent.busy == 0
     got = call(world.url, mine, "ask", question="boom")
     assert got.is_error and got.content[0].text == "supagent: Not read: the source is away"
     world.supagent.page = True                                # a gateway's page is not shown to the AI
     got = call(world.url, mine, "ask", question="cpu")
     world.supagent.page = False
     assert got.is_error and "HTTP 502" in got.content[0].text and "internal-host" not in got.content[0].text
+
+
+def test_it_waits_for_its_turn_and_not_for_ever(monkeypatch):
+    import remote
+    from fastmcp.exceptions import ToolError
+
+    asked = []
+
+    def busy(request):
+        asked.append(time.monotonic())
+        return httpx.Response(429, json={"error": "Other questions are being answered"}, headers={"Retry-After": "0.1"})
+
+    async def go():
+        api = remote.ToolsApi({"name": "supagent", "url": "http://supagent.test/tools", "key": "k", "auth": "none"})
+        api._http = httpx.AsyncClient(transport=httpx.MockTransport(busy))
+        await api.call("ask", {"question": "cpu"})
+    monkeypatch.setattr(remote, "PATIENCE", 1.2)
+    with pytest.raises(ToolError, match="Other questions are being answered"):
+        asyncio.run(go())
+    assert len(asked) > 2 and asked[-1] - asked[0] < 3
 
 
 def test_a_new_tool_appears_by_itself_and_a_service_that_is_away_is_said(world):

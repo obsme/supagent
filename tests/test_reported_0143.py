@@ -336,6 +336,7 @@ def lookup(world, monkeypatch):  # noqa: F811
     from supagent.light import lookup as K
 
     def do(places, prom=(), rows=()):
+        K._KEPT.clear()
         conn = Prom(prom if isinstance(prom, Exception) else list(prom))
         sqls = []
 

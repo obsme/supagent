@@ -92,9 +92,13 @@ def holding(metrics: Iterable[str], where: dict[str, str]) -> dict[str, set[int]
     from supagent.models import KObject
 
     held = {k: {n for (how, n, _p) in places(k, v) if how == "label"} for k, v in where.items()}
-    labels = sorted({n for some in held.values() for n in some})
+    from supagent.light import finder
+
+    labels = sorted({n for some in held.values() for n in some} | {p[2] for v in where.values() for p in finder.index().values.get(v.strip().lower(), ()) if p[0] == "label"})
     if not labels:
         return {}
+
+    keys = {k: {v.strip().lower(), bare(v)} for k, v in where.items()}
     found: dict[tuple[str, int], set[str]] = {}
     names = sorted(set(metrics))
     for i in range(0, len(names), 500):
@@ -104,7 +108,11 @@ def holding(metrics: Iterable[str], where: dict[str, str]) -> dict[str, set[int]
             values = stats.get("values") or []
             part = stats.get("partial") or _number(stats.get("cardinality")) > len(values)
             for k, v in where.items():
-                if label in held[k] and (part or any(bare(x) == bare(v) for x in values)):
+                sure = finder.index().held_by(source, label, keys[k])
+                if sure is not None:                           # (0.20.1) the data were asked which metrics hold it: a list that is cut says nothing more
+                    if metric in sure:
+                        found.setdefault((metric, source), set()).add(k)
+                elif label in held[k] and (part or any(bare(x) == bare(v) for x in values)):
                     found.setdefault((metric, source), set()).add(k)
     out: dict[str, set[int]] = {}
     for (metric, source), ks in found.items():

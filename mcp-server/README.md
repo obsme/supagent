@@ -36,6 +36,7 @@ next: Memory usage of srv-1 yesterday | Load of srv-1 yesterday
 | `unclear` | several things match: calls again with one of the questions of `choices`, or asks the person which one |
 | `no_data` | the right source has nothing in this period: says so |
 | `not_found` | nothing here gives it: says so, and never makes up a figure |
+| `not_allowed` | the Superset user of this server may not query the source that has it: says so, and which one (supagent 0.20.1) |
 | `refused` | a change was asked: this server only reads |
 | `unavailable` | a source or the LLM did not answer: calls again in a minute |
 
@@ -117,7 +118,7 @@ The live test uses your middleware and your supagent: it gets a token, checks th
 | No tool in the list | supagent was not reached or refused the key: the log of this server says why, `/health` says `degraded` |
 | `The tools API is off` | no caller was made in Superset: `superset supagent api add` |
 | `may not use the agent` | the Superset user of the key has not the role *AI Agent* |
-| `Other questions are being answered` | more than `api.at_once` questions at a time for one web process: this server waits and asks again, three times |
+| `Other questions are being answered` | more than `api.at_once` questions at a time for one web process. This server already waited 40 seconds for its turn: too many programs ask for the web processes that Superset has |
 | `No answer within 50 s` | a long period or a slow source; `api.seconds` stays under the time limit of the web server |
 | *The LLM did not answer in time* | supagent gives its LLM 30 s to understand a question. Ask again; for a question asked every day, a route that says the whole calculation needs no LLM |
 | A question goes to the wrong source | the page *Teach* of supagent: write the question with its *?* to see where it goes, then the sentence that settles it (*failed jobs = runs with STATUS=FAILED*). For a program: the tool `route` says the same; it is not in the list given to assistants (`GET <url>?all=1` shows it) |

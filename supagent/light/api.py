@@ -110,7 +110,8 @@ class Tool:
 
 
 STATUS = """The answer ends with its status: answered; partly (its notes say what is missing: say it too); unclear (several things match: call again with one of the questions of "choices", or ask the \
-person); no_data (the right source, nothing in this period); not_found (nothing here says it: ask once in other words, never guess a figure); refused (it only reads: nothing is created, changed or deleted); unavailable (a source or the LLM did not answer: try again in a \
+person); no_data (the right source, nothing in this period); not_found (nothing here says it: ask once in other words, never guess a figure); not_allowed (the user of this caller may not query the source that has it: say it, \
+other words change nothing); refused (it only reads: nothing is created, changed or deleted); unavailable (a source or the LLM did not answer: try again in a \
 minute). "next" gives questions that go with this answer (related figures, why, by whom), ready to be asked as they are."""
 
 
@@ -153,13 +154,13 @@ def ask(username: str, question: str) -> dict[str, Any]:
                 "unusual": say._odd(x), "peak": x.peak, "peak_at": x.peak_at, "last": x.last}.items() if v not in (None, "")})
     target = agent.target
     asks = plan.asks if plan is not None else ""
-    table = next((t["table"] for t in reversed(_trace) if t.get("table")), None) if asks else None      # (since when, who is missing, what went wrong: no figure for each line)
+    table = next((t["table"] for t in reversed(_trace) if t.get("table")), None) if asks else agent.listed      # (since when, who is missing, what went wrong: no figure for each line)
     status, nexts = status_of(agent), {k: v for k, v in (("choices", agent.choices), ("next", agent.next)) if v}
     # (many programs give their AI the text alone: how far the answer goes and what goes with it are at its end too)
     end = "\n\nstatus: " + status + "".join(f"\n{k}: " + " | ".join(v) for k, v in nexts.items())
     text = own.cut(text, TEXT - len(end)) + end
     return {"text": text, "data": {
-        "status": status, **nexts, **({"asks": asks, "table": {"title": table.get("title", ""), "columns": table["columns"], "rows": table["rows"][:ROWS]}} if table and table.get("rows") else {}),
+        "status": status, **nexts, **({"asks": asks or "records", "table": {"title": table.get("title", ""), "columns": table["columns"], "rows": table["rows"][:ROWS]}} if table and table.get("rows") else {}),
         "sources": routing.sources_of(target) if target is not None else [], "limited_to": dict(target.where) if target is not None else {},
         "period": {"said": w.label, "from": w.start.isoformat(), "to": w.end.isoformat()} if w is not None else {}, "rows": rows,
         "notes": agent.notes,

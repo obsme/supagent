@@ -2,6 +2,7 @@
 the same in the names of metrics and fields (cpu and processor, error and failure, in English and in French)."""
 from __future__ import annotations
 
+import functools
 import unicodedata
 
 STOP = set("""a an and are as at be by did do does for from had has have how in is it its many
@@ -30,6 +31,7 @@ def singular(w: str) -> str:
     return w
 
 
+@functools.lru_cache(maxsize=65536)
 def stem(w: str) -> str:
     """servers -> server, queries -> query, processes -> process; failed, failure, failures,
     failing -> fail; alerting -> alert; throttled, throttling -> throttl (the word someone types
@@ -44,6 +46,9 @@ def stem(w: str) -> str:
 
 def norm(text: str) -> str:
     """In lower case, without accents."""
+    text = text or ""
+    if text.isascii():                                         # (0.20.1) (most of them: thousands of names and rules for one question)
+        return text.lower()
     text = unicodedata.normalize("NFKD", text or "")
     return "".join(c for c in text if not unicodedata.combining(c)).lower()
 

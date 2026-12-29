@@ -38,7 +38,7 @@ SHOWN = (180, 100)         # characters of the description beside the name of th
 LEAST, LOW = 0.45, 0.12    # a source is offered from this part of the best one's score, and from this score
 
 NUMBER = {"long", "integer", "short", "byte", "double", "float", "half_float", "scaled_float", "unsigned_long", "bigint", "int"}
-DATE = {"date", "date_nanos", "timestamp"}
+DATE = {"date", "date_nanos", "timestamp", "datetime"}
 WORD = {"keyword", "boolean", "ip", "constant_keyword", "wildcard", "text", "string", ""}
 
 CALCULATE = ["count", "share", "average", "sum", "maximum", "minimum", "p95", "median", "distinct", "per_second"]
@@ -73,9 +73,25 @@ class Card:
     said: str = ""                                           # (0.19.0) its description, whole
     docs: float = 0.0                                        # its records, and the panels of the team that read it: which one of two is the main one
     shown: int = 0
+    timed: str = ""                                          # (0.20.1) the field that dates its records: the program reads the dates
+    many: dict[str, int] = field(default_factory=dict)       # (0.20.1) field -> how many values it has, when it was learned
     codes: dict[str, str] = field(default_factory=dict)      # (0.20.0) field -> what somebody wrote that its codes mean: "0 = OK, 2 = failed"
     notes: dict[str, str] = field(default_factory=dict)      # (0.20.0) field -> what somebody wrote of it in the catalog, whole
     keys: set[str] = field(default_factory=set)              # (0.19.0) the fields with one value for each record: RUN_ID, a JOB_ID of one run. They name nothing
+
+
+_NOT_ONE = re.compile(r"object|nested|geo_|binary|flattened|vector|rank_feature|percolator|completion|join|histogram|array|json|struct|map\b|blob|bytea")
+
+
+def kind_of(data_type: Any) -> str:
+    """"number", "date" or "word" of a field; "": it holds no single value. (0.20.1) A type that is not known is a word: the fields that the connector computes are `varchar`, and none
+    of them could be asked, because a list of types did not have this one."""
+    t = re.sub(r"\s*\(.*", "", str(data_type or "").lower()).strip()
+    if t in NUMBER or t in ("decimal", "numeric", "real", "tinyint", "smallint", "int64", "int32", "float64", "float32"):
+        return "number"
+    if t in DATE or t.startswith("timestamp"):
+        return "date"
+    return "" if _NOT_ONE.search(t) else "word"
 
 
 def words_asked(words: list[str]) -> list[str]:
@@ -169,10 +185,11 @@ def _card(key: str, o: Any, marked: set[str], said: list[str], words: set[str], 
     rows = db.session.query(KObject).filter(KObject.source_id == o.source_id, KObject.kind == ("field" if o.kind == "index" else "label"),
                                             KObject.parent == o.name, KObject.gone_at.is_(None)).all()
     time_field = (o.stats or {}).get("time_field")
+    c.timed = str(time_field or "")
     lines: list[tuple[tuple, str]] = []
     own = words - set(finder.name_tokens(o.name))              # (0.18.0) "the duration of the jobs", of an index of jobs: its field of a duration, before the ones that also speak of jobs
     for f in rows:
-        kind = "word" if o.kind == "metric" else "number" if (t := str(f.data_type or "").lower()) in NUMBER else "date" if t in DATE else "word" if t in WORD else ""
+        kind = "word" if o.kind == "metric" else kind_of(f.data_type)
         if not kind or f.name == "le" or f.name.startswith("__"):      # (__tenant_id__: of the storage, not of the thing measured)
             continue
         stats = f.stats or {}
@@ -190,8 +207,10 @@ def _card(key: str, o: Any, marked: set[str], said: list[str], words: set[str], 
         c.whole[f.name] = bool(values) and many is not None and many <= len(values)
         if o.kind == "index" and _is_key(f.name, stats, many or 0, (o.stats or {}).get("docs")):
             c.keys.add(f.name)
-        if kind == "date":
-            continue
+        if many is not None:
+            c.many[f.name] = many
+        if kind == "date" or o.kind == "index" and str(f.data_type or "").lower() not in WORD | NUMBER and f.name not in marked and f.name.lower() not in told and not set(finder.name_tokens(f.name)) <= words:
+            continue                                           # (0.20.1) (a field that the connector computes: it can be asked; shown when it is named)
         low = {v.lower() for v in said}
         hit = [v for v in values[:200] if v.lower() in low or (len(v) > 2 and finder.stem(norm(v)) in words)]
         shown = (hit + [v for v in values if v not in hit])[:VALUES if (many or 0) <= 30 else 2]
@@ -427,14 +446,15 @@ def unsaid(q: str, forms: list[dict[str, Any]], spoken: str = "") -> dict[str, l
     """(0.18.0) {a word of the question: the (field, value) of the source it names} when no form uses it: "the servers with the most
     failures" asked without STATUS = FAILED counts everything. Only words that are values here, and no subject ("job", "order").
     `spoken`: the words of the figures known without the LLM: they are said already, by those."""
+    from supagent.light import stated
     from supagent.light.steps import refused
 
-    ix = finder.index()
+    ix, bare = finder.index(), stated.nameless(q)              # (0.20.1) ("the runs by ERROR_CATEGORY": the "error" of this name was read as STATUS = FAILED)
     others_say = {finder.stem(w) for w in finder.words_of(spoken)}
     no = re.search(r"\b(?:not|no|without|except\w*|exclud\w*|other than|sans|hors|sauf|pas|aucune?)\b|n't\b", norm(q)) is not None
     used = {(c[0], v.lower()) for f in forms for c in f["only"] if c[1] != "!=" or no for v in c[2]}      # ("cancelled orders" are not STATUS != CANCELLED)
     out: dict[str, list[tuple[str, str]]] = {}
-    for w in dict.fromkeys(words_asked(finder.words_of(without_limit(q)))):
+    for w in dict.fromkeys(words_asked(finder.words_of(without_limit(bare)))):
         meant = {w} | {finder.stem(x) for x in finder.others(w)}
         if not meant & ix.said_values or meant & ix.subjects or meant & others_say:
             continue
@@ -843,9 +863,13 @@ def _one_by_one(given: list[Any], usable: list[str]) -> list[str]:
     return out
 
 
-def checked(form: dict[str, Any], some: list[Card], asked: list[str] = (), q: str = "") -> dict[str, Any]:
-    """The form as what measures.py reads: the names as the source writes them. Wrong: what is not there, and what is. `asked`: what
-    the question says after "by" or "per": kept though the form left it out (its answer then says what the source has not). `q`: the question."""
+_IS_SET = re.compile(r"^\s*(?P<name>[\w.@-]+)\s*(?:(?P<set>is\s+not\s+(?:null|none|empty|missing)|(?:!=|<>)\s*(?:null|none|nil|empty|\"\"|'')?|exists?)|(?P<empty>is\s+(?:null|none|empty|missing)|==?\s*(?:null|nil|\"\"|'')|not\s+exists?))\s*$", re.I)
+
+
+def checked(form: dict[str, Any], some: list[Card], asked: list[str] = (), q: str = "", mend: list[tuple[str, str]] | None = None) -> dict[str, Any]:
+    """The form as what measures.py reads: the names as the source writes them. Wrong: what is not there, and what is (everything that is wrong, at once). `asked`: what
+    the question says after "by" or "per": kept though the form left it out (its answer then says what the source has not). `q`: the question. `mend`: (0.20.1) what cannot be read is
+    left out and written there with its reason, and the rest is asked: one condition that was wrong lost the whole figure, and a page of the wiki was given in its place."""
     from supagent.light.measures import _alike
 
     card = next((c for c in some if c.key.lower() == str(form.get("source") or "").strip().lower() or c.name.lower() == str(form.get("source") or "").strip().lower()), None)
@@ -854,6 +878,8 @@ def checked(form: dict[str, Any], some: list[Card], asked: list[str] = (), q: st
     what = "label" if card.kind == "metric" else "field"
     usable = [f for f, k in card.fields.items() if k != "date"]
     calc = str(form.get("calculate") or "count").strip().lower()
+    if calc in ("list", "show", "none", "records", "values"):  # (0.20.1) the records themselves: how many, and what is shown of them
+        form, calc = {**form, "field": ""}, "count"
     if calc not in CALCULATE:
         raise Wrong(f"calculate is one of {', '.join(CALCULATE)}")
 
@@ -865,12 +891,46 @@ def checked(form: dict[str, Any], some: list[Card], asked: list[str] = (), q: st
             raise Wrong(f"{card.key} has no {what} {name} ({use}); it has {', '.join(usable[:20]) or 'none'}")
         return got
 
+    dates = [f for f, k in card.fields.items() if k == "date"]
+    faults: list[str] = []
+
     def conditions(where: str) -> list[list[Any]]:
         out: list[list[Any]] = []
         given = form.get(where) or []
+        for text in [x for x in (given if isinstance(given, list) else [given]) if str(x).strip()] if not _one_field(given, usable) else [given]:
+            try:
+                some_ = _some(where, [text] if text is not given else given)
+            except NoUnit:
+                raise
+            except Wrong as ex:
+                if mend is None:
+                    faults.append(str(ex))
+                else:
+                    mend.append((str(text), str(ex)))
+                continue
+            for name, op, values in some_:
+                same = next((c for c in out if c[0] == name and c[1] == op and op in ("=", "!=")), None)
+                if same is not None:                           # STATUS=ERROR and STATUS=TIMEOUT: either one, never both at once
+                    same[2] += [v for v in values if v not in same[2]]
+                else:
+                    out.append([name, op, values])
+        return out
+
+    def _some(where: str, given: Any) -> list[list[Any]]:
+        out: list[list[Any]] = []
         if isinstance(given, list) and len(given) > 1 and not any(re.search(r"[=<>]|\bin\b", str(x), re.I) for x in given) and _named(given[0], usable):
             given = [f"{given[0]}=" + "|".join(str(x) for x in given[1:])]      # (0.18.0) ["STATUS", "ERROR", "TIMEOUT"]
         for text in _one_by_one(given if isinstance(given, list) else [given], usable):
+            if (bare := _named(str(text).strip(), [*usable, *dates])) is not None:
+                if mend is not None or bare in dates:
+                    continue                                   # (0.20.1) a field alone says no condition
+            if (dated_ := re.match(r"\s*([\w.@-]+)\s*(?:=|!|<|>|\s(?:is|in|between|not)\b)", str(text), re.I)) and (when := _named(dated_.group(1), dates)) is not None and _named(dated_.group(1), usable) is None:
+                if when == card.timed or len(dates) == 1:
+                    continue                                   # (0.20.1) "@timestamp = today": the dates of the question are read by the program
+                raise Wrong(f"{when} is a date: the program reads the dates of the question, on {card.timed or 'its time field'}")
+            if (set_ := _IS_SET.match(str(text))) and (its := _named(set_.group("name"), usable)) is not None and not {"null", "none", "empty"} & {v.lower() for v in card.values.get(its) or []}:
+                out.append([its, "is", ["set" if set_.group("set") else "empty"]])      # (0.20.1) ERROR_CATEGORY != null: the records that have one
+                continue
             m = re.match(r"\s*([^=!<>]+?)\s*(!=|<>|>=|<=|=|>|<)=?\s*(.+?)\s*$", str(text))
             if not m:
                 raise Wrong(f"a condition is written NAME=value, not {text}")
@@ -903,6 +963,8 @@ def checked(form: dict[str, Any], some: list[Card], asked: list[str] = (), q: st
         return out
 
     only, part = conditions("only"), conditions("part")
+    if faults:
+        raise Wrong("; ".join(dict.fromkeys(faults)))
     if part and calc != "share":
         calc = "share"
     if calc == "share":
@@ -910,6 +972,11 @@ def checked(form: dict[str, Any], some: list[Card], asked: list[str] = (), q: st
         if not part:
             raise Wrong("share needs part: the records counted (the failed ones); only holds the ones they are a part of")
     by = (split_in(q, card) if q else "") or str(form.get("by") or "").strip()
+    many_ = [n for x in re.split(r"\s*[,;/+&|]\s*|\s+(?:and|et|then|puis)\s+", by) if (n := _named(x, usable))] if by and _named(by, usable) is None else []
+    show = []
+    if len(many_) > 1:                                         # (0.20.1) "by ERROR_CATEGORY, ERROR_DESCRIPTION": a line for each category; both are shown of each record
+        words_ = sorted((f for f in many_ if card.fields[f] == "word"), key=lambda f: card.many.get(f) or 10 ** 9)
+        by, show = (words_[0] if words_ and (card.many.get(words_[0]) or 0) <= FEW_LINES else ""), list(dict.fromkeys(many_))
     split = [real(by, "in by")] if by and by.lower() not in ("none", "null") else []
     if not split and asked:
         split = [_named(asked[0], usable) or _alike(asked[0], usable) or next(
@@ -931,8 +998,16 @@ def checked(form: dict[str, Any], some: list[Card], asked: list[str] = (), q: st
         raise Wrong("distinct is for an index")
     elif calc in ("maximum", "minimum") and card.name.endswith("_bucket"):
         raise Wrong(f"{card.key} is a histogram: it has no {calc}; a number field of an index has one")
-    return {"measure": [ident, split, {"agg": agg, "only": only, "part": part}], "period": str(form.get("period") or "").strip(),
+    return {"measure": [ident, split, {"agg": agg, "only": only, "part": part, **({"show": show} if show else {})}], "period": str(form.get("period") or "").strip(),
             "card": card, "only": only + part}
+
+
+FEW_LINES = 200                                              # values of a field that can be a line each
+
+
+def _one_field(given: Any, usable: list[str]) -> bool:
+    """["STATUS", "ERROR", "TIMEOUT"]: one condition, written as a list."""
+    return isinstance(given, list) and len(given) > 1 and not any(re.search(r"[=<>]|\b(?:in|is|exists?)\b", str(x), re.I) for x in given) and _named(given[0], usable) is not None and _named(given[1], usable) is None
 
 
 _WHO = re.compile(r"\b(?:who|whom|which|what|list|qui|quel(?:le)?s?|liste)\b")

@@ -40,6 +40,34 @@ def subject(words: list[str]) -> list[str]:
     return [w for w in words if w not in _OF_COMPARING]
 
 
+_POLITE = (r"(?:(?:ok|okay|and|now|then|so|but|also|please|pls|can|could|would|will|you|i|i'd|we|want|need|like|to|do|give|show|get|make|run|check|me|us|it|et|mais|puis|alors|maintenant|aussi|svp|stp|peux|peut|pouvez|"
+           r"pourrais|tu|vous|on|je|j'ai|veux|voudrais|besoin|de|d'|fais|faire|faites|donne[rz]?|montre[rz]?|affiche[rz]?|refais|refaire|moi|nous|exactly|exactement|just|juste)\b[\s,.:'-]*)*")
+_SAME_NOUN = r"(?:\s+(?:things?|questions?|requests?|quer(?:y|ies)|info(?:rmation)?s?|checks?|lists?|tables?|analysis|figures?|numbers?|details?|report|choses?|demandes?|requetes?|listes?|tableaux?|analyses?|chiffres?|verifications?))?"
+_THE_SAME = re.compile(rf"^\W*{_POLITE}(?:(?:the\s+|la\s+|le\s+|les\s+)?(?:(?:very\s+)?same|memes?){_SAME_NOUN}|pareil(?:le(?:ment)?)?|idem|ditto|likewise|repeat(?:\s+(?:it|that|this))?|redo(?:\s+(?:it|that|this))?|refai(?:s|re|tes)(?:[- ](?:le|la|ca))?)"
+                       r"(?=\W*$|\W+(?:but|mais|for|pour|with|avec|on|sur|of|du|des?|d'|by|par|in|dans|en|at|chez|only|just|seulement|instead|again|please|svp|stp|yesterday|today|last|this|since|hier|aujourd'hui|ce|cette|la semaine|le mois|depuis)\b|\W+[\w.:/-]*[\d_][\w.:/-]*)"
+                       r"(?:\W+(?:but|mais|again|please|svp|stp)\b)*\s*[,:]?")
+_THIS_ONE = re.compile(rf"^\W*{_POLITE}(?:for\s+|pour\s+|about\s+|on\s+|with\s+|avec\s+|sur\s+)?(?:this|that|ce(?:lui|lle))(?:\s+(?:one|server|host|machine|app(?:lication)?|job|serveur)|[- ](?:ci|la))\W+(?=[\w])")
+
+
+_FOR_ALL = re.compile(r"^(?:for|pour|on|sur|of|de|with|avec)\s+(?:all|every|each|tous|toutes|chaque)\s+(?:of\s+)?(?:the\s+|our\s+|les\s+|nos\s+)?([a-z]+?)s?\W*$")
+
+
+def the_same(q: str, french: bool, names: Any) -> str:
+    """(0.20.1) "Do the same for SHOP", "can you give me the same thing for SHOP?", "fais pareil pour SHOP", "et celui-ci : srv-3 ?": the answer before, of this one. Seen: "same for SHOP" was
+    understood and "do the same for SHOP" gave how SHOP goes. Written in the words that all the readings of a follow-up know. `names`: whether a text names a thing."""
+    plain = norm(q)
+    if len(plain) != len(q):
+        return q
+    if (m := _THE_SAME.match(plain)) is not None:
+        rest = re.sub(r"\s+", " ", re.sub(r"[\s,]+\b(?:but|mais)\b", " ", f" {q[m.end():]}", flags=re.I)).strip()
+        if (every := _FOR_ALL.match(norm(rest))) is not None:      # ("same for all the servers": one line for each)
+            return f"{'et par' if french else 'and by'} {every.group(1)}"
+        return f"{'pareil' if french else 'same'} {rest}".strip()
+    if (m := _THIS_ONE.match(plain)) is not None and names(q[m.end():]):
+        return f"{'et pour' if french else 'and for'} {q[m.end():].strip()}"
+    return q
+
+
 def asked_before(q: str, history: list[dict], french: bool) -> str | None:
     """"What did I ask you first?": from the chat itself. None: another question."""
     plain = norm(q)
@@ -252,6 +280,9 @@ def meant(q: str, last: dict[str, Any], status: bool, words_of: Any) -> str:
     first = [str(x) for x in last.get("first") or []]
     if not first and (things := remembered(last, {})) and (status or last.get("linked") and _IT_ALONE.search(q) and LINKS.search(norm(q)) or (m := _IT.search(q)) and (_of_kind(m.group("kind"), next(iter(things[-1]))) if m.group("kind") else LINKS.search(norm(q)) or words_of(q))):
         first = [str(next(iter(things[-1].values())))]
+    this = re.search(rf"\b(?:this|that|ce|cet|cette)\s+(?P<kind>{_KINDS})\b(?!\s+[\w.:-]*[\d_])", q, re.I)
+    if not first and this and norm(this.group("kind")) != "one":      # (0.20.1) "and for this server yesterday?": all the servers were read, though one was spoken of
+        first = [str(v) for t in reversed(remembered(last, {})) for k, v in t.items() if _of_kind(this.group("kind"), k)][:1]
     if first and (kind := re.search(rf"\b(?:this|that|these|those|ce|cet|cette|ces)\s+({_KINDS})s?\b", q, re.I)):
         first = _of_this_kind(kind.group(1), first, last)
     if not first:

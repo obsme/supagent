@@ -7,11 +7,13 @@ Each one stands alone (the thing, the measure, the period): nothing is remembere
 from __future__ import annotations
 
 import logging
+import re
 from typing import Any
 
 from superset import db
 
-from supagent.light import finder, resources
+from supagent.knowledge.words import norm
+from supagent.light import finder, resources, stated
 from supagent.light import window as W
 from supagent.light.reading import said_by
 
@@ -82,7 +84,9 @@ def _of_figure(agent: Any, measure: Any) -> list[str]:
     how, fr, when = how if isinstance(how, dict) else {}, agent.french, _when(agent)
     if when is None:
         return []
-    thing = next(iter(agent.target.where.values()), "") if len(agent.target.where) == 1 else ""
+    typed = {s.name.lower() for s in stated.conditions(agent.question)}
+    where = {k: v for k, v in agent.target.where.items() if k.lower() not in typed}
+    thing = next(iter(where.values()), "") if len(where) == 1 else ""
     known = [r for r in agent.readings if r.state != "unknown"]
     if not known:
         return []
@@ -108,19 +112,23 @@ def _of_records(agent: Any, ident: int, by: list[str], how: dict[str, Any], thin
         return []
     fr, out = agent.french, []
     index = o.parent if o.kind == "field" else o.name
-    what = teach.named(agent.question)
+    what = teach.named(re.sub(r"['\u2019]s\b", " ", stated.without(agent.question)))
+    also = "".join(f" {('avec' if fr else 'with') if not n else ('et' if fr else 'and')} {s.name} {s.op} {' or '.join(s.values)}" for n, s in enumerate(stated.conditions(agent.question)))      # (0.20.1) (what was typed goes on, as it was typed)
     if thing:
         what = " ".join(w for w in what.split() if w.lower() != thing.lower())
+    if norm(what) in ("same", "pareil", "meme", "the same", "le meme"):      # ("do the same for STOCK": of the figure, with its conditions)
+        what = str(how.get("called") or "").partition(" (")[0]
+        also = "".join(f" {('avec' if fr else 'with') if not n else ('et' if fr else 'and')} {c[0]} = {c[2][0]}" for n, c in enumerate(c for c in how.get("only") or [] if c[1] == "=" and len(c[2]) == 1 and not kpis.is_state(c)))
     if not what:
         return []
-    of = (f" de {thing}" if fr else f" of {thing}") if thing else ""
+    of = ((f" de {thing}" if fr else f" of {thing}") if thing else "") + also
     mine = [k for k in kpis.book(agent.sources(), agent.now) if k.measure[0] == ident or (o.kind == "field" and k.name.startswith(index))]
     split = next((k.split for k in mine if k.split), "")
     wrong = any(op == "=" and kpis.bad([str(v) for v in values]) for _f, op, values in how.get("only") or [])
     if any((x.value or 0) > 0 and (wrong or say._odd(x)) for r in agent.readings for x in r.lines):      # pylint: disable=protected-access
         out.append(f"pourquoi autant de {what}{of}{when} ?" if fr else f"why so many {what}{of}{when}?")
     if split and not by and not thing:
-        out.append(f"{what} {'par' if fr else 'by'} {said_by(split, fr)}{when}")
+        out.append(f"{what} {'par' if fr else 'by'} {said_by(split, fr)}{also}{when}")
     return out
 
 

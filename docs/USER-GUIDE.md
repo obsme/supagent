@@ -1,6 +1,6 @@
 # supagent user guide
 
-For supagent 0.20.0 on Apache Superset 6.1. The installation is in [START-HERE.md](START-HERE.md) (one page) and `INSTALL.txt`; every setting in [SETTINGS.md](SETTINGS.md).
+For supagent 0.20.1 on Apache Superset 6.1. The installation is in [START-HERE.md](START-HERE.md) (one page) and `INSTALL.txt`; every setting in [SETTINGS.md](SETTINGS.md).
 
 | You are | Read |
 |---|---|
@@ -143,6 +143,19 @@ of the runs with STATUS = FAILED; the test channel is never counted*. They are g
 **How to write a filter so that it is always applied (0.20.0)**: one short sentence, the word that people say, then the field and its value as the data write them. *A heavy job is a run with DURATION_S > 7200.* *An abandoned job is STATUS = KILLED.* *A red job
 is a run in ENV = PROD whose STATUS is FAILED or KILLED.* Write it where it is easiest: in *Teach*, in a rule, or in the description of the index. One place is enough. Then ask *how many heavy jobs yesterday?*: the answer shows the filter
 beside the name, *Heavy jobs (DURATION_S > 7200)*, and on its *Source* line. When it shows in neither, it was not applied.
+
+**When you know the fields (0.20.1)**: name them, the program applies what you type. A sentence that only explains can come first, in the message or in one before; it counts for the whole conversation.
+
+| You write | What is done |
+|---|---|
+| *errors of SHOP today with DAY_LABEL = D*, *... for the day label D*, *STATUS != SUCCESS* | The condition is in the query, always. If no record has this value, the answer says which values there are; if the source has no such field, it says so |
+| *... and show me their categories and their descriptions* | The total, how many of each category, then the last ten records with these fields |
+| *the last 5 errors of SHOP with their message and their server*, *list the failed jobs of yesterday* | The records themselves, the newest first, with these fields |
+| *The fields of the errors are APPLICATION, STATUS, CATEGORY. How many today?* | The first sentence says where to look, the second one is the question |
+| *cpu usage of srv-3*, *of srv-3.example.com*, *and for srv-4?* | A metric that has this server is searched, also when the server was never learned. If none gives its CPU, the answer says in which metrics the server is |
+| *do the same for STOCK*, *same but yesterday*, *same by region*, *use DAY_LABEL D-1* | The question before, with this change only: its conditions, its list and its columns stay |
+
+When nothing can be read, the answer says what was looked at and why. No page of the team is given in the place of a figure.
 
 **A limit on a number (0.17.0)**: *failed jobs that ran more than one hour*, *trades above 5,000,000 EUR*. It is asked of a number field of an index, in the unit of the field: give the field its unit in the *Catalog* when the learning did not find it. Since 0.20.0 the limit that you say comes
 before a ready flag of the index (*LONG_RUNNING = true*). What has not ended has no duration: *running for more than 2 hours* is read from the time it began; an index that writes one line for each change of status cannot tell which jobs still run, and the answer says so. When a limit could not be applied, the answer says so.
@@ -314,9 +327,12 @@ curl -H "X-Supagent-Key: $KEY" https://superset.example/supagent/api/tools
 curl -H "X-Supagent-Key: $KEY" -H "Content-Type: application/json" -d '{"question": "cpu usage of srv-1 yesterday"}' https://superset.example/supagent/api/tools/ask
 ```
 
-The answer has `text` (for an AI or a person), `status` (0.19.0: `answered`, `partly`, `unclear`, `no_data`, `not_found`, `refused`, `unavailable`: a program knows how far to trust it without reading the sentence), `choices` (what an unclear question may mean), `next` (what can be asked after it) and `data`: the sources, the period, each figure with its usual value (several figures: with the second date, the change and the computation), who decided the source, and `notes`: what the answer says of its own figures (a condition that was not applied, dashboards read instead). The address answers 404 until a caller is made. The caller reads with the rights of its Superset user,
+The answer has `text` (for an AI or a person), `status` (0.19.0: `answered`, `partly`, `unclear`, `no_data`, `not_found`, `not_allowed` (0.20.1: a missing right), `refused`, `unavailable`: a program knows how far to trust it without reading the sentence), `choices` (what an unclear question may mean), `next` (what can be asked after it) and `data`: the sources, the period, each figure with its usual value (several figures: with the second date, the change and the computation), who decided the source, and `notes`: what the answer says of its own figures (a condition that was not applied, dashboards read instead). The address answers 404 until a caller is made. The caller reads with the rights of its Superset user,
 which needs one of supagent's roles, and only reads. Grafana and Kibana are read with their service account: `grafana.roles` and `osd.roles` say which Superset roles may read them (empty: all). The key goes in `X-Supagent-Key`, or in `Authorization: Bearer` when no gateway uses it. Settings: `api.at_once` (2 questions at a time for each web process; the next ones wait up to 20 seconds, then get 429) and
 `api.seconds` (50, under the time limit of your web server). One line of the log for each call: who, which tool, how long, how many LLM calls.
+
+**Many programs (0.20.1).** A message that was answered once needs no LLM the next time, from anybody who has the same rights: about one second. One web process gives about 2 such answers per second, and more processes give more; `api.at_once` protects the pages of
+Superset, raising it does not make it faster. A new question needs the LLM, which reads them one after the other: that is the limit when many different questions come at the same moment. A route on *Teach* that says the whole calculation needs no LLM.
 
 **For AI assistants, `mcp-server/`** (in the source, not in the wheel) is an MCP server in python that relays these tools and checks its callers with your company's middleware. Its [README](../mcp-server/README.md) has the architecture on one page.
 

@@ -74,7 +74,16 @@ def columns(o: Any, taken: set[str], number: str = "") -> list[str]:
     return [n for n in dict.fromkeys(some) if n and n in fields and n.lower() not in taken][:FIELDS]
 
 
-def _records(obj: Any, w: Window, now: dt.datetime, where: dict[str, str], how: dict[str, Any], a: Asked, number: str) -> tuple[Any, list[str], str, list[Any]]:
+def details(o: Any, taken: set[str]) -> list[str]:
+    """(0.20.1) "With the details": what says which record it is, and what it says happened."""
+    from supagent.light import ops
+    from supagent.models import KObject
+
+    head = o if o.kind == "index" else db.session.query(KObject).filter_by(source_id=o.source_id, kind="index", name=o.parent).first()
+    return list(dict.fromkeys([*(columns(head, taken) if head is not None else []), *(x for x in [ops.fields_of(o.id, taken)[2]] if x)]))
+
+
+def _records(obj: Any, w: Window, now: dt.datetime, where: dict[str, str], how: dict[str, Any], a: Asked, number: str, show: list[str] | None = None) -> tuple[Any, list[str], str, list[Any]]:
     """(where it is read, the columns, the date they are shown by, the records). A date without hours says no order in its day: the hour at which they began does."""
     from supagent.light import hours
     from supagent.light import measures as M
@@ -86,7 +95,7 @@ def _records(obj: Any, w: Window, now: dt.datetime, where: dict[str, str], how: 
     if x.r.status == "skipped":
         return x, [], "", []
     head = db.session.query(KObject).filter_by(source_id=obj.source_id, kind="index", name=x.index).first()
-    cols = columns(head, {str(c[0]).lower() for c in x.only if c[1] == "=" and len(c[2]) == 1} | {k.lower() for k in x.where}, number)
+    cols = [c for c in show if c in x.fields] if show else columns(head, {str(c[0]).lower() for c in x.only if c[1] == "=" and len(c[2]) == 1} | {k.lower() for k in x.where}, number)
     many = f" AND {M._ident(number)} IS NOT NULL" if number else ""
 
     def rows(at: str, cols: list[str]) -> list[Any]:
@@ -108,6 +117,27 @@ def _records(obj: Any, w: Window, now: dt.datetime, where: dict[str, str], how: 
     return x, cols, at, got
 
 
+def shown(username: str, measure: tuple, show: list[str], shared: Any, french: bool, most: int = 10, seconds: float = 12.0) -> tuple[str, dict[str, Any], list[str]] | None:
+    """(0.20.1) (the last records of a figure with these fields, as a table; the same for the page; the query): "today's errors, with their category and their description"."""
+    from supagent.light import measures as M
+    from supagent.light import ops
+    from supagent.light.reading import _moment, said_by
+    from supagent.models import KObject
+
+    o = db.session.get(KObject, int(measure[0]))
+    if o is None or o.kind == "metric":
+        return None
+    how = {"agg": "count", "only": [*(measure[2].get("only") or []), *(measure[2].get("part") or [])], "part": []}
+    _name, got, ex = M.together(username, [(o.id, lambda obj: _records(obj, shared.window, shared.now, shared.where, how, Asked(most, "new"), "", show))], seconds)[0]
+    if ex is not None or not got or not got[2] or not got[3]:
+        return None
+    x, cols, _at, rows = got
+    timed = any((d := _moment(row[0])) is not None and d.time() != dt.time() for row in rows)
+    lines, table = ops._table([ops.told("list when", french), *(said_by(c, french) for c in cols)],
+                              [[ops.day_of(d, french, timed) if (d := _moment(row[0])) is not None else "-", *("-" if v is None else " ".join(str(v).split())[:200] for v in row[1:])] for row in rows], "", most)
+    return "\n".join([ops.told("list these", french, n=len(rows)), "", *lines]), table, [x.r.query]
+
+
 def read(username: str, measure: tuple, plan: Any, shared: Any, seconds: float, q: str) -> Any:
     from supagent.light import kpis, ops, say
     from supagent.light import measures as M
@@ -122,10 +152,11 @@ def read(username: str, measure: tuple, plan: Any, shared: Any, seconds: float, 
     number = o.name if o.kind == "field" and a.way in ("big", "low") else ""
     if a.way in ("big", "low") and not number:
         return None
+    show = how.get("show")                                    # (0.20.1) "with the error message and the server"
     how, got = {"agg": "count", "only": how.get("only") or [], "part": []}, None
     tries = (shared.window,) if shared.window.named else tuple(ops.back(shared.now, d) for d in ((ops.SHORT, ops.LONG) if a.way == "new" else (ops.LONG, ops.SHORT)))      # ("the 3 oldest": of all that is kept)
     for w in tries:
-        _name, got, ex = M.together(username, [(o.id, lambda obj, w=w: _records(obj, w, shared.now, shared.where, how, a, number))], max(3.0, until - time.monotonic()))[0]
+        _name, got, ex = M.together(username, [(o.id, lambda obj, w=w: _records(obj, w, shared.now, shared.where, how, a, number, [number, *show] if show and number else show))], max(3.0, until - time.monotonic()))[0]
         if got is not None and got[2] and (a.way != "new" or len(got[3]) >= a.n) or until - time.monotonic() < 4:
             break
     if not got or not got[2]:

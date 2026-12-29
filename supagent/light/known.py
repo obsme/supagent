@@ -62,6 +62,14 @@ DATED = ("monday|tuesday|wednesday|thursday|friday|saturday|sunday|lundi|mardi|m
          "janvier|fevrier|mars|avril|mai|juin|juillet|aout|septembre|octobre|novembre|decembre").split("|")
 
 
+def beside(text: str, *more: str) -> str:
+    """(0.20.1) What the choice depended on beside the words of the question is a part of what it is known by: what a dashboard says of these words, the sentences that explain the fields, the
+    fields to show. The same message is read again without the LLM, and another explanation, or a dashboard that changed, is another question. Such questions were never kept: the LLM
+    was asked each time, for the message that somebody sends every morning too."""
+    more_ = [" ".join(norm(str(x)).split()) for x in more if x]
+    return f"{text} | {hashlib.sha1('|'.join(more_).encode()).hexdigest()[:16]}" if text and more_ else text
+
+
 def stamp() -> str:
     """This version, what the team wrote, and its routing: a change, and everything is chosen again."""
     from supagent import __version__

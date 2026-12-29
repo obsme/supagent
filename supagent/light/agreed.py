@@ -49,6 +49,8 @@ _DEFINES = re.compile(r"\d|\b[A-Z][A-Z0-9_]+\b|\bor\b|\bou\b|=")      # ("the ba
 _US = {"us", "me", "nous", "moi", "team", "our team", "this team", "equipe"}
 _NOT_A_TOPIC = re.compile(r"\b(?:yesterday|today|tonight|now|hier|aujourd'hui|this|last|next|which|what|only|all|\d+)\b")
 _QUOTES = re.compile(r"[\u00ab\u201c\u201e\u2018]\s*|\s*[\u00bb\u201d]")
+_ENDS = re.compile(r"(?<=[.!?;])\s+")
+_NO_WORD = re.compile(r"(?:ce (?:qui|que|qu)|what|which|qui|que)\b|.*\b(?:fields?|columns?|labels?|champs?|colonnes?)$")      # ("what counts is A and B", "the useful fields are A, B": which fields, no word that means something: light.stated)
 _NO_TERM = {"it", "this", "that", "there", "here", "which", "what", "one", "ca", "cela", "ce", "il", "elle", "status", "state"}
 
 
@@ -103,13 +105,13 @@ def meaning(message: str) -> Meaning | None:
             got = None
         return None if got is None or got.about else replace(got, about=_as_written(q, norm(q), its.span("about")))
     plain = norm(q)
-    if not plain or len(plain) > 300 or _ASKS.search(plain):
+    if not plain or len(plain) > 300 or any(_ASKS.search(x) for x in _ENDS.split(plain)):      # (0.20.1) one sentence says it: seen, "..., how many failed? Show the category." was noted with it, and not answered
         return None
     for says in (*_SAYS, _IS_FOR_US):
         if (m := says.match(plain)) is not None:
             about = m.groupdict().get("about") or ""
             got = Meaning(_as_written(q, plain, m.span("term")), _as_written(q, plain, m.span("text")), _as_written(q, plain, m.span("about")) if about and about not in _US else "")
-            if got.term.lower() not in _NO_TERM and not _NOT_IN_TERM.search(m.group("term")) and got.words and len(got.text) > 1 and (says is not _IS_FOR_US or _DEFINES.search(got.text)):
+            if got.term.lower() not in _NO_TERM and not _NO_WORD.match(m.group("term")) and not _NOT_IN_TERM.search(m.group("term")) and got.words and len(got.text) > 1 and (says is not _IS_FOR_US or _DEFINES.search(got.text)):
                 return got
     return None
 

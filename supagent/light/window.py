@@ -34,7 +34,7 @@ OF_THE = re.compile(r"(?<!day )(?<!days )(?<!end )(?<!start )(?<!beginning )(?<!
 ORDINARILY = re.compile(r"\b(?:how (?:long|many|much|often|high|big|busy|fast)|what|when|combien|quel(?:le)?s?|quand)\b.*\b(?:normally|usually|typically|ordinarily|in general|on an average day|normalement|d.habitude|habituellement|en general|en temps normal)\b"
                         r"|\bwhat(?:'?s| is| are| was)? (?:the|its|their|a) (?:usual|normal|typical) (?!one)[a-z]+|^\W*(?:(?:and|et) )?(?:usually|normally|typically|d.habitude|normalement|habituellement)\W*$")
 OF_THE_SAID = {"day": "today", "week": "this week", "month": "this month", "semaine": "cette semaine", "mois": "ce mois"}
-TODAY = re.compile(r"\b(?:today|aujourd'? ?hui|so far)\b")
+TODAY = re.compile(r"\b(?:today|aujourd'? ?hui|so far)\b|(?<!\bfin )(?<!\bordre )(?<!\bdebut )(?<!\bmise a jour )\bdu jour\b(?! (?:d|au|le|ou|meme|precedent|suivant)\b)")      # (0.20.1) "les erreurs du jour"
 MORNING = re.compile(r"\b(?:this morning|ce matin)\b")
 AFTERNOON = re.compile(r"\b(?:this afternoon|cet(?:te)? apres-midi)\b")
 EVENING = re.compile(r"\b(?:this evening|tonight|ce soir|cette soiree)\b")

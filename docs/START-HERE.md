@@ -15,7 +15,7 @@ For Apache Superset 6.1. One page; the details are in `INSTALL.txt` (every optio
 
 ```bash
 PY=$(head -1 "$(command -v superset)" | sed 's/^#!//')
-$PY -m pip install supagent-0.20.0-py3-none-any.whl
+$PY -m pip install supagent-0.20.1-py3-none-any.whl
 superset supagent init          # once, on one host: tables v24 and the permissions
 superset supagent check         # what works, what is missing, what to do
 ```
@@ -78,4 +78,4 @@ Its old tables stay in the database, unused, until you type `superset supagent o
 
 ## Go back
 
-Install the wheel of the version you had and restart: the tables of 0.20.0 are those of 0.18.0 and 0.19.1. Nothing has to be removed.
+Install the wheel of the version you had and restart: the tables of 0.20.1 are those of 0.18.0 to 0.20.0. Nothing has to be removed.

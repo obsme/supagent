@@ -77,6 +77,7 @@ _SAY = {
     "hour states": (" Its {field}: {what}.", " Son {field} : {what}."), "hour last state": (" (the last one: **{v}**)", " (le dernier : **{v}**)"),
     "hour not today": ("**Nothing today yet.** The last one:", "**Rien encore aujourd\u2019hui.** Le dernier :"),
     "hour yes": ("**Yes.**", "**Oui.**"), "hour no": ("**No.**", "**Non.**"),
+    "list these": ("**The last {n}, one by one**:", "**Les {n} derniers, un par un** :"),
     "list new": ("**The last {n} {what}**, the newest first:", "**Les {n} derniers {what}**, le plus r\u00e9cent d\u2019abord :"),
     "list old": ("**The {n} oldest {what}**, the oldest first:", "**Les {n} plus anciens {what}**, le plus ancien d\u2019abord :"),
     "list big": ("**The {n} {what} with the highest {number}**:", "**Les {n} {what} en t\u00eate, par {number}** :"),
@@ -190,7 +191,7 @@ def _records(measure: tuple) -> tuple[int, list[str], dict[str, Any]]:
 
     ident, by, how = measure
     how = form_of(how)
-    keep = {k: v for k, v in how.items() if k in ("among", "resource", "way", "free", "title", "of", "labels", "moment", "there", "listed")}
+    keep = {k: v for k, v in how.items() if k in ("among", "resource", "way", "free", "title", "of", "labels", "moment", "there", "listed", "show")}
     agg = how.get("agg") if how.get("agg") in ("avg", "sum", "max", "min", "p95", "median", "usage", "resource", "per_second") else "count"
     return int(ident), list(by or []), {**keep, "agg": agg, "only": [*(how.get("only") or []), *(how.get("part") or [])], "part": [], "all": True}
 

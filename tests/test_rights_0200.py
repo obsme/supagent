@@ -101,8 +101,9 @@ def test_a_missing_right_is_said_and_no_page_hides_it(near, monkeypatch, q):  # 
     monkeypatch.setattr(curated, "databases_here", lambda: [("asking lab", True)])
     monkeypatch.setattr(pages, "find", lambda *_a, **_k: [NS(text="robot-3 sorts the parcels of the north", title="Robots", path="")])
     monkeypatch.setattr(pages, "sources", lambda _found: "Robots")
-    answer, _t, _a = _ask(monkeypatch, q, Talk("No metric data is available for robot-3."))
+    answer, _t, agent = _ask(monkeypatch, q, Talk("No metric data is available for robot-3."))
     assert "You may not query asking lab" in answer and "database access on" in answer and "No metric data" not in answer and "Robots" not in answer, answer
+    assert agent.state == "not_allowed"
 
 
 @pytest.mark.their_databases

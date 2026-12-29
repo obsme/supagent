@@ -25,7 +25,7 @@ from flask import current_app, g
 from superset import db
 
 from supagent.knowledge.words import norm
-from supagent.light import NAMES, agreed, asking, cards, derived, drawing, finder, form, hours, known, kpis, meant, nexts, ops, pages, picture, proof, resources, routing, say, setting, several, spelled, steps, systems, talk, when, written
+from supagent.light import NAMES, agreed, asking, cards, derived, drawing, finder, form, hours, known, kpis, meant, nexts, ops, pages, picture, proof, resources, routing, say, setting, several, spelled, stated, steps, systems, talk, tries, when, written
 from supagent.light import window as W
 from supagent.light.entities import PORT, bare, describes
 from supagent.light.measures import TIMES
@@ -304,6 +304,12 @@ class LightAgent:
         self._meanings: list[agreed.Meaning] = []              # those of this question
         self._read_as = ""                                     # (0.20.0) the limit that one of them says: "more than 1 hour"
         self._for_all: list[str] = []
+        self._explained: list[str] = []                        # (0.20.1) the sentences that explain the fields, of this message and of the ones before
+        self._show: list[str] = []                             # (0.20.1) what is to be shown of each record: "their categories and their descriptions"
+        self._faults: list[str] = []                           # (0.20.1) why the form was refused
+        self._besides: list[stated.Said] = []                  # (0.20.1) the conditions of a message that says nothing else
+        self._shut = ""                                        # (0.20.1) the sentence that says which database this person may not query
+        self.listed: dict[str, Any] | None = None              # (0.20.1) the records shown under the figures, for a program
         self._own_boards: list[str] = []                           # (0.20.0) the dashboards of a question that was set with its own (light.questions)
 
     def close(self) -> None:
@@ -389,7 +395,7 @@ class LightAgent:
             self._end(self._step("find", {"state": {**self.last, "french": self.french}}))
             return None
         got, cond, rest = agreed.said(question)
-        if got is not None and (finder.index().by_name.get(got.term.lower()) or finder.index().places(got.term, self.sources())):      # ("STATUS = FAILED": a condition, of a field)
+        if got is not None and (finder.index().by_name.get(got.term.lower()) or finder.index().places(got.term, self.sources()) or stated.on_a_field(question) or stated.alone(question)):      # ("STATUS = FAILED": a condition, of a field)
             got, rest = None, question
         if got is None and not cond:
             rest = question
@@ -459,10 +465,16 @@ class LightAgent:
     def ask(self, question: str, history: list[dict] | None = None) -> tuple[str, list[dict]]:
         from supagent.common import now
 
-        question = " ".join((question or "").split())
         history = history or []
+        asks_, told_ = stated.parted(question or "")           # (0.20.1) "The fields of the errors are STATUS, ... Give me today's errors": the first sentence explains, the second one asks
+        self._explained = list(dict.fromkeys([*told_, *(x for m in reversed(history[-20:]) if m.get("role") == "user" for x in stated.parted(str(m.get("content") or ""))[1])]))[:3]
+        question = stated.whole(asks_, told_) if asks_ else " ".join(told_)
         self.french = say.is_french(question, self.last.get("french") if self.last else None)
         self.now = now()
+        if told_ and not asks_:
+            self._end(self._step("find", {"state": {**self.last, "french": self.french}}))
+            return self._done(self._say("noted_fields", text=" ".join(told_)))
+        question = self._same_of(question)
         heard = self._heard(question, history)
         if heard is None:
             return self._done(self.partial)
@@ -484,7 +496,16 @@ class LightAgent:
         self._when = when.lost(question, self.now, self.french)
         question = finder.arrived(question, W.read(question, self.now, self.french) is not None)
         question, self._and_all = asking.with_all(question)
+        if self.last.get("measures") or self.last.get("cards") or self.last.get("linked"):
+            question = talk.the_same(question, self.french, lambda rest: finder.index().places(rest.split()[0].strip("?!.,;:"), self.sources()))
+            if (self.last.get("plan") or {}).get("asks") == "listed" and self._split(question, []):      # ("the last 5 failed jobs", then "same by region": counted, no list of them)
+                self.last = {**self.last, "plan": {**self.last["plan"], "asks": ""}, "measures": [[i, by, {k: v for k, v in how.items() if k not in ("listed", "show")}] for i, by, how in self.last["measures"]]}
         question, self._trend = steps.plainly(question, self.last, self._days_of_last(), self.french)
+        question, self._show = stated.to_show(question, self.sources())
+        if self._show and not self._own_words(question) and self.last.get("measures"):      # ("and show me their descriptions": of the ones of the answer before)
+            question = "le m\u00eame" if self.french else "the same"
+        elif self.last.get("measures") and not self.last.get("cards") and (more := stated.alone(question)):      # (0.20.1) "Use POSITION_LABEL D-1": seen, the LLM made another question of it, and the application was lost
+            question, self._besides = "le m\u00eame" if self.french else "the same", more
         self.question, self._history = question, history
         said = talk.asked_before(question, history, self.french) or self._without_reading(question)
         if said is not None:
@@ -529,6 +550,8 @@ class LightAgent:
             step["args"] = {"state": {**self.last, "french": self.french}}      # (the figures go on)
         self._asked = False
         if isinstance(target, Target):
+            self._as_typed(target, question)
+            self._to_show(target, question)
             self._open_split(target)
             self._one_name(target)
             self._work_out(target, question)
@@ -559,7 +582,11 @@ class LightAgent:
             if "state" not in step["args"]:                    # (what it was about goes on: the names, not the figures)
                 step["args"] = {**step["args"], "state": {**self.last, "french": self.french} if self._anew and self._found_nothing and (self.last.get("measures") or self.last.get("cards")) else {      # (a follow-up that finds nothing: the answer before is still what is spoken of)
                     **({"nothing": self._sought} if self._found_nothing and self._sought else {}), **goes_on}}
+            if name and not closed_ and name in question:      # (0.20.1) "and for srv-4?" after "I do not know srv-3": what was asked of srv-3
+                step["args"]["state"] = {**step["args"]["state"], "unheard": {"q": question, "name": name}}
             self._end(step, "")
+            if self._found_nothing and not closed_ and self._asks_data(question):      # (0.20.1) figures are asked: what was tried is said, and no page answers in their place
+                return self._done(self._not_read(question, self._not_asked() if self._silent and self._not_asked() not in target else target))
             if self._found_nothing and not self._silent and not closed_ and (told_ := self._from_pages(question, history)):      # (0.20.0) the data were not asked: said, no page in its place
                 self.choices = []                              # (the team's pages say it: no dashboard to look at)
                 return self._done(told_)
@@ -590,6 +617,9 @@ class LightAgent:
             if isinstance(other, Target) and any(r.state != "unknown" for r in got):
                 target, readings = other, got
                 step["args"].update(understood=target.said, state=self._state(target, question))
+        first_, (target, readings) = target, self._tried_again(target, readings, question)
+        if target is not first_:                               # (0.20.1) read in another metric: the next question goes on from this one
+            step["args"]["state"] = {**step["args"]["state"], "measures": [list(m) for m in target.measures], "where": target.where}
         step["args"]["state"]["basis"] = self._basis(readings)
         if self._wide:                                         # (0.19.0) "only that one" is of the 7 days that were read, not of the 24 hours that have nothing
             step["args"]["state"]["period"] = [target.window.start.isoformat(), target.window.end.isoformat(), target.window.label, True]
@@ -604,6 +634,7 @@ class LightAgent:
             known.keep_word(*self._word, question)             # (0.19.1) it led to an answer: known from now on, for everybody
         drawn = self._drawn(target, readings)
         answer = self._known_from(target, self._total_of(target) + self._answer(question, history, target, readings))
+        answer = self._with_records(target, readings, answer)
         self.picture = drawn or self.picture
         if self.picture:
             step["args"]["picture"] = self.picture
@@ -664,6 +695,8 @@ class LightAgent:
         one = t.measures[0] if self._and_all and len(t.measures or []) == 1 and not t.cards else None
         if one is not None and self.readings and self.readings[0].level:      # (of the servers: their average)
             return say.average_of("", self.readings, self.french, True)
+        if self._show and len(self.readings) == 1 and len(self.readings[0].lines) == 1:      # (one line for all of them: said once)
+            return ""
         if one is None or not one[1] or not isinstance(one[2], dict) or t.plan is not None and (t.plan.other is not None or t.plan.asks):
             return ""
         got = [r for r in self._read(replace(t, measures=[(one[0], [], {k: v for k, v in one[2].items() if k not in ("lowest", "limit")})], plan=None)) if r.state != "unknown"]
@@ -725,9 +758,13 @@ class LightAgent:
                 return self._again(q, last, window, found.where)
             if self._own_words(rest):
                 self._unheard = ""
-                more = self._target(rest)
+                more = self._target(q) if found.places else ""      # (0.20.1) with its name, that the finder has just learned: its CPU is read in a metric that holds it
+                if not isinstance(more, Target):               # (it was asked without it, "the cpu of the server", and the name put beside whatever metric was found)
+                    self._unheard = ""
+                    more = self._target(rest)
                 if isinstance(more, Target):
-                    more.where = {**more.where, **found.where}
+                    if not any(norm(str(v)) in {norm(str(x)) for x in found.where.values()} for v in more.where.values()):
+                        more.where = {**more.where, **found.where}
                     return more
                 if self._data_wanted() and not (HOW_IT_IS.search(norm(rest)) or ANALYSED.search(norm(rest))) and not self._asks_how(norm(rest), {}):
                     self.choices = list(dict.fromkeys([(f"qu'est-ce qui ne va pas sur {name} ?" if self.french else f"what is wrong with {name}?"), *self.choices]))[:4]
@@ -749,13 +786,17 @@ class LightAgent:
         if out:
             return "\n\n".join(out)
         again = bool(AGAIN.search(q) and (self.last.get("cards") or self.last.get("measures")))      # (0.16.1) "and for ABCD?": a figure is asked, not a page
-        if not again and pages.find([name], [], own=True):
+        told_in = pages.find([name], [], own=True) if not again else []
+        figures = bool(told_in) and self._asks_data(q)         # (0.20.1) "the cpu of srv-3", that only a page names: its page is a link, never the answer
+        if told_in and not figures:
             said = self._from_pages(q, history, only=[name])
             if said:
                 return said
         if not self._never_heard(name, ix, ix.places(q, self.sources())):      # (0.19.0) the data have it: what was asked of it is not there, never "I do not know POOL_10"
             return ""
         near = nearest(name, known_names())
+        if figures:
+            return self._say("no_metric_has" if found.whole else "unknown_so_far", name=name, what=name) + "\n\n" + self._say("pages", what=pages.sources(told_in))
         return self._say(("unknown_data" if again else "unknown") if found.whole else "unknown_so_far", what=name) + ("\n\n" + self._say("unknown_near", what=", ".join(near)) if near else "")
 
     def _by_name(self, q: str) -> str:
@@ -782,6 +823,8 @@ class LightAgent:
             return None
 
     def _done(self, answer: str) -> tuple[str, list[dict]]:
+        if self._shut and answer.startswith(self._shut) and not self.readings:
+            self.state = "not_allowed"                         # (0.20.1) a program that is told "not found" asks again in other words
         if self.choices and (self.state in ("unclear", "refused", "not_found") or self._offers):      # (0.19.1) every question back can be answered by one click, on the page as in the tools
             if not self.trace:
                 self._end(self._step("ask"), "")
@@ -1016,7 +1059,7 @@ class LightAgent:
     @staticmethod
     def _own_words(q: str, values: Any = ()) -> list[str]:
         """The question's words that name data (stems): neither those that ask, nor the time, nor the values found."""
-        plain = TIME_WORD.sub(" ", norm(q))
+        plain = TIME_WORD.sub(" ", norm(stated.without(q)))    # (0.20.1) (what is typed on a field is a condition, no word that names data)
         for v in values:                                       # (0.19.0) the word alone: Germany is DE, and "orders" has these letters too
             plain = re.sub(rf"(?<!\w){re.escape(norm(v))}(?!\w)", " ", plain)
         names = finder.subject_words()
@@ -1134,13 +1177,18 @@ class LightAgent:
 
     def _open_split(self, target: Target) -> None:
         """"And by status?" after the failed jobs: of all the jobs, a line for FAILED alone says nothing."""
+        from supagent.light.entities import is_thing
         from supagent.light.measures import field_of
 
         for n, (ident, by, how) in enumerate(target.measures if self._follows else ()):
             only = how.get("only") or [] if isinstance(how, dict) else []
             held = field_of(ident, str(by[0]), "") if by and only and str(by[0])[:1] not in "@+" else None      # ("statut" is the field STATUS)
             if held and any(c[0].lower() == held[0].lower() and c[1] == "=" and len(c[2]) == 1 for c in only):
-                name = "enregistrements" if self.french else "records"
+                name, value = "enregistrements" if self.french else "records", str(next(c[2][0] for c in only if c[0].lower() == held[0].lower()))
+                its = str(how.get("called") or (target.plan.names[n] if target.plan is not None and n < len(target.plan.names) else ""))
+                its = re.sub(rf"\s*\([^()]*{re.escape(value)}[^()]*\)", "", its, flags=re.I).strip()
+                if its and value.lower() not in its.lower() and (is_thing(held[0]) or re.search(r"\d", value)):      # (0.20.1) the failed jobs of robot-3, then by robot: still the failed jobs
+                    name = its
                 target.measures[n] = (ident, by, {**how, "only": [c for c in only if c[0].lower() != held[0].lower()], "called": name})
                 if target.plan is not None and n < len(target.plan.names):
                     target.plan.names[n] = name
@@ -1626,7 +1674,8 @@ class LightAgent:
             return self._of_boards(exact[:2], q, words, where, window)
         direct = bool(asking.DIRECT.search(plain))
         if named or direct:                                    # (0.15.0) a source named with conditions, or the data named themselves
-            if direct or self._conditions(q, named, words):
+            typed = {s.name.lower() for s in stated.conditions(q)}      # (0.20.1) "how many with STATUS FAILED, show ERROR_CATEGORY": the field of a condition is no figure
+            if direct or self._conditions(q, named, words) or any(h.kind == "field" and h.name.lower() in typed for h in named):
                 planned = self._asked_of_data(q, words, places, window, allowed, named)
                 if planned is not None:
                     return planned
@@ -1723,6 +1772,31 @@ class LightAgent:
         near = [h for h in panels[:3] + boards[:2] + measures[:3] if h.share >= 0.3]
         return self._nothing(words or [q[:60]], q, near)
 
+    # ---- (0.20.1) what is tried before "nothing" is said: light.tries
+    def _as_typed(self, t: Target, q: str) -> None:
+        tries.as_typed(self, t, q)
+
+    def _to_show(self, t: Target, q: str) -> None:
+        tries.to_show(self, t, q)
+
+    def _with_records(self, t: Target, readings: list[Reading], answer: str) -> str:
+        return tries.with_records(self, t, readings, answer)
+
+    def _tried_again(self, t: Target, readings: list[Reading], q: str) -> tuple[Target, list[Reading]]:
+        return tries.again(self, t, readings, q)
+
+    def _asks_data(self, q: str) -> bool:
+        return tries.asks_data(self, q)
+
+    def _not_read(self, q: str, said: str) -> str:
+        return tries.not_read(self, q, said)
+
+    def _same_of(self, q: str) -> str:
+        return tries.same_of(self, q)
+
+    def _by_code(self, q: str, words: list[str], some: list[asking.Card], by: list[str], defined: list[str]) -> Any:
+        return tries.by_code(self, q, words, some, by, defined)
+
     # ---- (0.20.0) the data, or a dashboard
     @staticmethod
     def _asks_how(plain: str, places: dict[str, list[tuple]]) -> bool:
@@ -1763,7 +1837,10 @@ class LightAgent:
         if self.sources() or not self._data_wanted():
             return ""
         closed = [n for n, learned in self._theirs or [] if learned]
-        return self._say("no_right", what=first_of(closed, 4, self.french)) if closed else self._say("not_learned", what=first_of([n for n, _l in self._theirs or []], 4, self.french))
+        if closed:
+            self._shut = self._say("no_right", what=first_of(closed, 4, self.french))
+            return self._shut
+        return self._say("not_learned", what=first_of([n for n, _l in self._theirs or []], 4, self.french))
 
     def _of_figures(self, q: str, name: str = "") -> bool:
         """Each word of the question is one of the data that were learned, whoever may read them: "cpu of srv-3", not "whom do I call for the grid?"."""
@@ -2069,6 +2146,10 @@ class LightAgent:
         measures = self._ways(got, where, by, first) if got is not None else []
         if not measures and where:
             measures = self._ways(resources.of_named(words, where), where, by, first)
+        of_names = {t for n in self._precise(q) for t in (*finder.name_tokens(n), *finder.text_tokens(n))} if not measures else set()
+        if not measures and (asked_ := got or (resources.about([w for w in words if w not in of_names], True) if of_names else None)) is not None and (closed := tries.closed_for(self, asked_[0], words)):
+            self._shut = closed
+            return closed                                      # (0.20.1) in a Prometheus that this person may not query: said at once, no other field in its place
         if got is None and not measures:
             return None
         if not measures:                                       # (0.19.0) nobody measures it: said at once, with the metrics that would say it
@@ -2111,7 +2192,7 @@ class LightAgent:
         about = window if two is None else two.window
         timed = several.by_time(q, about or self._undated())
         ix = finder.index()                                    # "HTTP errors": a value of some field, and the word of a metric: it is searched
-        some = several.parts(q, [w for w, found in places.items() if finder.stem(norm(w)) not in ix.subjects or any(is_thing(p[2]) for p in found)], ix, self._own_words)
+        some = several.parts(stated.without(q), [w for w, found in places.items() if finder.stem(norm(w)) not in ix.subjects or any(is_thing(p[2]) for p in found)], ix, self._own_words)
         if not op and not several.asked_several(q, two, some, timed) and not (several.a_result(q) and several.two_sources(self._own_words(q), finder.index(), self.sources())):
             return None
         own = [w for w in talk.subject(asking.words_asked(words)) if w not in several.OF_COMPARING and not (op and w in OF_ASKING)]
@@ -2267,8 +2348,8 @@ class LightAgent:
         read = [int(m[0]) for m in self.last.get("measures") or []] if leans or self._anew else []
         window = window or (self._kept_window(self.last) if leans and two is None else None)
         more = " ".join(x for x in (op, "two dates" if two is not None else "", f"per {timed}" if timed else "several" if len(some) > 1 else "") if x)
-        text = "" if leans or hint else self._words_kept(two.rest if two is not None else q, places, more)
-        text = "" if self._meanings or self._for_all else text      # (0.20.0) read as one person said in one conversation: never kept for the others, nor read from what they asked
+        text = "" if leans or self._meanings or self._for_all else self._words_kept(two.rest if two is not None else q, places, more)      # (0.20.0) read as one person said in one conversation: never kept for the others, nor read from what they asked
+        text = known.beside(text, hint, *self._explained, *self._show)
         if (before := known.recall(text, self.sources())) is not None and (before["plan"] or (forms := self._forms_again(before["measures"]))):
             self.route = {"by": "code", "said": f"asked before in the same words ({before['since']}): the same sources and the same calculations"}
             self._say_notes([(str(k), dict(kw)) for k, kw in before.get("notes") or []])      # (the second one who asks reads what the first one read)
@@ -2300,9 +2381,10 @@ class LightAgent:
             period = (window or self._undated(timed)).label + (f", and {two.other.label}" if two is not None else "") + (f"; one line per {timed}" if timed else "")
             taught = [r.told(q) for r in routing.said_in(q, self.sources()) if not {k.name for k in ready} & set(r.words)]      # (0.18.0) what the team means by these words
             defined = [*(m.told() for m in self._meanings), *asking.definitions_of_each([w for _p, w in left] + [finder.text_tokens(k.name) for k in ready], words, cards_, by)]
-            got = several.fill(self._llm, q, cards_, ready, list(dict.fromkeys([*([hint] if hint else []), *taught, *defined])), period, [b for b in by if some or not re.match(r"(?:which|quel)", plain)], told,
+            defined = [*self._explained, *defined]             # (0.20.1) what this message explains comes first
+            got = several.fill(self._llm, q, cards_, ready, list(dict.fromkeys([*([hint] if hint else []), *defined[:len(self._explained)], *taught, *defined])), period, [b for b in by if some or not re.match(r"(?:which|quel)", plain)], told,
                                talk.for_form(self._history, self.last, next((c.name for c in cards_ if c.ident in read or set(c.idents.values()) & set(read)), "")) if leans else "", op,
-                               min(several.SECONDS, max(5.0, self.until - time.monotonic() - 8)) if self.until else several.SECONDS)      # (a program that asks waits less; 8 s to read)
+                               min(several.SECONDS, max(5.0, self.until - time.monotonic() - 8)) if self.until else several.SECONDS, self._faults)      # (a program that asks waits less; 8 s to read)
         except Exception as ex:  # pylint: disable=broad-except   (the question is answered as before)
             from supagent.runner import Cancelled as Stopped
 
@@ -2312,6 +2394,8 @@ class LightAgent:
             log.warning("supagent: light: the data were not asked: %s", ex)
             self._silent, self._unasked = True, "form" if isinstance(ex, several.NoForm) else _why(ex)      # said, and never asked a second time
             self.route = dict(_SILENT)
+        if (not got or not got[0]) and not two and not timed and not op and len(some) < 2 and (made := self._by_code(q, words, cards_, by, self._explained)) is not None:
+            got, self._silent = made, False
         step["args"] = {"sources": [c.name for c in cards_], "forms": [list(m) for m, _c in got[0]] if got else [], **({"plan": got[1].kept()} if got else {})}
         self._end(step, ", ".join(got[1].names) if got else "")
         if got and not got[0] and got[1].asks == "what_exists" and (known_ := self._exists(q, words, allowed)) is not None:
@@ -2333,7 +2417,7 @@ class LightAgent:
             if field:
                 plan.names[n], near_ = f"{plan.names[n]} ({field})", field
                 plan.notes.append(("nearest", dict(what=what, name=c.name, field=field)))
-            for w in proof.not_applied(f"{plan.names[n]} {q if len(measures) == 1 else ''}", m, c, defined) if c is not None and n < len(plan.names) else ():
+            for w in proof.not_applied(f"{plan.names[n]} {stated.nameless(q) if len(measures) == 1 else ''}", m, c, defined) if c is not None and n < len(plan.names) else ():
                 plan.names[n] = " ".join(x for x in plan.names[n].split() if norm(x) != norm(w)) or c.name
                 unsaid = [*unsaid, w] if w not in unsaid else unsaid
             unread_ = proof.uncovered(plan.names[n], m, c, q, [*defined, what], [*several.things_of(q), *held_[int(m[0])]]) if c is not None and n < len(plan.names) else []
@@ -2696,7 +2780,7 @@ class LightAgent:
                 by.setdefault(f[2].lower(), []).append(f)
             name = max(by, key=lambda n: len(by[n]))
             out.setdefault(name, next((f[4] for f in by[name] if f[4] == w), by[name][0][4]))      # (EMEA of the jobs, emea of the servers: as it was typed)
-        return dict(list(out.items())[:3])
+        return dict(list(out.items())[:3 + len(stated.places("; ".join(places), finder.index(), None)) if len(out) > 3 else 3])
 
     # ---- the target of each case
     def _made(self, t: Target) -> Target:
@@ -2988,8 +3072,11 @@ class LightAgent:
             out.pop("called", None)                            # (0.18.0) no more the figure the team named ("the test channel is never counted" is no part of the name)
             was = {str(v).lower() for c in gone for v in c[2]}
             left = [w for w in str(how.get("called") or "").partition(" (")[0].split() if w.lower() not in was]
-            if left and out.get("agg") == "count" and proof.names_none_of(" ".join(left), gone, o.name if o is not None else ""):
-                out["called"] = " ".join(left)                 # (0.20.0) "failed jobs", of KILLED now: "jobs (KILLED)", not "documents in ... where ..."
+            besides = [x for some in re.findall(r"\(([^()]*)\)", str(how.get("called") or "")) for x in re.split(r", | and | et ", some) if x.strip() and not any(v in x.lower() for v in was)]      # (0.20.1) "errors (SHOP, D-1)", then STOCK: its title says D-1 still
+            for name in (" ".join(left) + f" ({', '.join(besides)})" if besides else "", " ".join(left)):
+                if left and name and out.get("agg") == "count" and proof.names_none_of(name, gone, o.name if o is not None else ""):
+                    out["called"] = name                       # (0.20.0) "failed jobs", of KILLED now: "jobs (KILLED)", not "documents in ... where ..."
+                    break
         return out
 
     def _allowed_cards(self, ids: list[int]) -> list[int]:
@@ -3237,12 +3324,13 @@ class LightAgent:
                     more = self._over(read_named(self.username, asked, Shared(wider, self.now, where=t.where, back=t.back), seconds), wider)
                     if any(not _nothing(b) for a, b in zip(got2, more) if _nothing(a)):
                         got2, t.window, self._wide = more, wider, True
+                typed = norm(" ".join([t.question or self.question, *(str(m.get("content") or "")[:2000] for m in (self._history or [])[-12:] if m.get("role") == "user")]))
                 for r, m in zip(got2, t.measures) if len(got2) == len(t.measures) else ():
                     if name := (m[2].get("called") or m[2].get("resource") and m[2].get("title")) if isinstance(m[2], dict) else "":
                         lost = re.search(r" \((?:it has no|for all, not only|not read in)[^()]*\)", r.title)      # (what could not be done stays in its name)
                         r.by = (r.by or (m[1][0] if m[1] else "")) if not lost and len(r.lines) != 1 else ""
                         name = several.of_all(name, self._whose(t.where))      # (whose it is: said once, after the name)
-                        own_ = [str(c[2][0]) for c in m[2].get("only") or [] if c[1] == "=" and len(c[2]) == 1 and not kpis.is_state(c) and proof.written(c[2][0], norm(t.question or self.question))]      # (0.19.1) "the pnl of NORTH_SEA": a name of the question that the form has as a condition
+                        own_ = [str(c[2][0]) for c in m[2].get("only") or [] if c[1] == "=" and len(c[2]) == 1 and not kpis.is_state(c) and proof.written(c[2][0], typed)]      # (0.19.1) "the pnl of NORTH_SEA": a name of the question that the form has as a condition; (0.20.1) of the one before too: "errors of SHOP for D-1", then "do the same for STOCK"
                         who = [x for x in {norm(x): x for x in [*(PORT.sub("", v) for v in t.where.values()), *own_]}.values() if norm(x) not in norm(name)] if not (lost and "not only" in lost.group(0)) else []
                         r.called = name + (f" ({', '.join(who)})" if who else "") + (lost.group(0) if lost else "")
                     if r.by and (word := several.asked_as(r.by, self._split(t.question or self.question, []))):
@@ -3438,9 +3526,11 @@ class LightAgent:
         """The things asked that no panel has a figure of: their place in the inventories, the documents that name them."""
         from supagent.light import inventory
 
+        if t.measures and not t.cards and self._form_first:    # (0.20.1) a figure was asked, and why there is none was found in the data
+            return ""
         names = list(dict.fromkeys(t.where.values()))
         out = [self._hosted(h) for n in names if (h := inventory.known().find(n)) is not None]
-        found = pages.find(names, []) if names else []
+        found = pages.find(names, []) if names and not (t.measures and not t.cards) else []      # (0.20.1) (no page in the place of a figure)
         if found:
             out.append(self._say("pages", what=pages.sources(found)))
         return "\n\n".join(out)

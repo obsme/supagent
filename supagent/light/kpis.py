@@ -55,6 +55,18 @@ def passing(agg: Any) -> str:
     return next((", ".join(map(str, c[2])) for c in some if c[1] == "=" and c[2] and all(_PASSING.fullmatch(norm(str(v))) for v in c[2])), "")
 
 
+_DAY_LABEL = re.compile(r"[DJTWSMQY](?:[+-]\d{1,3})?", re.I)
+_OF_A_DAY = {finder.stem(w) for w in "day days date label position offset business cob week month jour jours libelle semaine mois".split()}
+
+
+def moves(agg: Any, where: dict[str, str] | None = None) -> bool:
+    """(0.20.1) POSITION_LABEL = D, or D-1: a day as it is said today. Last week's records had this label last week, and have another one now: with them it is not compared ("2,112, not
+    there before", every morning)."""
+    some = [c for k in ("only", "part") for c in (agg.get(k) or [])] if isinstance(agg, dict) else []
+    some = [*some, *([k, "=", [v]] for k, v in (where or {}).items())]
+    return any(c[1] == "=" and c[2] and set(finder.name_tokens(str(c[0]))) & _OF_A_DAY and all(_DAY_LABEL.fullmatch(str(v)) for v in c[2]) for c in some)
+
+
 def bad(values: list[str]) -> list[tuple[str, list[str]]]:
     """[("failed", the values that say a failure), ("late", those that say a delay)], among the values of a status."""
     known = [(v, norm(str(v)).replace("/", " ")) for v in values if str(v).strip()]

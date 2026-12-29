@@ -13,6 +13,7 @@ SURE = """yesterday today monday tuesday wednesday thursday friday saturday sund
 week weeks weekend month months hour hours minute minutes days morning afternoon evening night midnight last previous since between before after daily weekly
 average maximum minimum median total count number highest lowest compare compared usual usually percentage ratio worst best slowest longest which many
 server servers application applications database databases dashboard dashboards report reports memory processor disk network load latency traffic usage response duration
+details description descriptions category categories
 errors error failed failure failures problem problems late delayed down certificate certificates analyse analyze
 aujourdhui lundi mardi mercredi jeudi vendredi samedi dimanche janvier fevrier avril juin juillet aout septembre octobre novembre decembre
 semaine semaines mois heure heures jours journee hier matin soir nuit dernier derniere derniers dernieres depuis entre avant chaque
@@ -20,29 +21,31 @@ moyenne combien pourquoi comparer duree serveur serveurs tableau tableaux memoir
 WORDS = frozenset(SURE)
 # the words of each language that are one slip away from one of these ("least" is not "last"): made by lab/make_near_words.py
 ENGLISH = frozenset("""about afternoons analyses analyst analyzed analyzer analyzes applicator applicators aprils augusta augusts averaged averages beast beset besot bests bets
-blest brest certificated charged charger charges collared combated combine compacted compacter compassed competed compiled compiler complied comported
-composed composer computed computer cont coopered counts county cunt dartboard dartboards decayed deceiver decembers definers denier deniers derriere
-derrieres dilation disks donation downs downy drays drown emory enter entire entree evenings filed flailed fridays heir here hiker hire horus javier jedi
-journey junes lasts later latex lathe lats latte least loads mach main mandy mangy manly marc mari martin mating matins maximums mcknight meany medan media
-medians medina memoir memoirs minimums minuet minuets minuses minuted minuter minutest moaning moist mondays mont mooning mornings moth moths mourning
-networks nigh nights nighty nonmember notwork novembers numbers octobers parentage percentages percentile precious previews previously processed processes
-procession processors professor professors protestor prowlers rapports ration ratios resorts responded responds responses responsive retards retorts saturdays
-septembers serer serve serves sever severs sine sundays thursdays toady totals traffics tuesdays unit usages wednesdays weekends wees worsts yesterdays""".split())
+blest brest categorize categorized categorizes certificated charged charger charges collared combated combine compacted compacter compassed competed compiled
+compiler complied comported composed composer computed computer cont coopered counts county cunt dartboard dartboards decayed deceiver decembers decryption
+definers denier deniers derails derriere derrieres descriptive descriptor descriptors detail detains dilation disks donation downs downy drays drown emory
+enter entire entree evenings filed flailed fridays heir here hiker hire horus javier jedi journey junes lasts later latex lathe lats latte least loads mach
+main mandy mangy manly marc mari martin mating matins maximums mcknight meany medan media medians medina memoir memoirs minimums minuet minuets minuses
+minuted minuter minutest moaning moist mondays mont mooning mornings moth moths mourning networks nigh nights nighty nonmember notwork novembers numbers
+octobers parentage percentages percentile precious previews previously processed processes procession processors professor professors protestor prowlers
+rapports ration ratios resorts responded responds responses responsive retards retorts saturdays septembers serer serve serves sever severs sine sundays
+thursdays toady totals traffics tuesdays unit usages wednesdays weekends wees worsts yesterdays""".split())
 FRENCH = frozenset("""about ajout ampliation ampliations analysa analysee analyser analyses analysez analyste aouta aoute applicatif applicatifs applicative applicatives atout
-auguste avants caque certifia certifiai certifiais certifiait certifiames certifiant certifias certifiat certifiates certificateur certificateurs certifient
-chargea chargee charger charges chargez combine commerer compacter compara comparera comparerai compareras comparerez comparoir comparse comparu comparue
-compasser compatir compere competer compiler comporter composer compoter comprend computer cooperer cout datables datasses datation decamper decelere decemvir
-decentre decerebre decerner decesser decombres dehanche delation delaye delayee delayer delayes delayez demancha demanche demanchee demancher demanches
-demanchez demarche demembra demembre demembree demembres demembrez denier denierez deniers denigres denitres denombre dentiers depuration deraierez derations
-derriere derrieres desembue desembuer dilation dimanches disques donation dotation duratifs durative dure durees durete eche eches ente enter entr entree
-entrer entres entrez enture errer erseau etre factures faillees faillies fevier fevriers foulures fraisures frisures fritures here heres heur heurte heurtes
-hiver hors houer hourd houri houris hure jaune jeudis jeune jour journees junte lacte laite latence latex latte longeat longent longes lundis mach main marc
-marcha marche mardis mari martin mati matina matine matins maximums media mediane medians medina memoires mercredis minates minimums minium minutas minutee
-minutees minuter minutez minutie minuties moies moins moisa moise moisi monda mont monts moyenna moyennee moyenner moyennes moyennez novembres nuait nuits
-octobres omis pourcentage prenions pretions prevalus prevenus previens previmes prevites prevoies privions processeur processif procession processus proclame
-proclames professer provirus rapporta rapporte rapports ration ratios reponse reponses reporta reportas reporte reportes reseaux retarda retarde retards
-samedis sauveurs secheurs secteurs semaient semailles semainier semasses senteurs seoir septemvir sereines serve serves serveuse serveuses serviteurs sevrer
-soirs suage suiveurs tasseaux taureaux totale trafic tuileaux unit usagee usager usages vendredis""".split())
+auguste avants caque categorie categorique categoriser certifia certifiai certifiais certifiait certifiames certifiant certifias certifiat certifiates
+certificateur certificateurs certifient chargea chargee charger charges chargez combine commerer compacter compara comparera comparerai compareras comparerez
+comparoir comparse comparu comparue compasser compatir compere competer compiler comporter composer compoter comprend computer cooperer cout datables datasses
+datation decamper decelere decemvir decentre decerebre decerner decesser decombres dehanche delation delaye delayee delayer delayes delayez demancha demanche
+demanchee demancher demanches demanchez demarche demembra demembre demembree demembres demembrez denier denierez deniers denigres denitres denombre dentiers
+depuration deraierez derations derriere derrieres desembue desembuer detail detailla detaille detaillee detaillees detailler detailles detaillez detale
+detaler detales detalez dilation dimanches disques donation dotation duratifs durative dure durees durete eche eches ente enter entr entree entrer entres
+entrez enture errer erseau etre factures faillees faillies fevier fevriers foulures fraisures frisures fritures here heres heur heurte heurtes hiver hors
+houer hourd houri houris hure jaune jeudis jeune jour journees junte lacte laite latence latex latte longeat longent longes lundis mach main marc marcha
+marche mardis mari martin mati matina matine matins maximums media mediane medians medina memoires mercredis minates minimums minium minutas minutee minutees
+minuter minutez minutie minuties moies moins moisa moise moisi monda mont monts moyenna moyennee moyenner moyennes moyennez novembres nuait nuits octobres
+omis pourcentage prenions pretions prevalus prevenus previens previmes prevites prevoies privions processeur processif procession processus proclame proclames
+professer provirus rapporta rapporte rapports ration ratios reponse reponses reporta reportas reporte reportes reseaux retaille retailles retarda retarde
+retards samedis sauveurs secheurs secteurs semaient semailles semainier semasses senteurs seoir septemvir sereines serve serves serveuse serveuses serviteurs
+sevrer soirs suage suiveurs tasseaux taureaux totale trafic tuileaux unit usagee usager usages vendredis""".split())
 _LENGTHS: dict[int, list[str]] = {}
 for _w in SURE:
     _LENGTHS.setdefault(len(_w), []).append(_w)
