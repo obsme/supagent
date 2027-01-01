@@ -415,6 +415,11 @@ def test_what_was_read_is_kept_ten_minutes_in_the_shared_cache_too(R, monkeypatc
     R._READ.clear()
     R._PAST.clear()
     assert R._kept(("a",)) == r and R._kept(("b",)) is None
+    days = R.Window(dt.datetime(2026, 9, 21), dt.datetime(2026, 9, 25), "this week", False)      # (0.22.0) (days without hours: its dates are kept too)
+    by_day = R.Reading("superset", "b", "B", "T", lines=[R.Line("x", value=1.0)], whole=days, window=days)
+    R._keep(("days",), by_day)
+    R._READ.clear()
+    assert R._kept(("days",)) == by_day
     R._keep(("late",), R.Reading("grafana", "b", "B", "T", status="late"))
     assert R._kept(("late",)) is None
     monkeypatch.setattr(R, "KEEP_MAX", 4)

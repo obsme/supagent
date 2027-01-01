@@ -47,12 +47,12 @@ def read(where=None, by=None, conn=None, labels=None, name="node_load5"):
 
 def test_a_server_known_as_node_is_found_under_the_label_that_names_it_here(app):
     r, asked = read({"node": "srv-1"})
-    assert asked[0] == 'node_load5{instance=~"srv\\\\-1(:[0-9]+)?"}' and "for all" not in r.title and not r.note
+    assert asked[0] == 'node_load5{instance=~"(?i:srv\\\\-1([.][a-z0-9.-]+)?)(:[0-9]+)?"}' and "for all" not in r.title and not r.note
 
 
 def test_the_label_of_the_same_name_is_used_as_it_is(app):
     _r, asked = read({"node": "srv-1"}, conn=Conn({"node": ["srv-1"], "instance": ["srv-1:9100"]}))
-    assert asked[0] == 'node_load5{node="srv-1"}'
+    assert asked[0] == 'node_load5{node=~"(?i:srv\\\\-1([.][a-z0-9.-]+)?)(:[0-9]+)?"}'
 
 
 @pytest.mark.parametrize("where, said", [({"node": "srv-9"}, "not only srv-9: it has no node"), ({"application": "RISK"}, "not only RISK: it has no application")])
@@ -109,7 +109,7 @@ def index(ctx, monkeypatch):
         asked.append(sql)
         if "MIN(" in sql:
             return [], [("2026-08-01 00:00:00", "2026-09-24 23:30:00")], False
-        m = re.search(r'AND "(\w+)" = \'([^\']+)\'', sql)
+        m = re.search(r'AND \(?"(\w+)" (?:=|ILIKE) \'([^\']+)\'', sql)
         return [], [(5 if m is None or m.group(2) in held.get(m.group(1), ()) else 0,)], False
 
     monkeypatch.setattr(tools, "_run", run)
@@ -138,12 +138,12 @@ def index(ctx, monkeypatch):
 
 def test_an_index_with_the_field_itself_is_filtered_by_it_without_a_check(index):
     r, asked = index({"NODE": ["srv-1"], "HOST": []}, {"node": "srv-1"})
-    assert "where NODE = srv-1" in r.title and "\"NODE\" = 'srv-1'" in r.query and not [q for q in asked if '"HOST"' in q]
+    assert "where NODE = srv-1" in r.title and "\"NODE\" ILIKE 'srv-1'" in r.query and not [q for q in asked if '"HOST"' in q]
 
 
 def test_the_field_that_holds_the_server_is_used_not_the_first_that_could(index):
     r, _asked = index({"HOST": ["gateway-1"], "SERVER": ["srv-1"]}, {"node": "srv-1"})
-    assert "where SERVER = srv-1" in r.title and "\"SERVER\" = 'srv-1'" in r.query and '"HOST"' not in r.query
+    assert "where SERVER = srv-1" in r.title and "\"SERVER\" ILIKE 'srv-1'" in r.query and '"HOST"' not in r.query
 
 
 @pytest.mark.parametrize("fields", [{"HOST": ["gateway-1"]}, {"STATUS": ["OK"]}])

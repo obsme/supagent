@@ -70,6 +70,7 @@ def test_no_next_question_never_stops_an_answer(data, monkeypatch):  # noqa: F81
 
 
 @pytest.mark.parametrize("asked, dated, read", [
+    ("tickets opened or closed yesterday", True, "tickets opened or closed yesterday"), ("tickets closed or opened today", True, "tickets closed or opened today"), ("avis ouverts ou ferm\u00e9s hier", True, "avis ouverts ou ferm\u00e9s hier"),
     ("tickets opened yesterday", True, "tickets yesterday"), ("how many orders were placed by country today?", True, "how many orders were by country today?"),
     ("open tickets", False, "open tickets"), ("tickets ouverts", False, "tickets ouverts"), ("combien de tickets ouverts hier ?", True, "combien de tickets hier ?"),
     ("commandes pass\u00e9es hier", True, "commandes hier"), ("newly created parcel runs", False, "parcel runs"), ("STATUS = opened", False, "STATUS = opened"), ("opened", False, "opened"),

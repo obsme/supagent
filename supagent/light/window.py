@@ -30,7 +30,11 @@ NOW = re.compile(r"\b(?:right now|now|currently|at the moment|live|current|maint
 # (0.20.0) "now only for SHOP", "and now by zone", "maintenant montre-le par zone": the talk goes on, and the period with it; "and now?" and "now vs yesterday" ask for now
 _GOES_ON = re.compile(r"^(\W*(?:(?:ok|okay|and|et|so|donc|then|alors|good|great|thanks|merci|yes|oui)\b\W*)*)(?:now|maintenant)\b\W*(?=(?:only|just|for|with|without|by|per|in|on|the same|same|show|plot|draw|graph|chart|compare|split|group|sort|add|remove|give|list|"
                       r"make|do|put|exclude|limit|filter|seulement|uniquement|juste|pour|avec|sans|par|dans|sur|le meme|la meme|pareil|montre|affiche|trace|dessine|ajoute|enleve|donne|liste|fais|mets|filtre)\b)")
-OF_THE = re.compile(r"(?<!day )(?<!days )(?<!end )(?<!start )(?<!beginning )(?<!time )(?<!hour )(?<!jour )(?<!fin )(?<!d\u00e9but )(?<!debut )(?<!heure )\b(?:(?:of|over|during) the (day|week|month)|(?:de la|du) (semaine|mois))\b(?! (?:before|of|after|d'avant|d\u2019avant|derni|pass|pr[e\u00e9]c))", re.I)
+OF_THE = re.compile(r"(?:(?<!day )(?<!days )(?<!end )(?<!start )(?<!beginning )(?<!time )(?<!hour )(?<!jour )(?<!fin )(?<!d\u00e9but )(?<!debut )(?<!heure )\b(?:of the (?P<a>day|week|month)|(?:de la|du) (?P<b>semaine|mois))"
+                    r"|\b(?:over|during|throughout) the (?P<c>day|week|month)|\b(?:pendant|durant) (?:la|le) (?P<d>semaine|mois))\b(?! (?:before|of|after|d'avant|d\u2019avant|derni|pass|pr[e\u00e9]c))", re.I)
+# (0.21.0) "during the day yesterday": yesterday; "errors during the morning": of this one
+IN_THE = re.compile(r"\b(?:during|over|in|throughout|all through) the day\b|\b(?:pendant|durant|dans|sur) la journ[e\u00e9]e\b", re.I)
+THE_PART = re.compile(r"\b(?:during|in) the (morning|afternoon|evening)\b", re.I)
 ORDINARILY = re.compile(r"\b(?:how (?:long|many|much|often|high|big|busy|fast)|what|when|combien|quel(?:le)?s?|quand)\b.*\b(?:normally|usually|typically|ordinarily|in general|on an average day|normalement|d.habitude|habituellement|en general|en temps normal)\b"
                         r"|\bwhat(?:'?s| is| are| was)? (?:the|its|their|a) (?:usual|normal|typical) (?!one)[a-z]+|^\W*(?:(?:and|et) )?(?:usually|normally|typically|d.habitude|normalement|habituellement)\W*$")
 OF_THE_SAID = {"day": "today", "week": "this week", "month": "this month", "semaine": "cette semaine", "mois": "ce mois"}
@@ -214,10 +218,25 @@ def with_year(label: str, end: dt.datetime, now: dt.datetime) -> str:
     return f"{label} ({year})" if re.search(r"\d$", label) else f"{label} {year}"
 
 
+_NO_ARTICLE = ((re.compile(r"(?<!\bla )(?<!\bcette )(?<!\bune )\b(semaine|nuit|journ[e\u00e9]e|matin[e\u00e9]e|soir[e\u00e9]e|ann[e\u00e9]e)(?= (?:derni[e\u00e8]re|pass[e\u00e9]e|pr[e\u00e9]c[e\u00e9]dente|d['\u2019]avant)\b)", re.I), r"la \1"),
+               (re.compile(r"(?<!\ble )(?<!\bce )(?<!\bau )(?<!\bdu )(?<!\bun )\b(mois|trimestre|week-?end)(?= (?:dernier|pass[e\u00e9]|pr[e\u00e9]c[e\u00e9]dent|d['\u2019]avant)\b)", re.I), r"le \1"))
+
+
+def with_article(plain: str) -> str:
+    """(0.21.0) "nuit derniere", "mois dernier" typed without their article: with it, as every rule reads them."""
+    for rx, whole in _NO_ARTICLE:
+        plain = rx.sub(whole, plain)
+    return plain
+
+
 def read(question: str, now: dt.datetime, french: bool = False) -> Window | None:
     """The period the question names, None when it names none."""
-    w = _read(question, now, french)
+    w = _read(with_article(question or ""), now, french)
     return w if w is None or not re.match(r"\w+ \d{1,2} \w+$|\d\d/\d\d", w.label) else replace(w, label=with_year(w.label, w.end, now))
+
+
+SOME_HOURS = re.compile(r"\b(?:(?:outside|during|in|within|out of|apart from|en|hors|pendant|durant|aux) )?(?:les |des |the |our |nos )?(?:(?:normal |usual )?(?:working|business|office|opening) hours|heures (?:ouvr[e\u00e9]e?s|ouvrables|de bureau|de travail|"
+                        r"d['\u2019]ouverture)|jours ouvr[e\u00e9]s|(?:working|business|week) ?days(?: only)?|(?:every|each) (?:weekday|weekend|night|morning|evening)|(?:chaque|tous les|toutes les) (?:nuits?|matins?|soirs?|week-?ends?))\b", re.I)
 
 
 def only_now(question: str, w: Window) -> bool:
@@ -229,8 +248,13 @@ def _read(question: str, now: dt.datetime, french: bool) -> Window | None:
     from supagent.knowledge.period import period_window
 
     now = now.replace(second=0, microsecond=0)
-    question = OF_THE.sub(lambda m: OF_THE_SAID[(m.group(1) or m.group(2)).lower()], question or "")      # (0.19.0) "now and the peak of the week": the week, whose last value is now
-    q = _GOES_ON.sub(r"\1", " ".join(norm((question or "").replace("’", "'")).split()))
+    question = question or ""
+    if (m := IN_THE.search(question)) and (w := _read(f"{question[:m.start()]} {question[m.end():]}", now, french)) is not None:
+        return w
+    if not any(rx.search(norm(question)) for rx in PART) and (m := THE_PART.search(question)) and _read(f"{question[:m.start()]} {question[m.end():]}", now, french) is None:
+        question = THE_PART.sub(lambda m: f"this {m.group(1)}", question)
+    question = OF_THE.sub(lambda m: OF_THE_SAID[next(x for x in m.groups() if x).lower()], question)      # (0.19.0) "now and the peak of the week": the week, whose last value is now
+    q = with_article(_GOES_ON.sub(r"\1", " ".join(norm((question or "").replace("’", "'")).split())))
     midnight = dt.datetime.combine(now.date(), dt.time())
     say = (lambda en, fr: fr if french else en)
     m = next((m for m in (rx.search(q) for rx in AGO) if m), None)

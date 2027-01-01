@@ -213,6 +213,15 @@ def by_two(q: str) -> tuple[str, str]:
     return (m.group("a"), m.group("b")) if m else ("", "")
 
 
+_BOTH = re.compile(r"\b(?:by|per|par)\s+(?:the\s+|l[ea]s?\s+)?(?P<a>[a-z][\w.-]*)\s+(?:and|et|then|puis)\s+(?:(?:by|per|par)\s+)?(?:the\s+|l[ea]s?\s+)?(?P<b>[a-z][\w.-]*)")
+
+
+def by_both(q: str) -> list[str]:
+    """(0.22.0) ["team", "severity"] of "alerts by team and severity today": a whole question, not only what follows an answer. []: it asks for one split."""
+    m = _BOTH.search(norm(q))
+    return [m.group("a"), m.group("b")] if m else []
+
+
 def asks_share(q: str) -> bool:
     """"In %", "what share?", "en pourcentage": of what was just read."""
     return _SHARE.match(_dateless(q)) is not None

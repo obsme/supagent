@@ -1,6 +1,6 @@
 # supagent user guide
 
-For supagent 0.20.1 on Apache Superset 6.1. The installation is in [START-HERE.md](START-HERE.md) (one page) and `INSTALL.txt`; every setting in [SETTINGS.md](SETTINGS.md).
+For supagent 0.22.0 on Apache Superset 6.1. The installation is in [START-HERE.md](START-HERE.md) (one page) and `INSTALL.txt`; every setting in [SETTINGS.md](SETTINGS.md).
 
 | You are | Read |
 |---|---|
@@ -132,7 +132,9 @@ says *Read as you said* in the answer. Say what it is about when a word has two 
 
 **Then go on in short; the conversation is kept (0.16.1).** *And the week before?*, *only for robot-3*, *only FR and DE*, *compare FR and DE*, *and its memory?*, *which one is higher?*, *what is the main error of them?*, *why?*, *who receives it?*, *which country has the most?*, *how often is it late?*, *the oldest one?*, *split it by channel*, *show me the first one*, *compare the top two*, *remove robot-3*, *just the first two*, *and the least?*, *and the total?*, *what is the average?*, *the best zone?*, *are they late?*, *when was the peak?*, *which one is getting worse?*, *is it worse than yesterday?*, *compare*, *the total last week?*, *and the trend?*, *in %*, *is it a lot?*, *the same for STOCK*: the subject, the period and the
 names of the last answers are carried on, until you name others. A name that nothing holds is said (*I do not know ABCD*), one that this figure does not have too (*Orders: no region here. It has: country, channel...*), and the subject stays. Most of these follow-ups need no LLM. When a short one leaves too much out (*what runs on the first?*), it is first written as a whole question, and the answer ends with how it was read: *Read as: what runs on
-srv-7?*. If that is not what you meant, ask the whole question yourself. To choose the source yourself, name it: *in the parcel-runs index, ...*, *in prometheus, ...*.
+srv-7?*. If that is not what you meant, ask the whole question yourself. To choose the source yourself, name it: *in the parcel-runs index, ...*, *in prometheus, ...*. (0.22.0) Then nothing else is read. Any sign between its words will do (*parcel_runs\**, *parcel runs*); after an answer, *only on the parcel-runs index* asks the same question there. When two indices have the same name but for a sign and the one that you name has ended, the answer offers the other one.
+
+**Show the chat how to ask (0.22.0)**: *failed runs of robot-3 yesterday, like the chart Breakdown of the stops*, or after an empty answer *see this chart: Breakdown of the stops*. The index of the chart, its conditions and what it splits by are used for your question, and the first line of the answer says so.
 
 **A question that names no source (0.19.0)**: *errors*, *what failed last night?*. The program looks at the fields and metrics that say by themselves that something went wrong: a status with the value FAILED, a flag LATE, an HTTP code 5xx, a server that
 does not answer. Those that your dashboards show come first. Nothing to configure, no LLM.
@@ -156,6 +158,30 @@ beside the name, *Heavy jobs (DURATION_S > 7200)*, and on its *Source* line. Whe
 | *do the same for STOCK*, *same but yesterday*, *same by region*, *use DAY_LABEL D-1* | The question before, with this change only: its conditions, its list and its columns stay |
 
 When nothing can be read, the answer says what was looked at and why. No page of the team is given in the place of a figure.
+
+**The name of a server (0.21.0)**: write it as you like, with or without its domain, its port or its capitals. For several of them:
+
+| You write | What is read |
+|---|---|
+| *cpu of srv-lon-\**, *srv-lon-.\**, *all srv-lon* | Every server whose name begins so, one line for each |
+| *cpu of srv-(lon\|par)-0[1-3]*, *srv-1\|srv-2*, *srv-lon-\d+* | A regular expression with `.*`, `\d`, `[1-3]`, `(a\|b)` or `\|`: the servers that it matches, up to 100. When none is written so, or more are, the answer says it. A pool or a job too: *queue of POOL_0[1-3]* |
+| *failed jobs and memory of srv-lon-\** | Both figures, from two sources, for the same servers |
+| *load on the lon servers*, *the servers in London* | Every server that has this piece in its name |
+| *cpu of app-1*, when there are two (*app-1.paris...*, *app-1.london...*) | The chat asks which one; *both* gives both |
+| *is srv-3 up?* | Whether it answers; how it is, when nothing measures that |
+
+**The fields and the dates of an index (0.22.0)**:
+
+| You write | What you get |
+|---|---|
+| *failed jobs, only on the job_events index* | The figures of this index, and of no other |
+| *what's in the job_events index?* | Its records, its date, what each field holds, and questions to ask |
+| *where is STATUS_INFO?* | The indices that have this field, and what it holds in each |
+| *what values can STATUS_INFO take?*, *what statuses exist?* | The values that were learned |
+| *notices closed this week*, *opened yesterday* | Counted by the date when they were closed, or opened, when the index has it; *Source* says which date was used |
+| *no, only SHOP*, *no, by host* | The figure before, with this change |
+
+**When your question can mean several things (0.21.0)**, the chat asks which one you mean, with two to four whole questions. Reply with the number, or with a word of it. It remembers the choice. To decide for everybody, write the word in *Teach*: what is taught there is never asked back.
 
 **A limit on a number (0.17.0)**: *failed jobs that ran more than one hour*, *trades above 5,000,000 EUR*. It is asked of a number field of an index, in the unit of the field: give the field its unit in the *Catalog* when the learning did not find it. Since 0.20.0 the limit that you say comes
 before a ready flag of the index (*LONG_RUNNING = true*). What has not ended has no duration: *running for more than 2 hours* is read from the time it began; an index that writes one line for each change of status cannot tell which jobs still run, and the answer says so. When a limit could not be applied, the answer says so.
@@ -327,7 +353,7 @@ curl -H "X-Supagent-Key: $KEY" https://superset.example/supagent/api/tools
 curl -H "X-Supagent-Key: $KEY" -H "Content-Type: application/json" -d '{"question": "cpu usage of srv-1 yesterday"}' https://superset.example/supagent/api/tools/ask
 ```
 
-The answer has `text` (for an AI or a person), `status` (0.19.0: `answered`, `partly`, `unclear`, `no_data`, `not_found`, `not_allowed` (0.20.1: a missing right), `refused`, `unavailable`: a program knows how far to trust it without reading the sentence), `choices` (what an unclear question may mean), `next` (what can be asked after it) and `data`: the sources, the period, each figure with its usual value (several figures: with the second date, the change and the computation), who decided the source, and `notes`: what the answer says of its own figures (a condition that was not applied, dashboards read instead). The address answers 404 until a caller is made. The caller reads with the rights of its Superset user,
+The answer has `text` (for an AI or a person), `status` (0.19.0: `answered`, `partly`, `unclear`, `no_data`, `not_found`, `not_allowed` (0.20.1: a missing right), `refused`, `unavailable`: a program knows how far to trust it without reading the sentence), `choices` (what an unclear question may mean), `next` (what can be asked after it) and `data`: the sources, the period, each figure with its usual value (several figures: with the second date, the change and the computation), who decided the source, and `notes`: what the answer says of its own figures (a condition that was not applied, dashboards read instead). `limited_to` and `not_limited_to` (0.21.0) are the conditions applied to every figure and those that could not be: read the second one before you use a figure. The address answers 404 until a caller is made. The caller reads with the rights of its Superset user,
 which needs one of supagent's roles, and only reads. Grafana and Kibana are read with their service account: `grafana.roles` and `osd.roles` say which Superset roles may read them (empty: all). The key goes in `X-Supagent-Key`, or in `Authorization: Bearer` when no gateway uses it. Settings: `api.at_once` (2 questions at a time for each web process; the next ones wait up to 20 seconds, then get 429) and
 `api.seconds` (50, under the time limit of your web server). One line of the log for each call: who, which tool, how long, how many LLM calls.
 
@@ -348,6 +374,25 @@ Behind *Settings → Data dictionary* (administrators), or its address `/supagen
 | **Knowledge → Notes** | What the team wrote with `/note ...` in the chat: a decision, a fact of a meeting. An answer says whose note it is and when |
 | **Data** | Each metric, index and field: its meaning, unit, values. Correct the meaning or the unit here; what somebody wrote is never replaced by the learning. *Deactivate*: the chat no longer uses it |
 | **Search** | The same search as the chat's, to see what it finds for some words |
+
+**What each field holds (0.22.0).** The learning looks at the type and at the values of each field, and says what it is in a few words. You see it in **Data**, under the name of the field, when nobody wrote a description:
+
+| It says | For example | In the chat |
+|---|---|---|
+| how it ended or is going | STATUS: OK, KO, RUNNING | *failed*, *errors*, *running* are read here |
+| how serious it is | SEVERITY: critical, major; PRIORITY: P1, P2 | *critical ones*, *urgent tickets*, one line for each |
+| what went wrong | ERROR_CATEGORY: MEMORY, NETWORK | *errors by category*; the records without a value are not errors |
+| a category; always X; a label of days | QUEUE: day, night; ENV: always PROD; DAY_LABEL: D-1, D-2 | one line for each value |
+| a code | EXIT_CODE: 0, 1, 137 | one line for each code; never added up |
+| a measure | DURATION, from 0.2 to 4,210 | average, total, highest, *more than 10 minutes* |
+| a free text | ERROR_DESCRIPTION | *show me the descriptions*: the texts are listed, never counted by value |
+| the time of the records; when it started, ended, was created; a date to come | SENT_AT, END_TIME, DUE_DATE | *today*, *last week* are read by the time of the records |
+| one for each record; a number that names something | RUN_ID, PID | not proposed for a figure |
+| only 3% of the records have it; empty | a field of one step | never chosen when another field has the same value in every record |
+
+**The date of an index (0.22.0).** Many indices have several dates: `@timestamp`, `@timestamp_date`, a trade time, a due date. The learning takes, in this order: the one that you wrote in the *Catalog* (`time_field`); the one that the charts of your team use for this index (Superset, Grafana, Kibana); the main date column of its dataset; else the date that nearly every record has, that is not in the future and that has hours. The page of the index says which one and why (*Dated by SENT_AT (dashboards (3 panels))*). If it is not the right one, write it in the *Catalog*: it is used at once. The line *Source* of each answer names it when it is not the plain timestamp: *dated by SENT_AT*.
+
+The chat says all this too: *what's inside the parcel-runs index?*, *which fields does parcel-runs have?*, *what values can status take?*
 
 ## For the administrator
 

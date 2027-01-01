@@ -20,11 +20,14 @@ import datetime as dt
 import logging
 import re
 import time
+from collections import Counter
+from fnmatch import fnmatchcase
 from typing import Any
 
 from superset import db
 
 from supagent import settings
+from supagent.knowledge import roles
 from supagent.knowledge.containers import one_table_each
 from supagent.knowledge.learn_metrics import due
 from supagent.knowledge.store import mark_gone, matches, upsert
@@ -33,6 +36,11 @@ from supagent.models import KObject, Run, Source
 
 log = logging.getLogger(__name__)
 VALUES_KEPT = 1000
+FACTS = 22                                                     # what a profile holds: an index that was read by an older version is read again at the next learning
+FEW_CODES = 20                                                 # (0.22.0) the values of a number field that has so few of them: its codes
+TEXT_DOCS = 200                                                # the latest records whose texts are read, for the fields that have no keyword
+TEXT_FEW, TEXT_LONG = 30, 60                                   # a text of so few values, none longer than this, is a word like another
+RECENT_DOCS = 2_000_000                                        # the latest records whose values are listed whole
 # a date or a rollover counter at the end of an index name
 ROLLOVER = re.compile(r"^(?P<base>.+?)[-_.](?:\d{4}[.\-_]?\d{2}(?:[.\-_]?\d{2})?(?:[.\-_]?\d{2})?|\d{6})$")
 
@@ -137,19 +145,59 @@ def times_told(database_id: int) -> dict[str, tuple[str, str]]:
     return out
 
 
-def time_of(stats: dict[str, Any], dates: list[str], told: tuple[str, str] | None) -> None:
-    """The time field of an index among its date fields (`dates`), kept in `stats`: the one that was told, else the one it has, else the
-    first that says timestamp. osagg's local copy of a date (@timestamp_date) is that date."""
-    if told:
-        field = next((f for f in (told[0], told[0].removesuffix("_date")) if f in dates), None)
-        if field:
-            stats["time_field"], stats["time_field_from"] = field, told[1]
-            return
-    if stats.pop("time_field_from", None) or stats.get("time_field") not in dates:      # (no longer told, or the field is gone)
-        chosen = next((d for d in dates if "timestamp" in d.lower()), dates[0] if dates else None)
-        stats["time_field"] = chosen
-        if not chosen:
-            stats.pop("time_field")
+def times_of_the_team() -> dict[str, Counter[str]]:
+    """(0.22.0) {index or pattern, in small letters: {time field: how many panels read it by this field}}, of the dashboards of every system. It is what the team uses each day: the records
+    of a night load are dated by TRADE_TIME there, whatever @timestamp says."""
+    from supagent.models import BoardCard
+
+    out: dict[str, Counter[str]] = {}
+    for uses, spec in db.session.query(BoardCard.uses, BoardCard.spec).filter(BoardCard.panel != ""):
+        spec = spec if isinstance(spec, dict) else {}
+        said = [(spec.get("index") or next((str(u)[6:] for u in uses or [] if str(u).startswith("index:")), ""), spec.get("time"))]
+        said += [(d.get("index"), d.get("time")) for d in spec.get("documents") or [] if isinstance(d, dict)]
+        for index, field in said:
+            if index and field:
+                out.setdefault(str(index).lower(), Counter())[str(field)] += 1
+    return out
+
+
+def votes_for(votes: dict[str, Counter[str]], *names: str) -> Counter[str]:
+    """The time fields of the panels that read this index, under one of its names or by a pattern that holds it."""
+    out: Counter[str] = Counter()
+    low = [n.lower() for n in names if n]
+    for pattern, some in votes.items():
+        if any(n == pattern or fnmatchcase(n, pattern) or n.rstrip("*-_.") == pattern.rstrip("*-_.") for n in low):
+            out.update(some)
+    return out
+
+
+def time_of(stats: dict[str, Any], dates: list[str] | dict[str, dict[str, Any]], told: tuple[str, str] | None, votes: Counter[str] | None = None) -> None:
+    """The time field of an index among its date fields (`dates`, with what was learned of each), kept in `stats` with who says it: the catalog; else the team's panels; else the main time
+    column of its Superset dataset (Superset puts the first date there by itself: not one that few records have, nor a date to come); else what the fields hold (roles.time_field_of).
+    osagg's local copy of a date (@timestamp_date) is that date."""
+    known = dates if isinstance(dates, dict) else {d: {} for d in dates}
+    seen = roles.learned_on(stats)
+    field = next((f for f in (told[0], f"{told[0]}_date", told[0].removesuffix("_date")) if f in known), None) if told else None
+    if field and told[1] != "catalog":
+        voted, why = roles.time_field_of(known, votes, seen) if votes else (None, "")
+        if voted and why and voted != field:
+            field, told = voted, (voted, why)
+        elif (100.0 if (full := known[field].get("filled_pct")) is None else full) < 50 or roles.to_come(known[field], seen):
+            field = None
+    if field:
+        stats["time_field"], stats["time_field_from"] = field, told[1]
+        return
+    learned = any(st.get("max") for st in known.values())
+    if stats.get("time_field") in known and not stats.get("time_field_from") and not votes and not learned:
+        return                                                 # (names only, nothing new is known)
+    chosen, why = roles.time_field_of(known, votes, seen)
+    stats.pop("time_field_from", None)
+    if not chosen:
+        stats.pop("time_field", None)
+        return
+    stats["time_field"] = chosen
+    if why:
+        stats["time_field_from"] = why
 
 
 def dataset_time_field(database_id: int, names: tuple[str, ...]) -> tuple[str, str] | None:
@@ -159,20 +207,19 @@ def dataset_time_field(database_id: int, names: tuple[str, ...]) -> tuple[str, s
 
 
 def prefer_dataset_time(info: dict[str, Any], fstats: dict[str, dict[str, Any]], database_id: int,
-                        names: tuple[str, ...]) -> None:
-    """The index's time field: its dataset's main time column when there is one and it is a date field of the index
-    (the first date field in name order said only "a" date: DELIVERED_TIME for shipments, FIRST_RESPONSE_TIME
-    for tickets)."""
-    if not info.get("time_field"):
+                        names: tuple[str, ...], votes: dict[str, Counter[str]] | None = None) -> None:
+    """The index's time field, from who says it and from what its dates hold (time_of): the first date field in name order said only "a" date, DELIVERED_TIME for shipments,
+    FIRST_RESPONSE_TIME for tickets."""
+    dates = {n: st for n, st in fstats.items() if str(st.get("type") or "") in ("date", "date_nanos") and not st.get("computed")}
+    if not dates or not info.get("time_field"):
         return
-    chosen, who = dataset_time_field(database_id, names) or ("", "")
-    if chosen and chosen != info["time_field"] and (fstats.get(chosen) or {}).get("type") in ("date", "date_nanos"):
-        info["time_field"] = chosen
-        info["time_range"] = [fstats[chosen].get("min"), fstats[chosen].get("max")]
-        info["time_field_from"] = who
+    before = info["time_field"]
+    time_of(info, dates, dataset_time_field(database_id, names), votes_for(times_of_the_team() if votes is None else votes, *names))
+    if info.get("time_field") and info["time_field"] != before:
+        info["time_range"] = [dates[info["time_field"]].get("min"), dates[info["time_field"]].get("max")]
 
 
-def dataset_time_now(obj: KObject, source: Source, database_id: int, names: tuple[str, ...]) -> bool:
+def dataset_time_now(obj: KObject, source: Source, database_id: int, names: tuple[str, ...], votes: dict[str, Counter[str]] | None = None) -> bool:
     """An index not due for its profile: its time field follows its dataset's main time column at once (chosen
     since its profile, or learned before 0.7), from its fields as learned. True when it changed."""
     stats = dict(obj.stats or {})
@@ -181,9 +228,11 @@ def dataset_time_now(obj: KObject, source: Source, database_id: int, names: tupl
     fstats = {f.name: {**(f.stats or {}), "type": f.data_type} for f in db.session.query(KObject).filter_by(
         source_id=source.id, kind="field", parent=obj.name, gone_at=None)}
     before = stats["time_field"]
-    prefer_dataset_time(stats, fstats, database_id, names)
-    if stats["time_field"] == before:
+    prefer_dataset_time(stats, fstats, database_id, names, votes)
+    if stats == (obj.stats or {}):
         return False
+    if stats["time_field"] == before:                          # (the same one: only who says it)
+        stats["time_range"] = (obj.stats or {}).get("time_range")
     obj.stats = stats
     return True
 
@@ -196,6 +245,7 @@ def profile_index(conn: Any, index: str, meta: Any) -> tuple[dict[str, Any], dic
     fstats: dict[str, dict[str, Any]] = {f.name: {"type": f.os_type} for f in fields}
     sampled = 0
     small: list[Any] = []
+    codes: list[Any] = []
     for i in range(0, len(fields), per_request):
         batch = fields[i:i + per_request]
         # the documents the aggregations saw (with terminate_after, hits.total counts others)
@@ -206,6 +256,8 @@ def profile_index(conn: Any, index: str, meta: Any) -> tuple[dict[str, Any], dic
                 aggs[f"c:{f.name}"] = {"cardinality": {"field": f.agg_field, "precision_threshold": 3000}}
             elif f.is_numeric or f.is_date:
                 aggs[f"s:{f.name}"] = {"stats": {"field": f.agg_field}}
+                if f.os_type in roles.WHOLE:                   # (0.22.0) EXIT_CODE, PRIORITY: a number of few values is a code
+                    aggs[f"c:{f.name}"] = {"cardinality": {"field": f.agg_field, "precision_threshold": 100}}
         res = conn.transport.search(index, {"size": 0, "terminate_after": sample_docs, "aggs": aggs,
                                             "timeout": f"{int(settings.get('learn.request_timeout'))}s"})
         aggr = res.get("aggregations") or {}
@@ -228,6 +280,9 @@ def profile_index(conn: Any, index: str, meta: Any) -> tuple[dict[str, Any], dic
                         st.update(min=_ms_to_iso(s.get("min"), tz), max=_ms_to_iso(s.get("max"), tz))
                     else:
                         st.update(min=s.get("min"), max=s.get("max"), avg=round(s.get("avg") or 0, 4))
+                        card = (aggr.get(f"c:{f.name}") or {}).get("value")
+                        if card is not None and card <= FEW_CODES and s["count"] >= 5 * card:
+                            codes.append(f)
     for i in range(0, len(small), per_request):
         batch = small[i:i + per_request]
         terms = {f"t:{f.name}": {"terms": {"field": f.agg_field, "size": VALUES_KEPT + 1}} for f in batch}
@@ -236,7 +291,14 @@ def profile_index(conn: Any, index: str, meta: Any) -> tuple[dict[str, Any], dic
             buckets = ((tres.get("aggregations") or {}).get(f"t:{f.name}") or {}).get("buckets") or []
             fstats[f.name]["values"] = sorted(str(b["key"]) for b in buckets)
             fstats[f.name]["top"] = [[str(b["key"]), b["doc_count"]] for b in buckets[:12]]
-    info: dict[str, Any] = {"sampled_docs": sampled, "profiled_on": dt.date.today().isoformat(),
+    for i in range(0, len(codes), per_request):
+        batch = codes[i:i + per_request]
+        tres = conn.transport.search(index, {"size": 0, "terminate_after": sample_docs, "aggs": {f"t:{f.name}": {"terms": {"field": f.agg_field, "size": FEW_CODES + 1}} for f in batch}})
+        for f in batch:
+            keys = [b["key"] for b in ((tres.get("aggregations") or {}).get(f"t:{f.name}") or {}).get("buckets") or []]
+            if len(keys) <= FEW_CODES:
+                fstats[f.name]["few"] = [str(k) for k in sorted(keys)]
+    info: dict[str, Any] = {"facts": FACTS, "sampled_docs": sampled, "profiled_on": dt.date.today().isoformat(),
                             "profiled_at": dt.datetime.utcnow().strftime("%Y-%m-%d %H:%M UTC")}
     try:
         full = conn.transport.search(index, {"size": 0, "track_total_hits": True})
@@ -249,13 +311,88 @@ def profile_index(conn: Any, index: str, meta: Any) -> tuple[dict[str, Any], dic
         if f.virtual and f.name not in fstats:
             fstats[f.name] = {"type": f.sql_type.lower(), "computed": computed_text(f)}
     dates = [f for f in fields if f.is_date]
-    if dates:
-        tf = next((f for f in dates if re.search(r"timestamp|time|date", f.name, re.I)), dates[0])
-        info["time_field"] = tf.name
-        info["time_range"] = [fstats[tf.name].get("min"), fstats[tf.name].get("max")]
+    if dates:                                 # (0.22.0) by what each date holds; who says better is asked after (prefer_dataset_time)
+        info["time_field"] = roles.time_field_of({f.name: fstats[f.name] for f in dates}, None, roles.learned_on(info))[0]
+        info["time_range"] = [fstats[info["time_field"]].get("min"), fstats[info["time_field"]].get("max")]
         if tz is not None:
             info["timezone"] = str(tz)
+    texts = [f for f in meta.fields.values() if getattr(f, "is_text", False) and not f.virtual and not f.agg_field and f.name not in fstats]
+    for step in (lambda: _texts(conn, index, texts, fstats, _dated(info, fields)), lambda: _latest(conn, index, small, fstats, info, _dated(info, fields), per_request)):
+        try:
+            step()
+        except SourceStopped:
+            raise
+        except Exception as ex:  # pylint: disable=broad-except   (what the sample says stays)
+            log.info("supagent learn: the latest values of %s: %s", index, ex)
     return info, fstats
+
+
+def _dated(info: dict[str, Any], fields: list[Any]) -> Any:
+    """The date that the latest records are sorted by: the one that says timestamp, else the first of the index."""
+    return next((f for f in fields if f.name == info.get("time_field")), None)
+
+
+def _inside(doc: Any, path: str) -> list[Any]:
+    """The values at a path of a document, whatever is written with points and what is an object."""
+    if isinstance(doc, list):
+        return [v for x in doc for v in _inside(x, path)]
+    if not path:
+        return [] if doc is None or isinstance(doc, dict) else [doc]
+    if not isinstance(doc, dict):
+        return []
+    return [v for k, x in doc.items() if path == k or path.startswith(f"{k}.") for v in _inside(x, path[len(k) + 1:])]
+
+
+def _texts(conn: Any, index: str, texts: list[Any], fstats: dict[str, dict[str, Any]], dated: Any) -> None:
+    """(0.22.0) The text fields without a keyword: nothing was learned of them, and ERROR_DESCRIPTION did not exist for the chat. No aggregation can read them: the latest records are read, and
+    each field is a word like another (few short values, that come again) or a free text, which is shown and never split by. No text is kept of a free one."""
+    if not texts:
+        return
+    for i in range(0, len(texts), 40):
+        batch = texts[i:i + 40]
+        res = conn.transport.search(index, {"size": TEXT_DOCS, "_source": [f.source_path or f.name for f in batch], "track_total_hits": False, **(
+            {"sort": [{dated.agg_field or dated.name: {"order": "desc", "unmapped_type": "date"}}]} if dated is not None else {}), "timeout": f"{int(settings.get('learn.request_timeout'))}s"})
+        hits = (res.get("hits") or {}).get("hits") or []
+        aggs = conn.transport.search(index, {"size": 0, "terminate_after": int(settings.get("learn.sample_docs")), "aggs": {
+            "_seen": {"filter": {"match_all": {}}}, **{f"n:{f.name}": {"filter": {"exists": {"field": f.name}}} for f in batch}}}).get("aggregations") or {}
+        seen = (aggs.get("_seen") or {}).get("doc_count") or 0
+        for f in batch:
+            said = [str(v).strip() for h in hits for v in _inside(h.get("_source") or {}, f.source_path or f.name)]
+            said = [v for v in said if v]
+            values, have = Counter(said), (aggs.get(f"n:{f.name}") or {}).get("doc_count")
+            st = fstats[f.name] = {"type": f.os_type, "text": "free", "sampled": len(hits)}
+            if have is not None and seen and (have or not said):
+                st["filled_pct"] = round(100.0 * have / seen, 1) or (0.1 if have else 0.0)
+            if said and len(values) <= TEXT_FEW and len(said) >= 3 * len(values) and max(map(len, values)) <= TEXT_LONG:
+                st.update(text="few", cardinality=len(values), values=sorted(values), top=[[k, n] for k, n in values.most_common(12)])
+
+
+def _latest(conn: Any, index: str, small: list[Any], fstats: dict[str, dict[str, Any]], info: dict[str, Any], dated: Any, per_request: int) -> None:
+    """(0.22.0) The values that the latest records have, all of them read: the sample is the first records of each shard, and a state that no record of that morning had was "no value of this
+    field" for the chat. Only the fields of a few values, over the last days, two million records at most."""
+    few = [f for f in small if (fstats[f.name].get("cardinality") or 0) <= roles.FEW]
+    if dated is None or not few or (info.get("docs") or 0) <= (info.get("sampled_docs") or 0):
+        return
+    field = dated.agg_field or dated.name
+    ends = conn.transport.search(index, {"size": 0, "aggs": {"lo": {"min": {"field": field}}, "hi": {"max": {"field": field}}, "days": {"range": {"field": field, "ranges": [{"to": "now+1d"}]}, "aggs": {
+        "hi": {"max": {"field": field}}}}}}).get("aggregations") or {}
+    lo, hi = (ends.get("lo") or {}).get("value"), (next(iter((ends.get("days") or {}).get("buckets") or []), {}).get("hi") or {}).get("value") or (ends.get("hi") or {}).get("value")
+    if lo is None or hi is None or hi <= lo:
+        return
+    since = max(lo, hi - 7 * 86_400_000, hi - (hi - lo) * RECENT_DOCS / max(1, info["docs"]))
+    for i in range(0, len(few), per_request):
+        batch = few[i:i + per_request]
+        res = conn.transport.search(index, {"size": 0, "track_total_hits": False, "timeout": f"{int(settings.get('learn.request_timeout'))}s",
+                                            "query": {"range": {field: {"gte": int(since), "lte": int(hi), "format": "epoch_millis"}}},
+                                            "aggs": {f"t:{f.name}": {"terms": {"field": f.agg_field, "size": VALUES_KEPT}} for f in batch}})
+        for f in batch:
+            buckets = ((res.get("aggregations") or {}).get(f"t:{f.name}") or {}).get("buckets") or []
+            st = fstats[f.name]
+            every = sorted({*(st.get("values") or []), *(str(b["key"]) for b in buckets)})[:VALUES_KEPT]
+            if len(every) > len(st.get("values") or []):
+                st["values"], st["cardinality"] = every, max(len(every), st.get("cardinality") or 0)
+            if buckets:
+                st["top"] = [[str(b["key"]), b["doc_count"]] for b in buckets[:12]]
 
 
 def learn_indices(run: Run, source: Source, database: Any, deadline: float, progress: Any = None,
@@ -288,6 +425,7 @@ def learn_indices(run: Run, source: Source, database: Any, deadline: float, prog
             objects = {n: n for n in names}
         known = {o.name: o for o in db.session.query(KObject).filter_by(source_id=source.id, kind="index")}
         said: dict[str, dict[str, Any]] = {}
+        votes = times_of_the_team()                    # (0.22.0) by which date the team's panels read each index
         if settings.get("learn.one_table_each"):       # names of the same documents: one table (0.9.5)
             try:
                 objects, said = one_table_each(conn, objects, families, {n for n, o in known.items() if o.gone_at is None},
@@ -315,7 +453,7 @@ def learn_indices(run: Run, source: Source, database: Any, deadline: float, prog
             index = objects[obj_name]
             old = known.get(obj_name)
             out["indices"] += 1
-            if time.time() >= deadline or not due(obj_name, old.stats if old is not None else None, every, today):
+            if time.time() >= deadline or not (due(obj_name, old.stats if old is not None else None, every, today) or (old.stats or {}).get("profiled_on") and (old.stats or {}).get("facts") != FACTS):
                 if time.time() >= deadline:
                     out["complete"] = False
                 keep_fields(obj_name)
@@ -343,7 +481,7 @@ def learn_indices(run: Run, source: Source, database: Any, deadline: float, prog
                     st = _part_times(conn, _said(dict(old.stats or {}), said.get(obj_name)), None)
                     if st != (old.stats or {}):
                         old.stats = st
-                    dataset_time_now(old, source, database.id, (index, obj_name))
+                    dataset_time_now(old, source, database.id, (index, obj_name), votes)
                     out["not_due"] += 1
                 db.session.commit()
                 continue
@@ -359,7 +497,7 @@ def learn_indices(run: Run, source: Source, database: Any, deadline: float, prog
             if info is None:
                 keep_fields(obj_name)
                 continue
-            prefer_dataset_time(info, fstats, database.id, (index, obj_name))
+            prefer_dataset_time(info, fstats, database.id, (index, obj_name), votes)
             info.update(_family_info(obj_name, families, index))
             # how much and since when, exactly: the whole family's (its fields are its latest index's); and for any
             # table, the sample (the first documents of each shard) ends before the latest document (0.9.5: a data

@@ -200,7 +200,7 @@ def index_names(source_id: int, database: Any, progress: Any, deadline: float) -
     """Every index (one per family: logs-2026.12.* is one) and its fields with their types, from the mappings: one light
     request per index. The ones never read first; the time over, the rest at the next run."""
     from supagent.knowledge.containers import one_table_each
-    from supagent.knowledge.learn_indices import _dataset_tables, _family_info, _field_facts, _said, computed_text, group_indices, time_of, times_told
+    from supagent.knowledge.learn_indices import _dataset_tables, _family_info, _field_facts, _said, computed_text, group_indices, time_of, times_of_the_team, times_told, votes_for
     from supagent.knowledge.store import matches
     from supagent.knowledge.throttle import Proxy, SourceStopped, Throttle
     from supagent.sources import _connection
@@ -224,7 +224,7 @@ def index_names(source_id: int, database: Any, progress: Any, deadline: float) -
                 raise
             except Exception as ex:  # pylint: disable=broad-except   (each name a table)
                 log.warning("supagent learn: one table each: %s", ex)
-        told = times_told(database.id)
+        told, votes = times_told(database.id), times_of_the_team()
         rows: dict[tuple[str, str], dict[str, Any]] = {}
         fields: dict[tuple[str, str], dict[str, Any]] = {}
         read: set[str] = set()
@@ -257,10 +257,10 @@ def index_names(source_id: int, database: Any, progress: Any, deadline: float) -
                     continue
                 if f.virtual:
                     fields[(name, f.name)] = _field_facts(f.sql_type.lower(), {"computed": computed_text(f)})
-                elif f.agg_field:
+                elif f.agg_field or getattr(f, "is_text", False):                 # (0.22.0) (a text without a keyword is a field too: it can be shown, and filtered by)
                     fields[(name, f.name)] = {"data_type": f.os_type, "stats": {}}
             stats["fields_on"] = today
-            time_of(stats, [f.name for f in meta.fields.values() if f.is_date and not f.virtual], told.get(name) or told.get(objects[name]))
+            time_of(stats, [f.name for f in meta.fields.values() if f.is_date and not f.virtual], told.get(name) or told.get(objects[name]), votes_for(votes, name, objects[name]))
         res = write_names(source_id, "index", rows, bool(rows))
         for name in read:                               # when its fields were read, its family's latest index
             if name in known:
@@ -303,25 +303,28 @@ def on_dashboards(kind: str) -> dict[str, int]:
     return out
 
 
-OTHERS = {"metric": 300, "index": 20}      # read in detail each time beside what is always read: the names never read first, a big source is known little by little
+LEAST_OTHERS = {"metric": 100, "index": 60}                    # (0.22.0) and so many of them at least: with 20 indices on the dashboards, no other one was ever read, and the chat knew the names of their fields but no value
+OTHERS = {"metric": 300, "index": 100}      # read in detail each time beside what is always read: the names never read first, a big source is known little by little
 
 
 def to_detail(source_id: int, kind: str) -> tuple[list[str], int]:
     """(0.19.0) (the names whose labels, fields and values are read, how many of them are always read): what the dashboards show, the metrics of the ready
     figures (the CPU of a server is asked whether a dashboard shows it or not), what the team routed or confirmed. Then some of the others."""
+    from supagent.knowledge.learn_indices import FACTS
     from supagent.light import resources, routing
     from supagent.light.finder import ITSELF
 
     shown, everybody = on_dashboards(kind), resources.all_metrics() if kind == "metric" else frozenset()
     routed = {r.name.lower() for r in routing.current()[1] if r.kind == kind}
     first, others = [], []
-    for name, sure, read in db.session.query(KObject.name, KObject.verified, KObject.stats["profiled_on"].as_string()).filter(
+    for name, sure, read, facts in db.session.query(KObject.name, KObject.verified, KObject.stats["profiled_on"].as_string(), KObject.stats["facts"].as_string()).filter(
             KObject.source_id == source_id, KObject.kind == kind, KObject.gone_at.is_(None)).yield_per(5000):
         if name.lower() in shown or name in everybody or sure or name.lower() in routed:
             first.append((-shown.get(name.lower(), 0), name))
         else:
+            read = "" if kind == "index" and str(facts) != str(FACTS) else read      # (0.22.0) (by an older version: what its fields are was not looked at)
             others.append((kind == "metric" and bool(ITSELF.match(name)), read or "", name))
-    others = sorted(others)[:max(0, OTHERS[kind] - len(first))]
+    others = sorted(others)[:max(LEAST_OTHERS[kind], OTHERS[kind] - len(first))]
     return [n for _k, n in sorted(first)] + [x[-1] for x in others], len(first)
 
 

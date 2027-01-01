@@ -170,9 +170,15 @@ def list_breaks(text: str) -> str:
             elif re.match(r" {0,3}(?:[-*+]|1\.)\s+\S", line):
                 if not in_list and out and out[-1].strip():
                     out.append("")
+                elif in_list and re.match(r" {2,3}\S", line):  # (0.21.0) a list in a list is written with two spaces, and this library wants four
+                    line = "    " + line.lstrip()
                 in_list = True
+            line = "`".join(x if n % 2 else _A_STAR.sub(lambda m: m.group().replace("*", "\\*"), x) for n, x in enumerate(line.split("`")))
         out.append(line)
     return "\n".join(out)
+
+
+_A_STAR = re.compile(r"(?:(?<!\*)\*)?(?:[\w.]*-)+\*(?=\*\*(?!\*)|[^*\w]|$)")      # (0.21.0) srv-lon-*, *-lon-*: names, whose star is no italic
 
 
 def parse_markdown(text: str) -> list[Any]:

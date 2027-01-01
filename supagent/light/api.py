@@ -112,7 +112,8 @@ class Tool:
 STATUS = """The answer ends with its status: answered; partly (its notes say what is missing: say it too); unclear (several things match: call again with one of the questions of "choices", or ask the \
 person); no_data (the right source, nothing in this period); not_found (nothing here says it: ask once in other words, never guess a figure); not_allowed (the user of this caller may not query the source that has it: say it, \
 other words change nothing); refused (it only reads: nothing is created, changed or deleted); unavailable (a source or the LLM did not answer: try again in a \
-minute). "next" gives questions that go with this answer (related figures, why, by whom), ready to be asked as they are."""
+minute). "next" gives questions that go with this answer (related figures, why, by whom), ready to be asked as they are. In the data, "limited_to" is what every figure was limited to, and "not_limited_to" \
+what was asked and could not be applied: say it."""
 
 
 def status_of(agent: Any) -> str:
@@ -124,12 +125,34 @@ def status_of(agent: Any) -> str:
         return "unclear"
     if not some:
         return "unavailable" if agent._silent else "not_found" if agent._found_nothing or agent._unheard else "answered"      # pylint: disable=protected-access   (what is there, what I can do: no figure)
-    known = [r for r in some if r.state != "unknown" or r.zero or r.status == "quiet"]
+    figure = agent.target is not None and not agent.target.cards      # (a panel that is empty as usual says that nothing happened)
+    known = [r for r in some if (r.state != "unknown" or r.zero or r.status == "quiet") and not (
+        not r.lines and not r.every and not r.zero and (r.status == "stale" or figure and r.status == "quiet" and not r.blank))]      # (0.21.0) (its records stop before this period, or there never were any: no figure)
     if not known:
-        return "no_data" if all(r.status in ("empty", "stale") for r in some) else "unavailable"
+        return "no_data" if all(r.status in ("empty", "stale", "quiet") for r in some) else "unavailable"
     if agent.target is not None and agent.target.cards:         # (a panel that has nothing for this server is no figure that is missing)
         some = [r for r in some if r in known or r.status != "empty"]
     return "partly" if len(known) < len(some) or agent.partly or agent._silent else "answered"
+
+
+def limits(agent: Any) -> dict[str, str]:
+    """(0.21.0) The conditions that every figure of the answer was read with, as they were applied: {"STATUS": "FAILED", "node": "srv-3"}. One that only some of them have is in their titles."""
+    from supagent.light.measures import told_of
+
+    if agent.target is None:
+        return {}
+    every = [r.limits for r in agent.readings if r.limits is not None]
+    if not every:
+        return dict(agent.target.where)
+    out: dict[str, str] = {}
+    for c in every[0]:
+        if all(c in some for some in every[1:]):
+            said = told_of([c]).removeprefix(f"{c[0]} ").removeprefix("= ")
+            out[c[0]] = f"{out[c[0]]} and {said}" if c[0] in out else said
+    return out
+
+
+_OF_ALL = ("documents", "all", "total", "")                  # (0.21.0) the line of a figure that is not split: a program reads the name of the figure in its place
 
 
 def ask(username: str, question: str) -> dict[str, Any]:
@@ -147,10 +170,11 @@ def ask(username: str, question: str) -> dict[str, Any]:
         pass
     elif plan is not None and w is not None:                    # (0.18.0) several figures, two dates, a computation: each row says which
         rows = several.rows(agent.readings, plan, w, ROWS)
-    for r in agent.readings if plan is None else ():
+    asked_ = [str((m[2] or {}).get("called") or "") for m in agent.target.measures] if agent.target is not None and len(agent.target.measures) == len(agent.readings) else []
+    for n, r in enumerate(agent.readings if plan is None else ()):
         for x in r.lines[:ROWS - len(rows)]:
             rows.append({k: v for k, v in {
-                "of": r.title, "name": x.name, "value": x.value, "unit": r.unit, "shown": say.fig(x.value, r.unit, False), "usual": x.usual, "change_percent": x.change,
+                "of": r.title, "name": asked_[n] if asked_ and asked_[n] and x.name in _OF_ALL else x.name, "value": x.value, "unit": r.unit, "shown": say.fig(x.value, r.unit, False), "usual": x.usual, "change_percent": x.change,
                 "unusual": say._odd(x), "peak": x.peak, "peak_at": x.peak_at, "last": x.last}.items() if v not in (None, "")})
     target = agent.target
     asks = plan.asks if plan is not None else ""
@@ -161,10 +185,11 @@ def ask(username: str, question: str) -> dict[str, Any]:
     text = own.cut(text, TEXT - len(end)) + end
     return {"text": text, "data": {
         "status": status, **nexts, **({"asks": asks or "records", "table": {"title": table.get("title", ""), "columns": table["columns"], "rows": table["rows"][:ROWS]}} if table and table.get("rows") else {}),
-        "sources": routing.sources_of(target) if target is not None else [], "limited_to": dict(target.where) if target is not None else {},
+        "sources": routing.sources_of(target) if target is not None else [], "limited_to": limits(agent),
+        **({"not_limited_to": no} if (no := list(dict.fromkeys(x for r in agent.readings for x in r.unheld))) else {}),
         "period": {"said": w.label, "from": w.start.isoformat(), "to": w.end.isoformat()} if w is not None else {}, "rows": rows,
         "notes": agent.notes,
-        "not_read": [f"{r.title}: {r.reason or r.status}" for r in agent.readings if r.state == "unknown"][:20],
+        "not_read": [f"{r.title}: {r.reason or r.status}" for r in agent.readings if r.state == "unknown" or r.status == "stale" and not r.lines][:20],
         "decided_by": agent.route.get("by", "code") if target is not None else "", "why": agent.route.get("said", ""), "llm_calls": agent.calls, "seconds": round(time.monotonic() - began, 1)}}
 
 
@@ -196,7 +221,7 @@ def _can_ask(username: str) -> str:
     out = ["Answers a question about this platform with figures, each compared with its usual value: technical metrics (Prometheus), records and logs (OpenSearch), dashboards. "
            "It finds the source by itself: say what you want to know, not where it is. One whole question in plain words, English or French: the thing, the measure, the period. "
            "Two dates, several figures or several things are compared in one question: do not split it. A short or unclear one is passed as it is. "
-           "Nothing is remembered between two calls. Examples: \"CPU usage of srv-1 yesterday\", \"how is srv-1?\", \"failed jobs by application today compared with last Thursday\". "
+           "Nothing is remembered between two calls. A server is found with or without its domain and its port, and several with a star or a regular expression (srv-par-*, srv-par-0[1-3]). Examples: \"CPU usage of srv-1 yesterday\", \"how is srv-1?\", \"failed jobs by application today compared with last Thursday\". "
            "Also: what went wrong or what changed (with no source named), since when, the last time, which ones are missing or failed several times, why, when a disk is full, which metrics there are. " + STATUS]
     engines = {s.id: s.backend for s in db.session.query(Source) if s.id in viewer.sources}
     n = dict(db.session.query(KObject.kind, db.func.count()).filter(KObject.source_id.in_(engines), KObject.gone_at.is_(None), KObject.kind.in_(("metric", "index"))).group_by(KObject.kind).all()) if engines else {}

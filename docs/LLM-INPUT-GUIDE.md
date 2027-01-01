@@ -186,7 +186,7 @@ Rules:
 | Describing every metric with an LLM | a learning that never ends |
 | Hiding what failed | one missing panel, and nobody trusts the rest |
 
-## 9. Measured in the lab with supagent 0.19.0 to 0.20.1
+## 9. Measured in the lab with supagent 0.19.0 to 0.22.0
 
 A local model of 35 billion parameters without a fast GPU, shared with other programs; 31 indices, 28 metrics, 34 dashboards; nothing taught, nothing remembered from before.
 
@@ -202,6 +202,7 @@ A local model of 35 billion parameters without a fast GPU, shared with other pro
 | 69 other questions, on a platform with 16 dashboards titled like questions; asked once to 0.19.1 and to a first build of 0.20.0, read the same way | right: 27 with 0.19.1, **35 with 0.20.0**; wrong without a word: 24 and **16**; limit said: 18 and 18 |
 | 26 more, on limits, meanings said in the chat and follow-ups; that build of 0.20.0 and the next one | right: 10 and **13**; wrong without a word: **7 and 7**; limit said: 9 and 6 |
 | 38 messages (24 conversations) on fields that are explained, conditions on a field, the CPU of one server, details of errors; 0.20.0 and 0.20.1 | right: 14 and **33**; wrong without a word: 13 and **3**; limit said: 11 and 2 |
+| 36 questions and conversations on servers whose names are written in several ways, on jobs, transfers and incidents; 0.20.1 and a build of 0.21.0 | right: 8 and **23**; right figures with a part missing or a wrong remark: 3 and 4; limit said: 17 and 4; wrong without a word: 8 and **5** |
 
 The sets never seen before are the honest number: what is measured on the questions used to build a tool is always better. Of the 18 other answers of the last set, 8 were partly right, 4 were read another way that the
 answer shows, and **6 gave a wrong figure without a word**: a peak judged by its average, one bad night taken for a trend, a condition that was lost. What caused these six was corrected afterwards, and the set was not asked
@@ -217,6 +218,13 @@ the program and read the answers, without knowing the version. Four corrections 
 
 **0.20.1**: this set is only on what a team had reported, so its 33 of 38 is no measure of every question. What made the difference was not the prompt, which did not change: what is typed on a field is applied by the program and not left to the LLM, a condition that is refused loses nothing else, and an
 empty reading is followed by another place. The name of a field is no word of the question: *by ERROR_CATEGORY* made the program, and the LLM, count the errors only. Four corrections came after this set and no exam measured them.
+
+**0.21.0**: again not the prompt. The name of a server is matched by the program with one rule (short, whole, with a port, in capitals, a group), before the LLM sees the question: an LLM that copies *srv-3* into a condition has no way to know that this index writes *SRV-3.EXAMPLE.COM*. A figure that the LLM adds, and that covers less of the
+question than another one, is left out. And when nothing settles which metric is meant, the program asks, with whole questions as choices: that costs no LLM call. The set was asked to a build of 0.21.0; the corrections that came after it are listed in `CHANGES.md`, and no exam measured them.
+
+**0.22.0**: with many fields, the name alone misleads. The LLM now reads, beside each field, what it holds, found from its type and its values (*STATUS_INFO: how it ended or is going: OK, KO, RUNNING*; *EXIT_CODE: a code: 0, 1, 2, 137*; *POSITION_LABEL: a label of days: D-1, D-2*;
+*NOTE: a free text: to show, not to split by*), and not a list of names. A field that few records have says so, and comes last. The program then checks the form: "errors" become the state that says a failure, a value goes to the field that the records have, the date is the one that was learned.
+Measured on an index of 315 fields and its neighbours, with two sealed sets of 36 questions, each asked once: 7, 9 and 17 right with 0.20.1, 0.21.0 and a first build of 0.22.0; then 9, 11 and 23 with the next build (wrong without a word: 11, 9 and 6). The corrections that came after the second set are listed in `CHANGES.md`, and no exam measured them.
 
 So read the line *Source* of an answer before you act on it: it says what was counted, where, over which period. These are lab figures on lab data: measure yours with your own 25
 questions, and teach the words that come out wrong.

@@ -25,7 +25,7 @@ class Nodes:
         self.asked.append(expr)
         base = next(v for k, v in USE.items() if k in expr)
         want = re.search(r'node=~?"([^"]+)"', expr)
-        some = [n for n in NODES if want is None or n in want.group(1).replace("\\", "").split("|")]
+        some = [n for n in NODES if want is None or re.fullmatch(want.group(1).replace("\\\\", "\\"), n)]
         split = [x.strip() for x in m.group(1).split(",")] if (m := re.search(r"by \(([^)]+)\)", expr)) else []
         if "node" in split:
             return [NS(labels={"node": n}, points=[(ms, base + .05 * NODES.index(n))]) for n in some]
@@ -149,7 +149,7 @@ def test_a_figure_of_a_server_is_asked_to_the_metrics(servers, monkeypatch, q, h
     answer, trace, agent = _ask(monkeypatch, q, quiet())
     assert has in answer and "srv-00" in answer, answer
     assert "read_metric" in steps(trace) and "read_dashboard" not in steps(trace) and agent.calls == 0
-    assert any(metric in e and 'node="srv-00' in e for e in servers.prom.asked)
+    assert any(metric in e and 'node=~"(?i:srv' in e for e in servers.prom.asked)
 
 
 def test_the_disks_of_one_server_are_told_apart_and_the_free_space_is_what_is_left(servers, monkeypatch):

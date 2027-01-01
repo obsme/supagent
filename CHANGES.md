@@ -1,5 +1,142 @@
 # Changes
 
+## 0.22.0 — 2027-01-01
+
+**The learning says what each field holds and by which date each index is read; the chat uses it, reads the index that you name, and explains an empty answer.** Same tables (v24), same settings: install the wheel on every host, `superset supagent init` once, restart, then *Learn now* once. 0.21.0 was not published on its own: its changes, below, are in this version.
+
+**The fields of an index**
+
+* **What a field is comes from its type and its values**, not from its name alone: a state (*how it ended or is going: OK, KO, RUNNING*), a cause (*what went wrong: MEMORY, NETWORK*), how serious it is (*SEVERITY*, *PRIORITY*), a category, a code written as a number, a measure with its unit and its range, a free text, a label of days, an identifier, the time of the records, a date to come. With
+  how many records have it, when they are few. It is written in the *Data dictionary*, in the answers to programs (`describe`), and it is what the LLM reads: not a list of names.
+* **A text without keyword is learned too**: it was not known at all. A few short values that come again are a category; else it is a text to show. No text of a record is kept.
+* **The values of the last days are learned**, not only those of the first records of each index: a state that no record of that sample had was "no value of this field".
+* **Indices that are on no dashboard are learned in turn**, 60 of them at least each time. With many indices on the dashboards, no other one was ever read in detail.
+
+**The date of an index**
+
+* `@timestamp`, `@timestamp_date`, a trade time, a creation date: the learning takes what the catalog says, then the date that the charts of your team use for this index, then the one of its dataset, then the date that nearly every record has, that is not to come and that has hours. The page of the index says which one and why. A chart and a figure of the chat are read by the same date.
+* The page of an index in the *Data dictionary* says which one is used and why: *Dated by @timestamp_date (said in the catalog)*. The answer says it in *Source*, when it is not the plain timestamp: *today (00:00 to 15:00), dated by created_on*.
+* **The word of the question says which date**: *notices closed this week* counts by the date when they were closed, *opened yesterday* by the one when they were opened, when the index has such a date. It was "not limited to closed", or a line for each second of that date.
+* **When the data stop before now**, *last 24 hours* are the 24 hours before the last record, as before; *Source* now gives these dates too.
+
+**What the question points at**
+
+* **An index that is named is the only one read**: *only on the job_events index*, *in the job-events\* index*, *dans l'index job_events*, with any sign between its words. Its name is no longer looked for among the values of the data. Two indices whose names differ by a sign: the one that is typed; when it has ended, the answer offers the other one, by one click.
+* Between two copies of an index, the one that has records in the period is read.
+* **A chart can be the example**: *like the chart Status Distribution*, or *see this chart: ...* after an empty answer. Its index, its conditions and its split are used for your question, and the answer says it first.
+* **What is inside an index**: *what's in the deals index?*, *which fields does job_events have?*, *que contient l'index deals ?* give its records, its date, what each field holds, and questions to ask. It was the list of all the exporters. *What values can status_info take?* gives those of that field, and of no other.
+* **Indices that have fields with the same names.** A value (a server, an application, a state) was known of the first index that has it in a field of this name, and of no other: with EXEC_HOST or APPLICATION in several indices, the chat went to the wrong one. It is now known of each index, up to 12 for one database.
+* **A server, in an index with a host for each step of each job**: *cpu of srv-lon-00\**, *runs of srv-1, srv-2* look at the field that nearly every record has, and all the servers of a question are one kind of thing. The CPU of every server was given, or only the first two servers were kept.
+* **An index that many applications write** has fields with the name of each one (`ORCHID_STEPS.load.duration`, `TULIPS_STEPS.load.duration`, by hundreds). Asked of ORCHID, those of the others are left out of what the LLM reads and of what the chat asks back. *Average duration of ORCHID by step* gives one figure for each step, up to 12, when each step has a field of its own.
+* A value that several fields hold is of the field that the records have: an application was looked for in a field that one record in three hundred has, beside APPLICATION.
+
+* **A field can be asked by itself**: *where is STATUS_INFO?* gives the indices that have it and what it holds in each; *what statuses exist?*, *the deals index, which desks are there?* give the values.
+* **Names of several words** (*night batch*, *back office*) are looked up whole. **A name with a slip** is read as the nearest known one, and the answer says so: *Read as: orchd = ORCHID*. **A name that nobody here has** is said (*Not limited to "zephyr"*); the figures of all the others were given without a word.
+
+**What went wrong**
+
+* *Errors* are the records whose state says it (KO, FAILED); without such a state, those whose cause has a value. *Errors by category* counted every record, first those with an empty category.
+* A failure is one under another word: *failed runs* reads the index of the runs, FAILED there, also when another index says KO.
+* *Failures per queue* reads the index that has both, also when metrics of queues have a nearer name. *X failed today, why?* looks at the failures of X; it looked at all its records.
+* *Show me the descriptions*: the texts are listed, one line for each record; when few records have one, only those (the last ten lines were often ten empty ones).
+* *What kinds of failures?* are split by their cause, not by their state. *In the red*, *en rouge* mean failed.
+* A question can be split by a code (*by exit code*, *by priority*) and by a text without keyword when it has at most 20,000 records in the period; above that, the answer says why it is not read and what to ask.
+
+**When nothing is found**
+
+* If nobody typed the condition, the chat looks at what the field holds now: another word for a failure is read in its place and the answer says so; else the values that are there are given with their counts; or it says that there is no record at all. It was a bare "No data", also for a split.
+* **A comparison that is too slow no longer loses the figure**: after 12 seconds more, the figure of the period is given, with *not compared with the usual*. It was "its server did not answer in time".
+* *The last hour*, asked again later in the same chat, ends now, not at the time of the first question.
+* **"Nothing unusual" is no longer said of a server whose figures are in a database that you may not query**: the missing right is said first, with the name of the database.
+* **A correction keeps the figure**: *no, only SHOP*, *no, by host*, *non, par serveur*. "No" was read as what is asked.
+* *By team and severity*: one split at a time, and the answer says how to ask for the other one; it was lost without a word. *Ever* and *of all time* read the last 92 days, the most that is read, and the answer says it; it was the last 24 hours.
+* "Without X, which could not be applied" is no longer said when X was applied, and its reason is in plain words, in the language of the question.
+
+**The answer is what is asked**
+
+* *How many jobs had errors?* gives the number; a line for each job came, without the total. *Notices by severity, how many critical?* gives every severity; only the critical ones were left.
+* When the chat adds a split that nobody typed, the title of the table says the total: *Failed jobs by application, last 24 hours (**36** in all)*.
+* *Memory used by the jobs* is the field of the jobs that says it, in GiB; it was the memory of the servers. A unit is read behind a type ending (`MEMORY_USED_BYTES_l`).
+* *No, by host*, when nothing was asked before: the chat asks what to show, with three examples to click. It took one metric among thousands.
+
+**What the last exam showed, corrected after it**
+
+* **The period that is written is the one that was read.** When the last record of an index is 57 minutes old, the 24 hours before that record are counted: *Source* says it now, always; under an hour it was not said.
+* *Exit codes list* gives the numbers of a code (`EXIT_CODE`: 0, 1, 2, 137). *What values can STATUS_INFO take?* says them for every index that has the field, one line for those that hold the same; only four indices were shown.
+* *Any errors of X?*, then *what about the business-day label D-1?*: the errors of X with this label. It was every record of D-1, of all the applications.
+* *Notices opened or closed this week* is two figures, each by its own date, of one index. *Average duration and biggest memory user*: the average of all, and the users by memory; the average was split by user.
+* An index that is named and was not read is said: *same for the deals* gave the batch again, without a word about the deals. An index that exists is never said to be missing.
+* **A split that the source does not have is said, before the figures**, when its figures are given: *deals by host*, and the deals have no host: *By host: … has no field for it, so it is split by desk*, or the total and what it can be split by. It was split by something else without a word. When a field may be the one that you mean, this is not said. Some questions of this kind still get no figure: *nothing says it*.
+* *Notices closed this week* reads the index of that name by its closing date, not another index that has a state CLOSED.
+* A dashboard panel whose data have a day and no hour is kept for ten minutes for all the processes of Superset; each one read it again.
+
+Measured (the lab, 2027-01-01): 5,714 unit tests passed, none failed, 97.0 % of the lines and 92.0 % of the branches; 30 more for the MCP server, 24 in a browser. Two exams of 36 questions that nobody here had read, asked once to each version on practice indices (the jobs index has 315 fields): right 7 with 0.20.1, 9 with 0.21.0 and 17 with 0.22.0 in the first; 9, 11 and 23 in the second, where 0.22.0 was wrong without a word 6 times (11 with 0.20.1, 9 with 0.21.0). The corrections made after the second exam were tested one by one, not by a new exam. 260 earlier questions, read again with the same answers of the LLM: 228 the same as 0.21.0, no error; the 32 others were read one by one: other words, a date or a total that is now said, and 5 follow-ups without a recorded answer of the LLM, which could not be compared.
+
+## 0.21.0 — 2026-12-29
+
+**A server is found however its name is written, a question that can mean several things is asked back, and an answer holds only what was asked.** Same tables (v24), same settings: install the wheel on every host, `superset supagent init` once, restart.
+
+**The name of a server**
+
+* **One rule everywhere**: *srv-3*, *SRV-3*, *srv-3:9100* and *srv-3.example.com* are one server: in the chat, in the metrics, in the indices, in the panels of the dashboards, in the map and for programs. When two sources write it in two ways, one line has both figures.
+* **A regular expression**: *cpu of srv-(lon|par)-00[1-3]*, *srv-lon-\d+*, *srv-1|srv-2*, *instance=~"srv-lon-.\*"*, with or without the domain, in every question; a pool or a job too (*POOL_0[1-3]*). The signs `.*`, `\d`, `[1-3]`, `(a|b)` and `|` are read. It becomes the names that it matches, up to 100, in the sources that you may query. No name is written so, more
+  than 100 are, or the form is another one: the answer says it, never the figures of all of them.
+* **Several servers at once**: *cpu of srv-lon-\**, *srv-lon-00\**, *all srv-lon*, *the lon servers*, *the servers in London*, *srv-1, srv-2 and srv-3*. One line for each server. The places come from the names of your servers: nothing to configure. A word that is measured stays a measure: *server load* is the load, also when a server is called load-1.
+* **Two machines with one short name** (*app-1.paris.example.com*, *app-1.london.example.com*): the chat asks which one. *Both* gives both.
+* *Is srv-3 up?*, *are srv-1 and srv-2 up?* say whether they answer, and which one does not. If nothing measures that, the answer says so and gives what is measured there.
+* **The servers of an application**: *the cpu of SHOP*, when no CPU metric knows SHOP and the map knows its servers.
+* **One table for several figures**: *cpu, memory and disks of srv-lon-\*, any down?* gives one line for each server and one column for each figure, and first the servers that are down now. Until now a fourth figure was left out without a word.
+
+**A question that is not clear**
+
+* **The chat asks which metric, which dataset or which field**, only when neither the words, nor what the team taught, nor the conversation settles it. Two to four choices, each one a whole question. Answer *2*, *the second one*, or a word of it. The choice is remembered for the next time, for the people who may read that source.
+* A word alone (*the queue?*, *transfers?*) gives the figures that can be asked of it.
+* *What metrics on servers?*, *which error categories?*, *tu sais quoi sur les transferts ?*: what there is, with its values, and what can be asked.
+* **A correction is read as one**: *no, last week*, *I mean the transfers, not the jobs*, *sorry, the transfers, not the jobs*, *non la semaine dernière*, with or without the comma. The rest of the question before (its day, its server) stays.
+
+**Only what was asked**
+
+* **Fixed: a second column that nobody asked for.** The LLM gave one figure for each source that it saw: *failed transfers by application* had a column of failed jobs, and a question on one application had one that counted all of them (*batch jobs*). A figure that says less of the question than another one is left out.
+* **"The CPU of the servers where the most jobs failed"**, *incidents of the applications that fail the most*: both figures side by side. The two sources must have the same names; when they have none in common, the answer says so, and does not let you compare a figure with 0.
+* *Transfers and runs of SHOP*: each part is read in a source that has SHOP.
+* A server or a value that the LLM invented is not a condition.
+* **Jobs and CPU of the same servers**: *failed jobs and memory of srv-lon-\** reads OpenSearch and Prometheus, and both figures are of these servers. The names that the LLM forgets are put back.
+* A comparison that has 60 hours shows the last 24, and says so.
+* *The exports of SHOP time out, what is the memory like?*: when a figure is of everything beside one that is of SHOP only, the answer says it.
+* *The disk / of srv-3*, then *and /data?*: the other disk. It gave the first one again.
+
+**For programs** (`/ask`, the MCP server)
+
+* **`limited_to` and `not_limited_to`**: the conditions that were applied to every figure, and those that could not be. A program sees at once that *for SHOP* was lost.
+* `unclear` comes with `choices`: whole questions, each one gives an answer when it is asked alone. One period, written the same way everywhere.
+* The names of the figures are those of the question, no more *documents*.
+* *Is srv-3 up?* names the missing right to a person who may not query Prometheus: it was answered from a dashboard on other servers.
+* A person without any right on the data gets `not_allowed` for a word alone too (it was *not found*); a figure that is only in a database that they may not query is said, with the name of the database, also when two figures are asked at once.
+* `mcp-server/`: the descriptions of the tools and the README say all of this. Copy `server.py`; the old one works too.
+
+Measured (the lab, 2026-12-29): 5,409 unit tests passed, none failed, 97.0 % of the lines and 91.9 % of the branches; 30 more for the MCP server, 22 in a browser. 260 earlier questions, read again with the same answers of the LLM: 247 the same as 0.20.1; the 13 others were read one by one: 11 have other words, a better answer, or two figures where one word has two meanings; 2 follow-ups have no recorded answer of the LLM and could not be compared.
+
+**36 questions and conversations written by another model, on servers, their names, jobs, transfers and incidents, on a platform where the names of the servers are written in several ways. Asked once to 0.20.1 and to a build of 0.21.0, before the corrections below, without any memory of earlier questions:**
+
+| | 0.20.1 | 0.21.0 (that build) |
+|---|---|---|
+| Right | 8 | **23** |
+| Right figures, with a part missing or a wrong remark | 3 | **4** |
+| Not answered, or in part, and it says so | 17 | **4** |
+| Wrong without a word | 8 | **5** |
+| Half of the answers in | 14.6 s | **7.7 s** |
+
+* What these figures do not say: the set is mostly on servers and their names, where 0.20.1 was weak, not on every question. The person who wrote the program read the answers; the versions were mixed and the scores were closed before the key was opened, but the sentences often give the version away. Two questions are close to
+  practice ones: without them, 21 right of 34 (8 before).
+* **Corrections came after this set, and it was not asked again**: *and /data on srv-3?* gave the first disk again; a corrected question lost its day; *any down?* was left out after three other figures, three times; the memory of all the servers stood beside the errors of one job without a word; *cpu and memory of srv-lon-\** gave one
+  average for all of them. The regular expressions other than *srv-lon-.\**, lists of more than six names (only six were read), the star after a digit, *are srv-1 and srv-2 up?* (it spoke of the first one only), the mixed questions on the same servers, the single table for several figures, the servers that are down said first, and the rights for several figures at once came after it too. Each was asked again by itself and is right; the 260 earlier questions were read again after them.
+* 45 practice questions, with the right figures taken straight from Prometheus and OpenSearch, on this version: 42 right, among them 12 of the 13 on regular expressions, groups, lists and mixed questions; two read a vague question in one of its two senses, one is the first of the list below. The LLM server restarted during this run: the two questions it cut were asked again.
+* Several programs at the same moment were not measured again: that part did not change since 0.20.1.
+
+**Not good yet**: *total runs yesterday of srv-1, srv-2* is answered with what links the two servers (*runs of srv-1 and srv-2 yesterday* is right); *are the compute nodes of SHOP slow?* reads the response times of SHOP, not its servers; *is app-1 paris busier than app-1 london?* asks which app-1, though both are named; *the difference between srv-3 and srv-3:9200* gives the tasks of one server, and does not say that a port makes no other server; a question that goes on
+from an answer (*at peak?*, *or all day?*) can be read in another source, whose durations are not the same: look at the line *Source*; *the status of the grid*, *the boxes that run SHOP_PURGE*: a page or a list of names, no figure; a question typed in capitals can take a word for a value (*FREE
+MEMORY*, when MEMORY is an error category: the figure is right, the remark is not); the LLM sometimes splits a figure that nobody asked to split; a wrong letter in a long English word is not always corrected; a person who may not query Prometheus and asks *failed jobs and memory of srv-3* can get *memory errors* from an index beside the jobs: the title says it, the missing right is not said. The same person gets *Normal* for *how is srv-3?* when only a dashboard on other servers could be read (*is srv-3 up?* does say the missing right); *failed runs of srv-1 and the cpu of all the servers* gives the CPU of srv-1 only; *heap used and heap max* gives the usage twice (as in 0.20.1); the LLM sometimes adds a near figure, with its right name; what 0.20.0 lists below.
+
 ## 0.20.1 — 2026-12-29
 
 **When a question names its fields, its condition or its server, the data are asked, and asked again in another place before "nothing" is said.** Same tables (v24), same settings: install the wheel on every host, `superset supagent init` once, restart.

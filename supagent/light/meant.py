@@ -53,6 +53,8 @@ def unknown(q: str, places: Iterable[str] = (), sources: set[int] | None = None)
     from supagent.light.agent import TIME_WORD
 
     plain = TIME_WORD.sub(lambda m: " " * len(m.group(0)), plain)
+    if "*" in plain:                                           # (0.21.0) srv-lon-*: names, no word
+        plain = re.sub(r"\S*\*\S*", lambda m: "-" * len(m.group(0)), plain)
     subject = False                                            # what the question is about was said, and is known
     ours = resources.WORDS | resources._subjects()      # pylint: disable=protected-access   (databases, sessions, connections: figures that are known by themselves)
     for m in re.finditer(rf"\b{_BEFORE}\b(?=[\s']+[a-z])", plain):
@@ -85,6 +87,24 @@ def unknown(q: str, places: Iterable[str] = (), sources: set[int] | None = None)
                 return ""                                      # ("failed parcels with a broken label": the parcels are known, the rest is said by light.proof; "by belt": a split)
             return next((y for y in re.findall(r"[^\W\d_]+", q) if norm(y) == w), w)
     return ""
+
+
+def strangers(q: str, places: Iterable[str] = ()) -> list[str]:
+    """(0.22.0) The names that the question gives and that nothing here has: "failed jobs of zephyr". The LLM left them out without a word, and the figure was the one of every application."""
+    from supagent.light import kpis, known, resources
+    from supagent.light.agent import TIME_WORD
+
+    held = {t for p in places for t in re.findall(r"[a-z0-9]+", norm(str(p)))}
+    plain = TIME_WORD.sub(lambda m: " " * len(m.group(0)), norm(q.replace("\u2019", "'")))
+    out = []
+    for m in re.finditer(r"\b(?:of|for|on|from|pour|de|du|sur|chez)\s+(?:(?:the\s+)?(?:app|application|team|desk|appli|equipe)\s+)?([a-z][a-z-]{3,})(?![\w-])(?=\s*(?:$|[?.,!;]|\b(?:and|or|et|ou|by|per|par|in|on|at|dans|since|depuis|this|last|cette|ce|la|today|yesterday|tonight|now|hier|aujourd|maintenant|between|entre|is|are|was|were|have|had|has)\b))", plain):
+        w = m.group(1)
+        s = finder.stem(w)
+        if w in held or w in _NO_THING or s in NOTHING or w in known.SMALL or w in _OF_A_THING or _VERBAL.search(w) or s in finder.ASKING | finder.EVERYDAY | resources.WORDS or s in kpis.OF_HOW | kpis.OF_ALL | kpis.VAGUE or kpis.went_wrong(w):
+            continue
+        if not _has(s) and not any(_has(finder.stem(y)) for y in finder.english(w)) and not finder.index().places(w) and not asking.definitions([s]):
+            out.append(next((y for y in re.findall(r"[^\W\d_][\w-]*", q) if norm(y) == w), w))
+    return out
 
 
 def _subject_before(plain: str) -> bool:

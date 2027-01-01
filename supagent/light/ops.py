@@ -13,7 +13,7 @@ from typing import Any
 from superset import db
 
 from supagent.knowledge.words import norm
-from supagent.light import asking, finder, form, resources
+from supagent.light import asking, finder, form, hosts, resources
 from supagent.light import measures as M
 from supagent.light import window as W
 from supagent.light.entities import PORT
@@ -77,6 +77,7 @@ _SAY = {
     "hour states": (" Its {field}: {what}.", " Son {field} : {what}."), "hour last state": (" (the last one: **{v}**)", " (le dernier : **{v}**)"),
     "hour not today": ("**Nothing today yet.** The last one:", "**Rien encore aujourd\u2019hui.** Le dernier :"),
     "hour yes": ("**Yes.**", "**Oui.**"), "hour no": ("**No.**", "**Non.**"),
+    "list having": ("**The last {n} that have {field}, one by one**:", "**Les {n} derniers qui ont {field}, un par un** :"),
     "list these": ("**The last {n}, one by one**:", "**Les {n} derniers, un par un** :"),
     "list new": ("**The last {n} {what}**, the newest first:", "**Les {n} derniers {what}**, le plus r\u00e9cent d\u2019abord :"),
     "list old": ("**The {n} oldest {what}**, the oldest first:", "**Les {n} plus anciens {what}**, le plus ancien d\u2019abord :"),
@@ -126,6 +127,7 @@ _SAY = {
     "most days": ("on most of the {n} days before, at the same hours", "la plupart des {n} jours pr\u00e9c\u00e9dents, aux m\u00eames heures"),
     "on": ("{when}", "{when}"), "seen": ("seen before", "vu avant"), "of days": ("{n} of {of} days", "{n} jours sur {of}"), "last day": ("last on", "vu le"),
     "why total": ("**{v}** {what}, {when}", "**{v}** {what}, {when}"), "why usual": ("usually {u}: {verdict}", "d\u2019habitude {u} : {verdict}"),
+    "few more": ("a few more, and such small numbers vary", "un peu plus, et de si petits nombres varient"),
     "normal": ("nothing unusual", "rien d\u2019inhabituel"), "more": ("**{by}**, more than usual", "**{by}**, plus que d\u2019habitude"), "less": ("{by}, less than usual", "{by}, moins que d\u2019habitude"),
     "stands out": ("**What stands out**: {what}.", "**Ce qui ressort** : {what}."),
     "rose": ("{field} **{name}**, {v} instead of about {u}", "{field} **{name}**, {v} au lieu d\u2019environ {u}"),
@@ -191,7 +193,7 @@ def _records(measure: tuple) -> tuple[int, list[str], dict[str, Any]]:
 
     ident, by, how = measure
     how = form_of(how)
-    keep = {k: v for k, v in how.items() if k in ("among", "resource", "way", "free", "title", "of", "labels", "moment", "there", "listed", "show")}
+    keep = {k: v for k, v in how.items() if k in ("among", "resource", "way", "free", "title", "of", "labels", "moment", "dated_by", "there", "listed", "show")}
     agg = how.get("agg") if how.get("agg") in ("avg", "sum", "max", "min", "p95", "median", "usage", "resource", "per_second") else "count"
     return int(ident), list(by or []), {**keep, "agg": agg, "only": [*(how.get("only") or []), *(how.get("part") or [])], "part": [], "all": True}
 
@@ -209,11 +211,11 @@ def read(username: str, measures: list[tuple], plan: Any, shared: Shared, second
         return None
     measure = _records(measures[0])
     whose = [v for x in shared.where.values() if norm(v := PORT.sub("", str(x))) not in norm(plan.names[0] if plan.names else "")]
-    plan.names = [_called(plan.names[0] if plan.names else "", measure) + (f" ({', '.join(whose)})" if whose else ""), *plan.names[1:]]
+    plan.names = [_called(plan.names[0] if plan.names else "", measure, plan.french) + (f" ({', '.join(whose)})" if whose else ""), *plan.names[1:]]
     return work(username, measure, plan, shared, seconds, q)
 
 
-def _called(name: str, measure: tuple) -> str:
+def _called(name: str, measure: tuple, french: bool = False) -> str:
     """What the records are called in the answer: the words of the question; never the name of a field that splits them ("error categories")."""
     own = set(finder.text_tokens(name))
     if own and not own <= {finder.stem(w) for w in "reason cause error category message detail why number count time name".split()}:
@@ -223,8 +225,13 @@ def _called(name: str, measure: tuple) -> str:
     from supagent.models import KObject
 
     o = db.session.get(KObject, int(measure[0]))
-    words = [str(v).lower().replace("_", " ") for c in measure[2]["only"] if c[1] == "=" for v in c[2][:2]]      # "failed batch-jobs"
-    return f"{' '.join(words)} {o.name if o.kind != 'field' else o.parent}" if o is not None and words else M.told_of(measure[2]["only"])
+    words = [(v if v.isupper() and len(v) < 4 else v.lower()).replace("_", " ") for c in measure[2]["only"] if c[1] == "=" for v in map(str, c[2][:2])]      # "failed batch-jobs"
+    if o is None or not words:
+        return M.told_of(measure[2]["only"])
+    its = o.name if o.kind != "field" else o.parent
+    if re.fullmatch(r"[a-zA-Z]+(?:-[a-zA-Z]+)?", its):
+        return f"{' '.join(words)} {its}"
+    return f"enregistrements {' '.join(words)}" if french else f"{' '.join(words)} records"      # (0.22.0) ("KO records", not "ko platform-prod-job_events-*")
 
 
 def _unread(some: list[Reading], what: str, w: Window, french: bool) -> Found:
@@ -611,9 +618,10 @@ def still(username: str, measures: list[tuple], where: dict[str, str], now: dt.d
 
     def of(w: Window) -> Any:
         return lambda obj: M.edges(obj, Shared(w, now, where=where, exact=True), how)
-    got = [(x[1] or {}).get("") if x[2] is None and x[1] is not None else None for x in M.together(username, [(o.id, of(w)) for w in (whole, old, replace(whole, start=now - 7 * days))], seconds)]
-    if got[0] is None:
-        return None
+    read = M.together(username, [(o.id, of(w)) for w in (whole, old, replace(whole, start=now - 7 * days))], seconds)
+    got = [(x[1] or {}).get("") if x[2] is None and x[1] is not None else None for x in read]
+    if got[0] is None:                                         # (0.21.0) read, and none has this status: none is open now, and "no data in the last 24 hours" said nothing
+        return replace(whole, label=NOW[int(french)], named=True) if read[0][2] is None and read[0][1] is not None else None
     if (got[1][2] if got[1] else 0) / (LONG - 14) >= LEFT * (got[2][2] if got[2] else 0) / 7 and got[1]:
         return False
     return Window(dt.datetime.combine(got[0][0].date(), dt.time()), now, NOW[int(french)], True)
@@ -736,6 +744,9 @@ def stopped(username: str, measure: tuple, plan: Any, shared: Shared, seconds: f
 # --------------------------------------------------------------------------------------------- #
 # why
 # --------------------------------------------------------------------------------------------- #
+RARE_FIELD = 20                                              # percent of the records that have a field that says where or who
+
+
 def fields_of(ident: int, taken: set[str]) -> tuple[list[str], list[str], str]:
     """(the fields that say a cause, those that say where or who, the one of the messages) of what a figure is read from, best first."""
     from supagent.light.entities import _number, family_of, is_thing
@@ -749,6 +760,8 @@ def fields_of(ident: int, taken: set[str]) -> tuple[list[str], list[str], str]:
     causes, places, messages, families = [], [], [], set()
     for f in db.session.query(KObject).filter(KObject.source_id == o.source_id, KObject.kind == ("label" if metric else "field"), KObject.parent == parent, KObject.gone_at.is_(None)).order_by(KObject.id):
         many = _number((f.stats or {}).get("cardinality")) or len((f.stats or {}).get("values") or [])
+        if not metric and isinstance(full := (f.stats or {}).get("filled_pct"), (int, float)) and full < RARE_FIELD and not asking.CAUSE.search(f.name):
+            continue                                           # (0.22.0) (the host of one step of one job in three hundred, before the one where every job runs)
         if f.name.lower() in taken or f.name == "le" or not metric and str(f.data_type or "").lower() not in asking.WORD:
             continue
         cause = asking.CAUSE.search(f.name) is not None
@@ -798,7 +811,7 @@ def why(username: str, measure: tuple, plan: Any, shared: Shared, seconds: float
         change = f"{100 * (total - usual) / usual:+.0f}%" if usual else f"+{say.fig(total - usual, whole.unit, french)}"
         odd = line is not None and say._odd(line)
         unusual = total - usual if odd else 0.0
-        head += "; " + told("why usual", french, u=say.fig(usual, whole.unit, french), verdict=told("normal", french) if not odd else told("more" if total > usual else "less", french, by=change))
+        head += "; " + told("why usual", french, u=say.fig(usual, whole.unit, french), verdict=told("few more" if counts and total >= 2 * usual and total - usual >= 2 else "normal", french) if not odd else told("more" if total > usual else "less", french, by=change))
     out, notes, rows = [head + "."], [], []
     by_field = dict(zip([*causes, *places], got[1:1 + len(causes) + len(places)]))
     at = 1 + len(by_field)
@@ -905,7 +918,7 @@ def forecast(username: str, measure: tuple, plan: Any, shared: Shared, seconds: 
         how = {**how, "free": False}
         way = resources.RESOURCES[how["resource"]].ways[int(how["way"])]
         labels = M._labels_of(o)
-        host = next((x for h in M.HOSTS for x in labels if x.lower() == h), "")
+        host = next(iter(hosts.among(labels)), "")
         by = [x for x in dict.fromkeys([*(M._alike(b, labels) or b for b in by), host, way.each]) if x]      # ("serveurs" is the label that names them)
     at = Shared(Window(now - dt.timedelta(hours=1), now, ""), now, where=shared.where, exact=True)
     name, got, ex = M.together(username, [(ident, lambda obj: M.ahead(obj, at, by, how))], seconds)[0]
@@ -1021,6 +1034,7 @@ def _trend(username: str, measure: tuple, plan: Any, shared: Shared, seconds: fl
 # --------------------------------------------------------------------------------------------- #
 _HAVE = {
     "none": ("**No metric and no index here is about {what}.** What there is:", "**Aucune m\u00e9trique ni aucun index ici ne parle de {what}.** Ce qu\u2019il y a :"),
+    "servers": ("What I can read of the **servers** ({n} figures):", "Ce que je peux lire des **serveurs** ({n} chiffres) :"),
     "head": ("What I can read about **{what}** ({n}):", "Ce que je peux lire sur **{what}** ({n}) :"),
     "index": ("**{name}** (an index of records){about}", "**{name}** (un index d\u2019enregistrements){about}"),
     "metric": ("**{name}** ({kind}{unit}){about}", "**{name}** ({kind}{unit}){about}"), "gauge": ("a level", "un niveau"), "counter": ("a count", "un compteur"), "histogram": ("a distribution", "une distribution"), "other": ("a metric", "une m\u00e9trique"),
@@ -1032,10 +1046,180 @@ _HAVE = {
                 "**{n} m\u00e9triques** sont connues, **{k} sont lues** tous les jours : {boards} par les tableaux de bord, {ready} de plus par les chiffres pr\u00eats (CPU, disques, bases, certificats...)."),
     "rest": ("The other {n} are not used: they come only when a question names them.", "Les {n} autres ne sont pas utilis\u00e9es : elles ne viennent que si une question les nomme."),
     "table": ("| Exporter | Metrics | Read | Not read, for example |", "| Exporter | M\u00e9triques | Lues | Non lues, par exemple |"), "families": ("{n} other groups of names are not shown.", "{n} autres groupes de noms ne sont pas montr\u00e9s."),
+    "inside": ("**{name}**: {n} records", "**{name}** : {n} enregistrements"), "dated": (", read by the date {field}", ", lus par la date {field}"), "fields": ("| Field | What it holds |", "| Champ | Ce qu\u2019il contient |"),
+    "fields more": ("And {n} other fields.", "Et {n} autres champs."),
+    "field of": ("**{name}** is a field of {n} indices:", "**{name}** est un champ de {n} index :"), "field of one": ("**{name}** is a field of {index}.", "**{name}** est un champ de {index}."),
     "shown": ("on the dashboards", "sur les tableaux de bord"), "ask": ("You can ask, for example:", "Vous pouvez demander, par exemple :"),
 }
 _ABOUT_METRICS = re.compile(r"\b(?:metrics?|metriques?|kpis?|indicateurs?)\b")
 _ABOUT_INDICES = re.compile(r"\b(?:fields?|index(?:es)?|indices|champs?)\b")
+
+
+_WHERE_IS = re.compile(r"\b(?:where(?:'s|s| is| are| can i find| do i find)|(?:which|what) ind(?:ex|exes|ices)|ou (?:est|sont|se trouve\w*|trouver)|quels? index)\b")
+_THERE_ARE = re.compile(r"^\W*(?:(?:and|et|so)\s+)?(?:what|which|quels?|quelles?)\s+((?:[\w.-]+\s+){1,3}?)(?:exists?|(?:are|is) there|existent?(?:[- ]t[- ]ils)?|(?:il )?y a(?:[- ]t[- ]il)?|do (?:we|you) have|avons[- ]nous|a[- ]t[- ]on|"
+                        r"are (?:possible|known|allowed|used)|sont possibles)\W*$")
+_OF_A_NAME = frozenset(finder.stem(w) for w in "field fields column columns champ champs colonne colonnes index indices indexes have has hold holds contain contains contient ont where which what find found stored kept".split())
+
+
+def of_a_field(q: str, words: list[str], sources: set[int], french: bool, only: list[tuple[int, str]] = ()) -> str | None:
+    """(0.22.0) What is asked of a field itself, and of no record: "where is STATUS_INFO?" (the indices that have it, and what it holds in each), "job_events STATUS_INFO values, what are they?",
+    "the deals index, what desks are there?", "what statuses exist?". It was a list of indices, or figures of all the records. `only`: the indices that the question names. None: another question."""
+    from supagent.light import kpis
+
+    ix, plain = finder.index(), norm(q.replace("\u2019", "'"))
+    typed = [w for w in dict.fromkeys(re.findall(r"[A-Za-z@][\w@.]*\w", q)) if (re.search(r"[_.]", w) or w.isupper() and not q.isupper()) and any(finder.KINDS[ix.kinds[d]] == "field" and ix.sources[d] in sources for d in ix.by_name.get(w.lower(), ()))]
+    if len(typed) == 1 and _WHERE_IS.search(plain) and not {w for w in words if w not in finder.ASKING} - _OF_A_NAME - set(finder.name_tokens(typed[0])):
+        return where_is(typed[0], sources, french, only)
+    asked = _THERE_ARE.match(plain)
+    of_kind = asked is not None and not kpis.went_wrong(asked.group(1).split()[-1]) and (bool(only) or any(kpis.says_status(w) for w in asked.group(1).split()))
+    if not (of_kind or len(typed) == 1 and re.search(r"\b(?:values?|valeurs?)\b", plain)):
+        return None
+    return values_of(q, words, sources, french, only, True) or (where_is(typed[0], sources, french, only) if typed else None)
+
+
+def where_is(name: str, sources: set[int], french: bool, only: list[tuple[int, str]] = ()) -> str | None:
+    """The indices that have this field, and what it holds in each, those of the dashboards first."""
+    from supagent.knowledge import roles
+    from supagent.models import KObject
+
+    ix, found = finder.index(), {}
+    for d in ix.by_name.get(name.lower(), ()):
+        if finder.KINDS[ix.kinds[d]] == "field" and ix.sources[d] in sources and (not only or (int(ix.sources[d]), ix.parents[d]) in only):
+            found.setdefault(ix.parents[d], d)
+    some = sorted(found.values(), key=lambda d: -ix.boosts[d])
+    lines, own = [], name
+    for d in some[:WHERE_SHOWN]:
+        f = db.session.get(KObject, int(ix.idents[d]))
+        o = _object(int(ix.sources[d]), "index", ix.parents[d])
+        its = roles.role(f.name, f.data_type, f.stats, (o.stats if o is not None else None) or {}, str(f.unit or "")) if f is not None else None
+        own = f.name if f is not None else own
+        lines.append(f"`{ix.parents[d]}`" + (f"{' :' if french else ':'} {roles.in_french(its.text) if french else its.text}" if its is not None else ""))
+    if not lines:
+        return None
+    if len(some) == 1:
+        return _HAVE["field of one"][int(french)].format(name=own, index=lines[0])
+    return "\n".join([_HAVE["field of"][int(french)].format(name=own, n=len(some)), "", *(f"- {x}" for x in lines), *([_HAVE["more"][int(french)].format(n=len(some) - len(lines))] if len(some) > len(lines) else [])])
+
+
+WHERE_SHOWN = 12
+
+
+def values_of(q: str, words: list[str], sources: set[int], french: bool, only: list[tuple[int, str]] = (), asked: bool = False) -> str | None:
+    """(0.21.0) "What statuses can a run have?": the values of the fields that say it, as they were learned, the source that the question names first. None: it asks no values, or none is known.
+    (0.22.0) `asked`: it is known that values are asked. `only`: the indices that the question names, and no other. A field written whole, in capitals or not (position_label), is that one, of each source that has it."""
+    from supagent.light import form, kpis
+
+    if not asked and not re.search(form.VALUES, norm(q)):
+        return None
+    ix, own = finder.index(), [w for w in words if w not in _OF_VALUES]
+    of_state = any(kpis.says_status(w) for w in re.findall(r"[a-z]+", norm(q)))
+    named = [(h.source, "index" if h.kind != "metric" else "metric", h.parent if h.kind == "field" else h.name) for h in ix.named(q, sources)]
+    whole = {w for w in re.findall(r"[a-z0-9@]+(?:[_.][a-z0-9]+)+", q.lower())}
+    have = [(int(ix.sources[d]), "index" if finder.KINDS[ix.kinds[d]] == "field" else "metric", ix.parents[d]) for w in whole for d in ix.by_name.get(w, ()) if finder.KINDS[ix.kinds[d]] in ("field", "label") and ix.sources[d] in sources]
+    ranked = [(s, "index", n) for s, n in only] or list(dict.fromkeys([*have, *named, *(x[:3] for x in ix.rank(own, (), sources, (), 30))]))
+    found: list[tuple[float, str, str, list[str], int]] = []
+    ranked = [x for n, x in enumerate(ranked) if x[1:] not in {y[1:] for y in ranked[:n]}]      # (the same index in two databases: once)
+    for at, (source, what, name) in enumerate(ranked[:30]):
+        o = _object(source, what, name)
+        card = asking._card("S1", o, set(), [], set(own), set()) if o is not None else None
+        for f, some in {**card.values, **_codes(source, card, own, whole)}.items() if card is not None else ():
+            typed = f.lower() in whole or re.search(r"[_.A-Z]", f) is not None and re.search(rf"(?<![\w.]){re.escape(f)}(?![\w])", q) is not None      # (the name of a field, and no word: STATUS_INFO, never `job`)
+            if not typed and (what == "metric" and f in ("job", "instance") or of_state and not kpis.is_status(f)):
+                continue                                       # ("job status values": those of the status; the label `job` is a program of Prometheus)
+            says = {w for w in own if finder.meaning(w) & set(finder.name_tokens(f))}
+            if not some or f in card.keys or not (typed or says):
+                continue
+            about = {w for w in own if w not in says and finder.meaning(w) & set(finder.name_tokens(name))}
+            found.append((-(10.0 * typed + 2.0 * len(says) + 3.0 * len(about) + (4.0 if (source, what, name) in named else 0.0)) + at / 100, f, name, some, max(card.many.get(f, 0), len(some))))
+    if not found:
+        return None
+    short = [x for x in found if sum(map(len, x[3])) <= A_TEXT * len(x[3])]      # (0.21.0) ("what error categories": never the texts of the errors, when a field has categories)
+    found = sorted(short or found, key=lambda x: x[0])
+    alike: dict[tuple, list[Any]] = {}                         # (0.22.0) the indices whose field holds the same values are one line: a status that 16 indices have hid the one that was asked about
+    for x in found:
+        if x[0] <= found[0][0] + 1.5:
+            alike.setdefault((x[1], tuple(sorted(x[3])), x[4]), []).append(x)
+    best = [(*xs[0][:2], [x[2] for x in xs], *xs[0][3:]) for xs in alike.values()][:LINES_OF_VALUES]
+
+    def line(f: str, names: list[str], some: list[str], n: int) -> str:
+        more = f" {_HAVE['more'][int(french)].format(n=n - min(len(some), 25))}" if n > min(len(some), 25) else ""
+        beside = f" {_HAVE['more'][int(french)].format(n=len(names) - 3)}" if len(names) > 3 else ""
+        return f"**{f}** ({', '.join(f'`{x}`' for x in names[:3])}{beside}){' :' if french else ':'} {', '.join(some[:25])}{more}."
+    return line(*best[0][1:]) if len(best) == 1 else "\n".join(f"- {line(*x[1:])}" for x in best)
+
+
+LINES_OF_VALUES = 6
+
+
+def _codes(source: int, card: asking.Card, words: list[str], whole: set[str]) -> dict[str, list[str]]:
+    """(0.22.0) {EXIT_CODE: [0, 1, 2, 137]}: the numbers that are codes, of the fields that these words say. "exit codes list" gave the codes of another index, whose field is a word."""
+    from supagent.models import KObject
+
+    names = [f for f, kind in card.fields.items() if kind == "number" and (f.lower() in whole or any(finder.meaning(w) & set(finder.name_tokens(f)) for w in words))] if card.kind == "index" else []
+    some = db.session.query(KObject).filter(KObject.source_id == source, KObject.kind == "field", KObject.parent == card.name, KObject.name.in_(names)).all() if names else []
+    return {o.name: [str(v) for v in few] for o in some if (few := (o.stats or {}).get("few"))}
+
+
+A_TEXT = 40                                                  # characters: a longer value is a text, no name
+_OF_VALUES = frozenset(finder.stem(w) for w in "value values valeur valeurs possible possibles different distinct allowed known can could may have take be peut peuvent avoir prendre etre what which list".split())
+
+
+def asked_in(text: str, french: bool) -> list[str]:
+    """The questions that such a list proposes first."""
+    head, _s, rest = text.partition("\n")
+    return [x[2:] for x in rest.partition("\n\n")[0].split("\n") if x.startswith("- ")][:4] if head == _HAVE["ask"][int(french)] else []
+
+
+_OF_A_MACHINE = re.compile(r"(?:node|windows|system)_|up$")
+
+
+def of_servers(sources: set[int], french: bool) -> str | None:
+    """(0.21.0) "What metrics on servers?": the ready figures that a source here has of its servers, each as it is asked. None: there is none."""
+    from supagent.models import KObject
+
+    here: list[str] = []
+    for key, r in resources.RESOURCES.items():
+        found = resources.find([key], {}, sources) if r.ways and not r.apart else []
+        if any((o := db.session.get(KObject, i)) is not None and _OF_A_MACHINE.match(o.name) for i, _k, _w in found):
+            here.append(resources.said(key, french))
+    if not here:
+        return None
+    one = min(finder.index().servers, key=lambda s: (len(s), s), default="")
+    asked = [f"{here[0]}{' de ' if french else ' of '}{one}"] if one else []
+    asked.append(f"{here[0]} par serveur" if french else f"{here[0]} by server")
+    return "\n".join([_HAVE["servers"][int(french)].format(n=len(here)), "", *(f"- {x}" for x in here), "", _HAVE["ask"][int(french)], *(f"- {x}" for x in asked)])
+
+
+def inside(some: list[tuple[int, str]], words: list[str], french: bool) -> str:
+    """(0.22.0) What an index holds: its records, the date they are read by, what each field is (knowledge.roles), what can be asked. `words`: only the fields that say them, when some do.
+    Seen: "what is in the deals index?" gave the list of the exporters. "": nothing was learned of it."""
+    from supagent.knowledge import roles
+
+    out: list[str] = []
+    names: set[str] = set()
+    for source, name in some:
+        o = _object(source, "index", name)
+        if o is None or name.lower() in names or len(names) > 1:
+            continue
+        names.add(name.lower())
+        fields, more = roles.fields_of(o, 200 if words else FIELDS_SHOWN)
+        near = [x for x in fields if any(finder.meaning(w) & set(finder.name_tokens(x[0])) for w in words)] if words else []
+        fields, more = (near[:FIELDS_SHOWN], max(0, len(near) - FIELDS_SHOWN)) if near else (fields[:FIELDS_SHOWN], more + max(0, len(fields) - FIELDS_SHOWN))
+        if not fields:
+            continue
+        docs, dated_ = (o.stats or {}).get("docs"), (o.stats or {}).get("time_field")
+        about = " ".join(str(o.description or "").split()) if str(o.description_source or "") != "llm" else ""
+        out += [_HAVE["inside"][int(french)].format(name=o.name, n=f"{docs:,}" if isinstance(docs, int) else "?") + (_HAVE["dated"][int(french)].format(field=dated_) if dated_ else "") + "." + (f" {about[:200].rstrip('.')}." if about else ""), "",
+                _HAVE["fields"][int(french)], "|---|---|", *(f"| {f} | {(roles.in_french(said) if french else said).replace('|', '/')} |" for f, said in fields), ""]
+        if more:
+            out += [_HAVE["fields more"][int(french)].format(n=f"{more:,}"), ""]
+        card = asking._card("S1", o, set(), [], set(), set())
+        if card is not None:
+            out += [_HAVE["ask"][int(french)], *(f"- {x}" for x in _examples(card, french)[:3]), ""]
+    return "\n".join(out).strip()
+
+
+FIELDS_SHOWN = 14
 
 
 def exists(q: str, words: list[str], sources: set[int], allowed: Any, french: bool) -> str | None:
@@ -1043,6 +1227,8 @@ def exists(q: str, words: list[str], sources: set[int], allowed: Any, french: bo
     from supagent.models import KObject
 
     ix, plain = finder.index(), norm(q)
+    if words and set(words) <= resources.THE_SERVERS and not _ABOUT_INDICES.search(plain) and (text := of_servers(sources, french)):
+        return text
     named = [(h.source, "index" if h.kind != "metric" else "metric", h.parent if h.kind == "field" else h.name, 1.0) for h in ix.named(q, sources)]
     ranked = list(dict.fromkeys(named))
     if not ranked:                                             # its words are in them, never only a near meaning: "kafka" is no JVM memory
@@ -1166,7 +1352,7 @@ def _examples(card: Any, french: bool) -> list[str]:
     status = next(((f, v) for f, some in card.values.items() for v in some if BAD.match(v)), None)
     thing = next((f for f, k in card.fields.items() if k == "word" and is_thing(f)), None) or next((f for f, v in card.values.items() if 1 < len(v) <= 40 and (status is None or f != status[0])), None)
     number = next((f for f, k in card.fields.items() if k == "number"), None)
-    by = f" {'par' if french else 'by'} {said_by(thing)}" if thing else ""
+    by = f" {'par' if french else 'by'} {'serveur' if french and hosts.is_server(thing) else said_by(thing)}" if thing else ""
     out = []
     if status:
         out.append((f"{title} {status[1]}{by} hier" if french else f"{status[1]} {title}{by} yesterday"))

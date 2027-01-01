@@ -208,7 +208,7 @@ def _chart_facts(s: Any, uses_of: dict[Any, tuple[Any, list[str]]]) -> dict[str,
     measure = ", ".join(K.label_of(m) for m in K.metrics_of(params)[:4])
     per = ", ".join(K.label_of(x) for x in K.dims_of(params, None)[:4])
     return {"about": cut(". ".join(x for x in (s.description, measure and f"measures {measure}", per and f"per {per}") if x), 400),
-            "uses": _dataset_uses(ds, tables, _slice_columns(params))[:USES_MAX], "spec": {"chart": s.id}}
+            "uses": _dataset_uses(ds, tables, _slice_columns(params))[:USES_MAX], "spec": {"chart": s.id, **({"time": t} if (t := K.time_said(params)) else {})}}
 
 
 def _chart_order(d: Any) -> dict[int, int]:

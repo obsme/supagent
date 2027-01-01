@@ -277,7 +277,7 @@ WORD = "word: "
 
 
 def word_key(word: str) -> str:
-    return WORD + finder.stem(norm(word))
+    return WORD + " ".join(sorted({finder.stem(w) for w in norm(word).split()}))      # (0.21.0) ("failed runs", "runs that failed": the same words)
 
 
 def word_means(word: str) -> str:

@@ -308,7 +308,7 @@ def _gone(data, *names):  # noqa: F811
 @pytest.mark.parametrize("holds, there, said, unsaid", [
     ({"node_cpu_seconds_total", "node_load1"}, ("node_cpu_seconds_total",), "CPU usage (srv-north-3), today: **", "No data"),                                            # an exporter that is known
     ({"acme_host_cpu_busy", "acme_host_cpu_cores", "node_load1"}, ("acme_host_cpu_busy",), "read in `acme_host_cpu_busy`", "No data"),      # one that nobody knows: the answer names it
-    ({"acme_host_cpu_cores", "node_load1"}, (), "none of them gives", "Team pages"),                                                      # it is there, without this figure
+    ({"acme_host_cpu_cores", "node_load1"}, (), "It is only in", "Team pages"),                                                      # it is there, without this figure
     (set(), (), "No metric has srv-north-3", "Team pages")])
 def test_an_empty_reading_is_followed_by_one_that_the_data_can_answer(data, servers, monkeypatch, holds, there, said, unsaid):  # noqa: F811
     """srv-north-3 was learned long ago: the first metric is chosen, and empty."""
@@ -338,7 +338,8 @@ def test_a_figure_of_a_database_that_this_person_may_not_query_is_said_at_once(s
 
     db.session.add(src := Source(database_id=987654, database_name="orders only", backend="osagg"))
     db.session.flush()
-    more = [KObject(source_id=src.id, kind="index", name="billing"), KObject(source_id=src.id, kind="field", parent="billing", name="ORDERS_CPU_COST", data_type="double")]
+    more = [KObject(source_id=src.id, kind="index", name="billing", description="What each parcel costs, by queue"), KObject(source_id=src.id, kind="field", parent="billing", name="ORDERS_CPU_COST", data_type="double"),
+            KObject(source_id=src.id, kind="field", parent="billing", name="SERVER", data_type="keyword")]
     db.session.add_all(more)
     db.session.commit()
     sid = src.id
@@ -348,8 +349,15 @@ def test_a_figure_of_a_database_that_this_person_may_not_query_is_said_at_once(s
         llm = Talk()
         answer, _t, agent = _ask(monkeypatch, "cpu usage of srv-north-3 today", llm)
         assert not llm.asked and not agent.readings and "**CPU usage is measured in asking lab, which you may not query**" in answer, answer
+        llm = Talk()
+        for q in ("cpu of the server srv-north-3", "cpu and memory of the server srv-north-3", "cpu, memory of the servers"):      # (0.21.0) (their field SERVER is no figure of it)
+            answer, _t, agent = _ask(monkeypatch, q, llm)
+            assert not llm.asked and "which you may not query**" in answer, (q, answer)
+        llm = Talk()
+        answer, _t, agent = _ask(monkeypatch, "parcel?", llm)
+        assert not llm.asked and "**parcel is measured in asking lab, which you may not query**" in answer and agent.state != "not_found", answer      # (0.21.0) no "nothing here is about it"
         assert agent.state == "not_allowed"      # (a program that is told "not found" asks again in other words)
-        db.session.query(KObject).filter_by(source_id=sid, kind="field").update({"name": "HOST_CPU_PCT"})      # (an index of theirs says it: it is asked)
+        db.session.query(KObject).filter_by(source_id=sid, name="ORDERS_CPU_COST").update({"name": "HOST_CPU_PCT"})      # (an index of theirs says it: it is asked)
         db.session.commit()
         finder._STATE.update(index=None, checked=0.0)
         answer, _t, _a = _ask(monkeypatch, "cpu usage of srv-north-3 today", Talk({"content": "no"}, {"content": "no"}, "x"))
@@ -405,13 +413,13 @@ def test_the_word_of_a_kind_is_a_value_only_where_no_thing_is_named(q, app, serv
 @pytest.mark.parametrize("name, yes, no", [
     ("srv-3", ["srv-3", "SRV-3:9100", "srv-3.lan.example", "srv-3.lan.example:9100"], ["srv-33", "srv-3b", "asrv-3"]),
     ("srv-3.lan.example", ["srv-3.lan.example", "srv-3:9100", "SRV-3.LAN.example:9100"], ["srv-3.other.example", "srv-33.lan.example", "srv-3xlan.example"]),
-    ("srv-3:9100", ["srv-3:9100", "srv-3"], ["srv-3x"])])
+    ("srv-3:9100", ["srv-3:9100", "srv-3", "srv-3.lan.example:9200"], ["srv-3x"])])
 def test_a_name_with_or_without_its_domain_and_its_port(name, yes, no):
     import re
 
-    from supagent.light import lookup
+    from supagent.light import hosts
 
-    rx = re.compile(lookup._ways(name)[0].replace("\\\\", "\\"))
+    rx = re.compile(hosts.pattern([name]))
     assert all(rx.fullmatch(x) for x in yes) and not any(rx.fullmatch(x) for x in no)
 
 

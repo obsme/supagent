@@ -71,7 +71,7 @@ def test_the_empty_column_is_not_shown():
 @pytest.mark.parametrize("args, out", [
     (("**A**", "failed jobs", False, False, True), "**A** has the most failed jobs"), (("**A**, **B**", "Failed jobs", False, False, True, True), "**A**, **B** have the most failed jobs"),
     (("**A**", "CPU usage", False), "**A** has the highest CPU usage"), (("**A**", "Memory used (srv-1)", False, True), "**A** has the lowest memory used"), (("**A**", "jobs", True, True, True), "**A** a le moins de jobs"),
-    (("**A**", "", False, False, True), "**A** has the highest value"), (("**A**", "", True), "**A** est en t\u00eate pour la valeur"), (("**A**", "P&L", False), "**A** has the highest P&L")])
+    (("**A**", "", False, False, True), "**A** has the highest value"), (("**A**", "", True), "**A** est en t\u00eate (la valeur)"), (("**A**", "P&L", False), "**A** has the highest P&L")])
 def test_who_comes_first_is_said_as_a_person_says_it(args, out):
     from supagent.light import say
 

@@ -114,7 +114,7 @@
       state.total = data.total || 0;
       (data.objects || []).forEach(function (o) {
         var desc = el("td", { class: "desc" });
-        desc.innerHTML = (o.description ? esc(o.description.length > 220 ? o.description.slice(0, 220) + "…" : o.description) + " " : '<span class="muted">no description</span> ') +
+        desc.innerHTML = (o.description ? esc(o.description.length > 220 ? o.description.slice(0, 220) + "…" : o.description) + " " : o.holds ? esc(o.holds) + " " : '<span class="muted">no description</span> ') +
                          S.sourceBadge(o.description_source, o.verified) + (o.gone ? ' <span class="badge gone">gone</span>' : "") +
                          (o.deactivated ? ' <span class="badge gone deact">deactivated</span>' : "");
         tb.appendChild(el("tr", { class: "link", tabindex: "0", "data-id": String(o.id), onclick: function () { detail(o.id); },
@@ -148,7 +148,7 @@
   }
 
   var STAT_KEYS = [["series", "Series"], ["docs", "Documents"], ["data_from", "Data from"], ["data_to", "Data to"],
-    ["time_field", "Time field"], ["time_range", "Time range"], ["window", "Statistics over"], ["rate_total", "Rate, all series (/s)"],
+    ["time_field", "Dated by"], ["time_range", "Time range"], ["window", "Statistics over"], ["rate_total", "Rate, all series (/s)"],
     ["rate_max_series", "Rate, busiest series (/s)"], ["min", "Min"], ["max", "Max"], ["avg", "Average"], ["p50", "p50"], ["p95", "p95"],
     ["cardinality", "Distinct values"], ["filled_pct", "Filled in (% of documents)"], ["values", "Values"], ["sample", "Sample values"],
     ["top", "Most frequent"], ["labels", "Labels"], ["parts", "Parts"], ["sampled_docs", "Documents sampled"], ["note", "Note"],
@@ -168,22 +168,26 @@
       b.appendChild(el("div", { class: "muted", text: (KIND[o.kind] || o.kind) + " · " + (o.database || "") }));
       b.appendChild(el("h2", { id: "d-title", class: "nm", text: (o.parent ? o.parent + " › " : "") + o.name }));
       var d = el("p", {});
-      d.innerHTML = (o.description ? esc(o.description) : '<span class="muted">No description yet.</span>') + " " + S.sourceBadge(o.description_source, o.verified) +
+      d.innerHTML = (o.description ? esc(o.description) : o.holds ? "" : '<span class="muted">No description yet.</span>') + " " + S.sourceBadge(o.description_source, o.verified) +
                     (o.gone ? ' <span class="badge gone">gone since ' + esc(S.when(o.gone_at)) + "</span>" : "") +
                     (o.deactivated ? ' <span class="badge gone">deactivated: the chat and the search do not use it</span>' : "");
       b.appendChild(d);
-      b.appendChild(kv(o, [["metric_type", "Metric type"], ["data_type", "Type"], ["unit", "Unit"], ["category", "Category"],
+      b.appendChild(kv(o, [["holds", "What it holds"], ["metric_type", "Metric type"], ["data_type", "Type"], ["unit", "Unit"], ["category", "Category"],
                            ["synonyms", "Also called"], ["backend_help", "HELP text of the source"], ["first_seen", "First seen"],
                            ["last_seen", "Last seen"]]));
       if (state.admin) b.appendChild(editor(o, after));
       var st = o.stats || {};
       if (Object.keys(st).length) {
+        if (st.time_field) {                                   // (0.22.0) which date is the time of this index, and who says it
+          var why = String(st.time_field_from || "");
+          st = Object.assign({}, st, { time_field: st.time_field + " (" + (why === "catalog" ? "said in the catalog" : why === "dataset" ? "the main date of its dataset" : why || "chosen from its dates") + ")" });
+        }
         b.appendChild(el("div", { class: "section" }, [el("h3", { text: "Measured" }), kv(st, STAT_KEYS)]));
       }
       if (o.children && o.children.length) {
         var pl = el("div", { class: "pill-list" });
         o.children.forEach(function (c) {
-          pl.appendChild(el("button", { type: "button", class: "pill", text: c.name, title: c.description || "", onclick: function () { detail(c.id); } }));
+          pl.appendChild(el("button", { type: "button", class: "pill", text: c.name, title: c.description || c.holds || "", onclick: function () { detail(c.id); } }));
         });
         b.appendChild(el("div", { class: "section" }, [el("h3", { text: o.kind === "metric" ? "Labels" : "Fields" }), pl]));
       }

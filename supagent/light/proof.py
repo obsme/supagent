@@ -31,11 +31,13 @@ def _field_of(measure: Any, card: asking.Card) -> str:
 
 def values_said(w: str, card: asking.Card, by: Any = (), q: str = "") -> dict[str, list[str]]:
     """{field: its values} that this word (a stem) names in this source: "failed" is STATUS = FAILED; "late" is LATE = true."""
+    from supagent.light import kpis
+
     meant, out = _meant(w), {}
     for name, some in card.values.items():
         if card.fields.get(name) != "word" or name in by:
             continue
-        found = [v for v in some[:200] if len(v) > 2 and finder.stem(norm(v)) in meant and (w not in asking.CALCULATES or re.search(rf"\b{re.escape(v)}\b", q))]
+        found = [v for v in some[:200] if (len(v) > 2 or kpis.went_wrong(v) == "failed") and finder.stem(norm(v)) in meant and (w not in asking.CALCULATES or re.search(rf"\b{re.escape(v)}\b", q))]
         if not found and set(finder.name_tokens(name)) - {"is", "has", "flag"} <= meant and len(some) <= 4:
             found = [v for v in some if v.lower() in YES][:1]
         if found:
@@ -127,6 +129,8 @@ def _of_the_number(q: str, card: asking.Card) -> list[str]:
 
 def settled(name: str, measure: tuple, card: asking.Card, q: str, defined: list[str]) -> tuple:
     """This figure, with the conditions that its own words say: put in or turned round when the code is sure, taken out when nobody said them."""
+    from supagent.light import kpis
+
     ident, by, how = measure
     if how.get("agg") not in ("count", "distinct", *LEVELS) or how.get("part"):
         return measure
@@ -139,8 +143,12 @@ def settled(name: str, measure: tuple, card: asking.Card, q: str, defined: list[
     if numbers:                                                # ("above 100 failed jobs": of their number, of no field)
         only = [c for c in only if c[1] not in (">", ">=", "<", "<=") or str(c[2][0]) not in numbers]
     bare = True                                                # (every word is explained by the source alone)
+    inside = {t for c in only for v in c[2] if len(own_ := finder.name_tokens(str(v))) > 1 for t in own_}
     for w in words:
         meant = _meant(w)
+        if w in inside:                                        # (0.21.0) SHOP_LOAD is one name: its first half is no APPLICATION = SHOP
+            bare = False
+            continue
         if meant & (ix.subjects | source | own):
             continue
         bare = False
@@ -157,9 +165,44 @@ def settled(name: str, measure: tuple, card: asking.Card, q: str, defined: list[
             only.append([next(iter(found)), "=", next(iter(found.values()))])
             if agg in LEVELS and own and not own & {x for y in words for x in _meant(y)}:
                 ident, agg = card.ident, "count"               # ("pricing errors": how many, no average of a latency)
+    asked = [w for w in _wrong_words(q) if kpis.went_wrong(w) == "failed"]      # ("X failed today, why?", and the LLM calls it "error categories": the same thing)
+    wrong = asked and [w for w in _wrong_words(name) if kpis.went_wrong(w) == "failed"]
+    if agg == "count" and card.kind == "index" and wrong and not no and (its := failing(card, by)) and its[0][1] == "=" and all(c == its[0] for c in only if c[0] == its[0][0]):
+        code = [c for c in only if card.roles.get(c[0]) == "code" and c[1] == "=" and "0" not in c[2] and not written(c[0], norm(q)) and not any(re.search(rf"(?<![\w.-]){re.escape(norm(str(v)))}(?![\w-])", norm(q)) for v in c[2])]      # (the 1 of srv-1 is no code)
+        only = [*(c for c in only if c not in code), *(its if code and its[0] not in only else [])]      # (EXIT_CODE = 1, 2 or 137, where a status says it in one word)
+    if agg == "count" and card.kind == "index" and wrong and not no and not kpis.went_wrong(card.name) and not any(kpis.went_wrong(str(x)) for c in only for x in (c[0], *c[2])):
+        if its := failing(card, by):                           # (EXIT_CODE != 0, that the LLM chose for "errors" where a status says it: one condition says it, not two)
+            only = [c for c in only if not (c[1] in ("!=", ">") and c[2] == ["0"] and card.roles.get(c[0]) in ("code", "measure") and not written(c[0], norm(q)))]
+        only += its                                            # (0.22.0) "errors by category" was every record of each category, the ones without any error first
+    if agg == "count" and _MADE.search(norm(q)) and (guess := [c for c in only if kpis.is_state(c) and c[1] == "=" and not any(written(v, norm(q)) for v in c[2])]) and not wrong:
+        left = uncovered(name, (ident, by, {**how, "only": [c for c in only if c not in guess]}), card, q, defined, made=True)
+        if left and all(_MADE.fullmatch(w) for w in left):     # (0.22.0) ("deals made today": those that are dated today, not those that are BOOKED)
+            only = [c for c in only if c not in guess]
     if words and bare and not NOT.search(norm(q)):             # "orders" and "cancelled orders": the first ones are all the orders
         only = [c for c in only if c[1] != "!=" or taught(c, defined)]
     return ident, by, {**how, "agg": agg, "only": only}
+
+
+_MADE = re.compile(r"\b(?:mak\w*|made|creat\w*|plac(?:e|ed)|enter(?:ed)?|regist\w*|record(?:ed)?|cre[es]{1,3}|enregistr\w*|sais(?:i|ie|is|ies))\b")
+
+
+def failing(card: asking.Card, by: Iterable[str] = ()) -> list[list[Any]]:
+    """(0.22.0) What says in this source that a record went wrong: the values of its state that say it (STATUS_INFO = KO); else the field that says why has a value (ERROR_CATEGORY is set).
+    []: nothing says it, or two fields do."""
+    from supagent.light import kpis
+
+    states, causes = [], []
+    for f, kind in card.fields.items():
+        if kind != "word" or f in card.full:
+            continue
+        if asking.CAUSE.search(f):
+            causes.append(f)
+        elif card.roles.get(f, "state") == "state" and (bad := [v for v in card.values.get(f) or [] if kpis.went_wrong(v) == "failed"]):
+            states.append([f, "=", bad])
+    if len(states) == 1:
+        return states
+    its = [f for f in causes if f in by] or [f for f in causes if set(finder.name_tokens(f)) & {finder.stem("category"), finder.stem("type"), finder.stem("code")}] or causes
+    return [[its[0], "is", ["set"]]] if its and not states and (len(its) == 1 or its[0] in by) else []
 
 
 def doubt(name: str, measure: tuple, card: asking.Card, q: str, some: Iterable[asking.Card] = ()) -> str:
@@ -252,7 +295,7 @@ def stands_for(w: str, measure: tuple, q: str) -> str:
     return ""
 
 
-def uncovered(name: str, measure: tuple, card: asking.Card, q: str, defined: Iterable[str] = (), things: Iterable[str] = ()) -> list[str]:
+def uncovered(name: str, measure: tuple, card: asking.Card, q: str, defined: Iterable[str] = (), things: Iterable[str] = (), made: bool = False) -> list[str]:
     """(0.19.1) The words of this figure, asked by the person, that nothing of what is read says: "returned runs" where every run is counted. The name is the LLM's
     own short one, so its words are those that matter; what is only of the calculation, of a period, or a thing the question names (`things`) is not one of them."""
     from supagent.light import kpis, known, resources, several
@@ -266,12 +309,14 @@ def uncovered(name: str, measure: tuple, card: asking.Card, q: str, defined: Ite
     conditions = [*(how.get("only") or []), *(how.get("part") or [])]
     values = [str(v) for c in conditions for v in c[2]]
     own = set(finder.name_tokens(_field_of(measure, card)))
-    covered = _source_says(measure, card) - finder.index().subjects | set(finder.name_tokens(card.name)) | finder.every_token(f"{card.said} {' '.join(defined)}") | {
+    covered = _source_says(measure, card) - finder.index().subjects | _spelled_in(_field_of(measure, card)) | set(finder.name_tokens(card.name)) | finder.every_token(f"{card.said} {' '.join(defined)}") | {
         t for x in (*(b for b in measure[1] or []), *(c[0] for c in conditions)) for t in finder.name_tokens(str(x))} | {
         m for x in (*values, *things) for t in finder.name_tokens(str(x)) for m in _meant(t) | finder.meaning(t)}      # ("sold": DIRECTION = SELL says it)
     if any(set(finder.name_tokens(c[0])) & _RANKED for c in conditions):
         covered |= _RANKS                                      # (0.19.1) "urgent tickets": PRIORITY = P1 is what was meant, and the answer shows it
+    covered |= {m for f in how.get("show") or [] for t in finder.name_tokens(str(f)) for m in _meant(t)}      # (0.22.0) (shown under the figure, record by record)
     covered |= {t for f, u in card.units.items() if f in _field_of(measure, card) for t in finder.name_tokens(str(u))} | ({"usage"} if how.get("agg") == "usage" else set())
+    covered |= _of_its_date(how, re.findall(r"[a-z]+", norm(q)))
     if own & _TIME_UNITS or card.kind == "metric" and set(finder.name_tokens(card.name)) & _TIME_UNITS:
         covered |= _LENGTHS
     if set(finder.name_tokens(card.name)) & several._CAPACITY:      # pylint: disable=protected-access   ("the licence limit": license_tokens_total)
@@ -281,6 +326,8 @@ def uncovered(name: str, measure: tuple, card: asking.Card, q: str, defined: Ite
     out = []
     for w in asking.words_asked(finder.words_of(TIME_WORD.sub(" ", norm(asking.without_limit(name))))):
         same = _meant(w) | finder.meaning(w)
+        if not made and _MADE.fullmatch(w):                    # (0.22.0) ("the deals made today": its date says it)
+            continue
         if w in out or len(w) < 3 or w in _HOW or w in _RATES or w in several.OF_COMPARING or w in several.RANK or w in known.PERIOD or re.search(r"\d", w):
             continue
         if not same & asked or same & covered or wrong and kpis.went_wrong(w) or who and family_of(w) in who:
@@ -322,6 +369,11 @@ def _source_says(measure: tuple, card: asking.Card) -> set[str]:
     return set(finder.name_tokens(card.name)) | finder.index().subjects | set(finder.text_tokens(text)) | set(finder.name_tokens(_field_of(measure, card)))
 
 
+def _spelled_in(field: str) -> set[str]:
+    """(0.21.0) The words of a field as they are written: SIZE_BYTES says "size", which is a unit elsewhere."""
+    return {finder.stem(x) for x in re.split(r"[^a-z0-9]+", norm(field)) if x and not x.isdigit()}
+
+
 def nearest(name: str, measure: tuple, card: asking.Card, defined: list[str]) -> tuple[str, str]:
     """("resolution", the field that was read) when a calculated field does not say a word of its own name: the nearest one was taken, and the answer says it."""
     from supagent.light import several
@@ -331,6 +383,7 @@ def nearest(name: str, measure: tuple, card: asking.Card, defined: list[str]) ->
         return "", ""
     known = _source_says(measure, card) | finder.every_token(" ".join(defined)) | {t for c in measure[2].get("only") or [] for x in (c[0], *c[2]) for t in finder.name_tokens(str(x))}
     known |= {t for b in measure[1] for t in finder.name_tokens(b)} | several.RANK
+    known |= _spelled_in(field)
     lost = [w for w in asking.words_asked(finder.words_of(asking.without_limit(name))) if w not in asking.CALCULATES and not _meant(w) & known and not values_said(w, card)]
     said = [x for x in re.findall(r"[^\W\d_][\w-]*", name) if finder.stem(norm(x)) in lost]
     return " ".join(said), field if said else ""
@@ -358,6 +411,8 @@ def _counts(w: str, measure: tuple, card: asking.Card, defined: list[str]) -> bo
     kind, how = kpis.went_wrong(w), measure[2]
     if how.get("agg") != "count" or kind == kpis.went_wrong(f"{card.name} {_field_of(measure, card)}") or finder.stem(w) in {t for b in measure[1] for t in finder.name_tokens(b)}:
         return True                                            # (also "runs per error category": a word of the split)
+    if any(c[1] == "is" and c[2][0] == "set" and kpis.went_wrong(c[0]) == kind for c in how.get("only") or []):
+        return True                                            # (0.22.0) (ERROR_CATEGORY is set: the errors)
     read = of_a_state(how)
     kinds = [{kpis.went_wrong(str(v)) for v in c[2]} - {""} or {kpis.went_wrong(c[0])} for c in read]
     if any(kind in k or "" in k for k in kinds):
@@ -376,15 +431,74 @@ def of_a_state(how: dict[str, Any]) -> list[list[Any]]:
     return [c for c in [*(how.get("only") or []), *(how.get("part") or [])] if (set(finder.name_tokens(c[0])) & finder.STATE_WORDS if c[1] == "!=" else family_of(c[0]) is None and not is_name(c))]
 
 
+_EVENTS = tuple((re.compile(rf"(?:{rx})\w*"), said) for rx, said in (
+    ("start|begin|began|begun|launch|commenc|demarr|lance", "when it started"), ("ended|clos|finish|complet|resol|termine|fini|ferme|clotur", "when it ended"),
+    ("updat|modif|amend|chang", "when it was last changed"), ("creat|opened|submit|receiv|ouvert|cree|recu", "when it was created")))
+_THEN_WHEN = re.compile(r"(?:\s+(?:and|or|et|ou)\s+[a-z]+)?\s+(?:(?:on|in|during|over|within|before|after|pendant|durant|sur|le|la|the|avant|apres)\s+)*(?:today|yesterday|tonight|this|last|past|previous|since|between|now|hier|aujourd|cette|ce|cet|semaine|mois|"
+                        r"depuis|entre|dernier\w*|\d|(?:mon|tues|wednes|thurs|fri|satur|sun)day|lundi|mardi|mercredi|jeudi|vendredi|samedi|dimanche|january|february|march|april|may|june|july|august|september|october|november|december)\b")
+
+
+def _of_its_date(how: dict[str, Any], words: Iterable[str]) -> set[str]:
+    """The words (stems) that the date says by which this figure is read: closed, of closed_on."""
+    from supagent.knowledge import roles
+
+    if not (own := how.get("dated_by")):
+        return set()
+    said = roles.date_says(own)
+    return {finder.stem(t) for t in finder.name_tokens(own)} | {finder.stem(w) for w in words if said and any(s == said and rx.fullmatch(w) for rx, s in _EVENTS)}
+
+
+def without_state(only: Any, word: str) -> list[Any]:
+    """The conditions of a form without the state that its date says: "STATUS = CLOSED", for "closed this week"."""
+    return [x for x in (only if isinstance(only, list) else [only] if only else []) if finder.stem(word) not in {finder.stem(t) for t in re.findall(r"[a-z]+", norm(re.split(r"[!=<>]+", str(x))[-1]))}
+            and not any(rx.fullmatch(t) and rx.fullmatch(word) for rx, _s in _EVENTS for t in re.findall(r"[a-z]+", norm(str(x))))]
+
+
+def its_date(name: str, card: asking.Card, q: str, alone: bool) -> tuple[str, str]:
+    """(0.22.0) (the word, the date field): "notices closed this week" are those whose closed_on is in this week, whatever the day when they were opened, which is the time of the index. The word says
+    what happened, and a period follows it; "the closed notices of this week" are those of a state. `alone`: it is the only figure, else its own name has the word. ("", ""): the time of the index."""
+    from supagent.knowledge import roles
+
+    if card.kind != "index":
+        return "", ""
+    plain, own = norm(q), {finder.stem(t) for t in re.findall(r"[a-z]+", norm(name))}
+    dates = {f: {finder.stem(t) for t in finder.name_tokens(f)} for f, kind in card.fields.items() if kind == "date"}
+    for m in re.finditer(r"[a-z]{4,}", plain):
+        w = m.group(0)
+        if not _THEN_WHEN.match(plain[m.end():]) or not (alone or finder.stem(w) in own):
+            continue
+        said = next((s for rx, s in _EVENTS if rx.fullmatch(w)), "")
+        found = [f for f, t in dates.items() if finder.stem(w) in t and (said or _ENDED.fullmatch(w) or w.endswith("ed"))] or ([f for f in dates if said == roles.date_says(f)] if said else [])
+        if len(found) == 1:
+            return w, found[0]
+    return "", ""
+
+
+_EITHER = re.compile(r"\b([a-z]{4,}) (?:and|or|et|ou) ([a-z]{4,})\b")
+
+
+def two_events(q: str, card: asking.Card) -> tuple[str, str] | None:
+    """(0.22.0) ("opened", "closed") of "notices opened or closed this week", when this index has a date for each: two figures. One was given, by one of the two dates, without a word."""
+    from supagent.knowledge import roles
+
+    def dated(w: str) -> str:
+        said = next((s for rx, s in _EVENTS if rx.fullmatch(w)), "")
+        return its_date(w, card, q, False)[1] or (card.timed if card.timed and (said and said == roles.date_says(card.timed) or finder.stem(w) in {finder.stem(t) for t in finder.name_tokens(card.timed)}) else "")      # (the time of the index, which is not in the list of its dates)
+    return next(((m.group(1), m.group(2)) for m in _EITHER.finditer(norm(q)) if (a := dated(m.group(1))) and (b := dated(m.group(2))) and a != b), None)
+
+
 def not_applied(text: str, measure: tuple, card: asking.Card, defined: list[str]) -> list[str]:
     """["pending"] of "pending failed jobs" when no condition, no source and no field that is read says it: a count never takes the name of a state that the data do not say,
     nor (0.19.0) the one of a delay when it counts failures, or everything."""
     if measure[2].get("agg") != "count":
         return []
+    shown = {norm(t) for v in measure[2].get("lines") or [] for t in re.findall(r"[^\W_]+", str(v))}      # (0.22.0) ("by severity, how many critical?": it has its line)
+    text = " ".join(w for w in text.split() if norm(w.strip(" ,;:?.!")) not in shown) if shown else text
     if card.kind == "index" and (wrong := [w for w in _wrong_words(text) if not _counts(w, measure, card, defined)]):
         return wrong
     known = _source_says(measure, card) | finder.every_token(" ".join(defined)) | {t for c in [*(measure[2].get("only") or []), *(measure[2].get("part") or [])] for x in (c[0], *c[2]) for t in finder.name_tokens(str(x))}
     known |= {t for f, k in card.fields.items() if k == "date" for t in finder.name_tokens(f)}      # ("tickets opened this week": OPENED_AT)
+    known |= _of_its_date(measure[2], re.findall(r"[a-z]+", norm(text)))
     free = card.kind == "index" and not of_a_state(measure[2])
     return [w for w in dict.fromkeys(re.findall(r"[^\W\d_][\w-]*", text)) if (_UNDER_WAY.fullmatch(norm(w)) or free and _ENDED.fullmatch(norm(w))) and not _meant(finder.stem(norm(w))) & known]
 
@@ -424,6 +538,7 @@ _OF_A_NAME = re.compile(r"(?:_(?:total|bucket|sum|count|created|seconds|millisec
 
 def plain(measure: tuple, card: asking.Card, french: bool) -> str:
     """The name of a calculated field when the question has none: "average delivery days"."""
+    from supagent.light import kpis
     from supagent.light.entities import is_thing
     from supagent.light.measures import told_of
     from supagent.light.reading import said_by
@@ -446,6 +561,8 @@ def plain(measure: tuple, card: asking.Card, french: bool) -> str:
         kept = " ".join([*flags, *(" / ".join(str(v) for v in c[2][:3]) for c in values if said_by(c[0]).lower() not in flags)])
         return f"enregistrements {kept}" if french else f"{kept} records"
     if card.kind == "index" and agg == "count" and not field:
+        if any(c[1] == "is" and c[2][0] == "set" and kpis.went_wrong(c[0]) == "failed" for c in only):
+            return "erreurs" if french else "errors"           # (0.22.0) ERROR_CATEGORY is set: "Records (SHOP) by error category" did not say that they are the errors
         return "enregistrements" if french else "records"
     if card.kind == "metric":                                  # (0.19.0) "grid queue pending tasks", never "the highest value"
         name = _OF_A_NAME.sub("", card.name.replace(":", "_")).replace("_", " ").strip().lower()

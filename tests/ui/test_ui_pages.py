@@ -198,6 +198,25 @@ def test_every_part_of_the_data_dictionary(page, sub):
     _no_errors(page)
 
 
+def test_the_page_of_an_index_says_by_which_date_it_is_read_and_why(page):
+    """(0.22.0) "Dated by @timestamp_date (said in the catalog)"."""
+    _open(page, "/supagent/dictionary/#browse")
+    page.wait_for_selector("#sub-browse:not([hidden])", timeout=WAIT)
+    page.select_option("#f-kind", "index")
+    page.wait_for_timeout(1500)
+    for row in page.locator("#sub-browse tbody tr").all()[:12]:
+        row.click()
+        page.wait_for_timeout(700)
+        said = page.locator("#d-body").inner_text()
+        page.click("#d-close")
+        if "Dated by" in said:
+            assert re.search(r"Dated by\s+\S+ \((?:said in the catalog|the main date of its dataset|dashboards \(\d+ panels?\)|chosen from its dates)\)", said), said[:600]
+            break
+    else:
+        pytest.skip("no index with a date was learned here")
+    _no_errors(page)
+
+
 def test_the_catalog_entry_panel_and_the_import_panel(page):
     _open(page, "/supagent/dictionary/#catalog")
     page.wait_for_selector("#sub-catalog:not([hidden])", timeout=WAIT)
@@ -310,6 +329,7 @@ def test_the_robot_opens_the_chat(page):
 def test_the_opening_page_has_the_questions_that_were_set_and_no_other(page):
     """(0.20.0) "How is production?" and those of the settings: at most eight, each one a button."""
     _open(page, "/supagent/")
+    page.click("#new-chat")                                  # (the page comes back to the conversation that was open)
     page.wait_for_selector(".welcome", timeout=WAIT)
     chips = [x.inner_text() for x in page.locator(".welcome .chip").all()]
     assert len(chips) <= 8 and not [x for x in chips if x.startswith("Analyse ") or x == "Errors last night?"], chips

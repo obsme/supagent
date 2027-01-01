@@ -327,7 +327,7 @@ def test_a_panel_that_adds_up_every_server_gives_the_part_of_one(learned):
 
     a = Asked({"host": "srv-3"})
     said, rest = a.expr('sum(rate(nginx_requests[5m])) / sum by (app) (rate(http_requests_total{code="500"}[5m]))')
-    assert said == 'sum(rate(nginx_requests{instance=~"srv\\\\-3(:[0-9]+)?"}[5m])) / sum by (app) (rate(http_requests_total{code="500"}[5m]))' and rest == {}
+    assert said == 'sum(rate(nginx_requests{instance=~"(?i:srv\\\\-3([.][a-z0-9.-]+)?)(:[0-9]+)?"}[5m])) / sum by (app) (rate(http_requests_total{code="500"}[5m]))' and rest == {}
     said, rest = a.expr("db_connections_count")
     assert said == "db_connections_count" and rest == {"host": "srv-3"}
     answer, _t = ask("Analyse Web servers of srv-2")
@@ -356,7 +356,7 @@ def test_other_programs_read_the_platform(learned, app, monkeypatch):
     assert "srv-3" in call(M.describe, ref="srv-3") and "not on the map" in call(M.describe, ref="  ")
     assert "not on the map" in call(M.how_linked, a="srv-3", b="nothing-like-it")
     said = call(M.read, question="Load of the servers on srv-3")
-    assert "srv-3" in said and "60.1" in said
+    assert "Load (1 minute) (srv-3)" in said and "**60.0**" in said      # (0.21.0) the ready figure of the servers
     monkeypatch.setattr(M, "read", lambda username, question: 1 / 0)
     assert call(M.read, question="x").startswith("Not read: ")
 
@@ -570,7 +570,7 @@ def test_a_thousand_dashboards_a_hundred_thousand_metrics(platform, monkeypatch)
     assert steps[(NAMES, "played-metrics")]["metrics"] == 100 * n + 13 and steps[(NAMES, "played-logs")]["indices"] == 216
     more = steps[(MORE, "played-metrics")]
     assert more["always read"] > 9.3 * n and more["profiled"] == more["always read"] + more.get("others", 0) and more["requests"] < 0.45 * n, more
-    assert took < 0.2 * n, took
+    assert took < 0.3 * n, took                               # (0.22.0) (0.2 before: 60 indices that no dashboard shows are read too, and 60 is much beside the 216 of this platform; the number does not grow with it)
     state = {x["system"]: x for x in views._boards_state()["systems"]}["grafana"]
     assert state["failed"] == 20 and state["listed"] == n + 1 and state["dashboards"] == n - 19 and not state["reading"]
     t0 = time.time()

@@ -134,7 +134,7 @@ def counted(c, by=(), **only):
 def quiet_index(monkeypatch):
     from supagent.light import finder
 
-    monkeypatch.setattr(finder, "index", lambda: NS(subjects=set(), used={}, index_words=set()))
+    monkeypatch.setattr(finder, "index", lambda: NS(subjects=set(), used={}, index_words=set(), places=lambda *_a: {}))
 
 
 def test_the_code_says_which_of_two_sources_is_the_main_one(quiet_index):
@@ -152,6 +152,8 @@ def test_the_code_says_which_of_two_sources_is_the_main_one(quiet_index):
     assert main_source(counted(batch, STATUS=["FAILED"]), batch, "failed night jobs", "failed night jobs", some)[1] is batch
     assert main_source(counted(batch, STATUS=["DONE"]), batch, "done jobs", "done jobs", some)[1] is batch
     assert main_source(counted(counter, ["app"], status=["FAILED"]), counter, "failed jobs by app", "failed jobs by app", some)[1] is counter
+    # (0.21.0) "failed jobs and cpu by server": the counter has no servers, the runs have
+    assert main_source(counted(counter, status=["FAILED"]), counter, "failed jobs", "failed jobs and cpu by server", some, "server") == ((1, ["NODE"], {"agg": "count", "only": [["STATE", "=", ["FAILED"]]], "part": []}), runs)
     # not a count, or nothing to compare
     assert main_source((2, [], {"agg": "avg", "only": [], "part": []}), batch, "duration", "duration", some)[1] is batch and main_source(counted(batch), batch, "jobs", "jobs", [batch])[1] is batch
 
@@ -223,3 +225,20 @@ def test_the_source_that_the_question_names_is_read_when_it_holds_the_condition(
         measures, plan, _lost = got(q, **kw)
         assert measures[0][1] is runs and several.elsewhere(plan)
     assert got("failed runs last night")[0][0][1] is runs
+
+
+def test_two_figures_side_by_side_areof_the_same_things(quiet_index):
+    """(0.21.0) The failures of one platform beside the incidents of another: no application in common."""
+    from supagent.light.several import of_the_same_things
+
+    incidents = card("S1", "desk-incidents", docs=900, APPLICATION=["ALPHA", "BETA"], STATE=["OPEN"])
+    far = card("S2", "grid-jobs", docs=900000, APPLICATION=["GAMMA", "DELTA"], STATUS=["FAILED", "OK"])
+    near = card("S3", "desk-runs", docs=9000, APPLICATION=["ALPHA", "ZETA"], STATE_INFO=["FAILED", "OK"])
+    got = of_the_same_things([(counted(far, ["APPLICATION"], STATUS=["FAILED"]), far), (counted(incidents, ["APPLICATION"]), incidents)], "failures and incidents by application", [incidents, far, near])
+    assert got[0] == ((3, ["APPLICATION"], {"agg": "count", "only": [["STATE_INFO", "=", ["FAILED"]]], "part": []}), near) and got[1][1] is incidents
+    same = [(counted(near, ["APPLICATION"]), near), (counted(incidents, ["APPLICATION"]), incidents)]
+    assert of_the_same_things(same, "runs and incidents by application", [incidents, far, near]) is same
+    named = [(counted(incidents, ["APPLICATION"]), incidents), (counted(far, ["APPLICATION"], STATUS=["OK"]), far)]
+    assert of_the_same_things(named, "incidents by application, and the grid", [incidents, far, card("S4", "desk-apps", APPLICATION=["GAMMA"])]) is named      # (the incidents are named: no other source in their place)
+    alone = [(counted(far, ["APPLICATION"]), far), (counted(incidents, ["APPLICATION"]), incidents)]
+    assert of_the_same_things(alone, "jobs and incidents by application", [incidents, far]) is alone

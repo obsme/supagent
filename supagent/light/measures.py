@@ -16,6 +16,7 @@ import logging
 import math
 import re
 import statistics
+import threading
 from contextlib import contextmanager
 from dataclasses import dataclass, field, replace
 from typing import Any, Callable, Iterator
@@ -24,6 +25,7 @@ from superset import db
 
 from supagent.light.reading import (HOSTS, ENOUGH, LINES, NAMELESS, WEEKS, Line, Reading, Shared, _apart, _fit, _legend, _level_line, _no_data, _who, first_point, keep_past, on_the_hour, past,
                                     _quoted, _same, _settle, _sort, _step, judge_peak, stands_out, usual_windows, whole_days)
+from supagent.light import hosts
 from supagent.light.asking import SAID, alone
 from supagent.light.entities import PORT, _number
 from supagent.light.reading import _ident as _series
@@ -35,6 +37,7 @@ log = logging.getLogger(__name__)
 
 NUMBERS = {"long", "integer", "short", "byte", "double", "float", "half_float", "scaled_float", "unsigned_long", "bigint",
            "int"}
+DATES = {"date", "date_nanos", "timestamp"}
 SPLIT_FIRST = ("application", "app", "service", "service_name", "job", "component", "pool", "queue", "node", "host",
                "hostname", "instance", "server", "namespace", "pod", "device", "status", "code", "mountpoint")
 MANY = 60                  # series of a metric past which it is split by one label rather than shown one by one
@@ -55,29 +58,37 @@ def form_of(agg: Any) -> dict[str, Any]:
 
 
 TIMES = {"@minute": 60, "@hour": 3600, "@day": 86400, "@week": 604800}      # (0.18.0) "per day": a line for each day, by its first moment
+TEXT_RECORDS = 20_000                                         # (0.22.0) and when a text without an exact sub-field is what is split by or asked: OpenSearch cannot group it, osagg reads its records
 FEW_RECORDS = 5000                                           # (0.19.1) records that a query may read one by one, when nothing else says it
 ALL = 500                                                     # (0.18.0) values read to put two figures side by side
 
 
 def told_of(only: list[list[Any]]) -> str:
-    return " and ".join(f"{k} {'is not' if op == '!=' else op} {' or '.join(v)}" for k, op, v in only)      # ("ERROR_CATEGORY is set": 0.20.1)
+    def some(v: list[str]) -> str:                            # (0.21.0) (the 40 servers of an application: the first ones, and how many)
+        return " or ".join(v) if len(v) <= 6 else f"{', '.join(v[:3])} and {len(v) - 3} more"
+    return " and ".join(f"{k} {'is not' if op == '!=' else op} {some(v)}" for k, op, v in only)      # ("ERROR_CATEGORY is set": 0.20.1)
 
 
 def _matcher(k: str, op: str, values: list[str]) -> str:
     """A condition on a label, in PromQL."""
     if op == "is":
         return f'{k}{"!=" if values[0] == "set" else "="}""'
+    if hosts.is_server(k):                                    # (0.21.0)
+        return hosts.matcher(k, values, op)
     if len(values) == 1:
         return f'{k}{op}"{_quoted(values[0])}"'
     return f'{k}{"=~" if op == "=" else "!~"}"{_quoted("|".join(re.escape(v) for v in values))}"'
 
 
-def _condition(k: str, op: str, values: list[str]) -> str:
-    """A condition on a field, in SQL."""
+def _condition(k: str, op: str, values: list[str], word: bool = False) -> str:
+    """A condition on a field, in SQL. (0.22.0) `word`: it is a word field, and "" there is no value: seen, 131 "errors" that were the records with ERROR_CATEGORY = ''."""
     if op == "is":                                            # (0.20.1)
-        return f"{_ident(k)} IS {'NOT ' if values[0] == 'set' else ''}NULL"
+        have = values[0] == "set"
+        return f"({_ident(k)} IS NOT NULL AND {_ident(k)} <> '')" if have and word else f"({_ident(k)} IS NULL OR {_ident(k)} = '')" if word else f"{_ident(k)} IS {'NOT ' if have else ''}NULL"
     if op in (">", ">=", "<", "<="):                         # (0.17.0) on a number, its values are one
         return f"{_ident(k)} {op} {float(values[0]):.15g}"
+    if hosts.is_server(k):                                    # (0.21.0) srv-3, SRV-3 and srv-3.example.com are one server, often inside one index
+        return hosts.condition(_ident(k), values, op)
     if len(values) == 1:
         return f"{_ident(k)} {'=' if op == '=' else '<>'} {_text(values[0])}"
     return f"{_ident(k)} {'IN' if op == '=' else 'NOT IN'} ({', '.join(map(_text, values))})"
@@ -90,11 +101,13 @@ def unit_of(name: str, unit: str | None, metric_type: str | None = None) -> str 
     u = str(unit or "").lower()
     if u and u not in ("count", "none", "unknown"):
         return {"seconds": "s", "milliseconds": "ms", "ratio": "percentunit", "percent": "percent"}.get(u, u)
-    base = re.sub(r"_(total|count|sum|bucket)$", "", name)
+    base = re.sub(r"(?:_(?:avg|average|mean|median|max|min|p\d{2,3}|last|current|value))+$", "", re.sub(r"_(total|count|sum|bucket)$", "", name), flags=re.I)      # (0.21.0) db_query_duration_seconds_avg
     for end, said in (("milliseconds", "ms"), ("seconds", "s"), ("_ms", "ms"), ("bytes", "bytes"), ("ratio", "percentunit"),
                       ("percent", "percent"), ("_pct", "percent"), ("_hours", "h"), ("_days", "d"), ("_minutes", "m"), ("_secs", "s"), ("_sec", "s")):      # (0.19.0) FIRST_RESPONSE_HOURS too
         if base.lower().endswith(end):
             return said
+    if (plain := re.sub(r"(?<=[A-Za-z]{2})_(?:l|i|d|f|long|int|integer|double|float)$", "", base)) != base and (got := unit_of(plain, None)):
+        return got                                             # (0.22.0) MEMORY_USED_BYTES_l: the end is how OpenSearch keeps it
     m = re.search(r"_(EUR|USD|GBP|CHF|JPY|CAD|AUD|CNY|HKD|SGD|SEK|NOK|DKK|PLN|TND|MAD)$", base, re.I)
     return m.group(1).upper() if m else None
 
@@ -157,8 +170,8 @@ def _real(name: str, known: dict[str, int] | list[str]) -> str | None:
 def _alike(name: str, known: dict[str, int] | list[str]) -> str | None:
     """The label or field of this name; for a server, the one that names the servers here ("by server": node)."""
     real = _real(name, known)
-    if real is None and str(name or "").strip().lower().rstrip("s") in HOSTS:
-        real = next((x for h in HOSTS for x in known if x.lower() == h), None)
+    if real is None and name and hosts.is_server(str(name).strip()):
+        real = next(iter(hosts.among(known)), None)
     if real is None and name:                                 # (0.19.0) "by app": the label application
         from supagent.light.entities import family_of
 
@@ -220,11 +233,11 @@ def _found(conn: Any, metric: str, labels: dict[str, int], shared: Shared, a: in
             out[real] = written
             continue
         real = _real(k, labels)
-        if real is None and k.lower() in HOSTS:
-            for x in [x for h in HOSTS for x in labels if x.lower() == h]:
-                hit = next((h for h in conn.client.label_values(x, [metric], a, b) if re.sub(r":\d+$", "", h).lower() == v.lower()), None)
+        if real is None and hosts.is_server(k):
+            for x in hosts.among(labels)[:4]:
+                hit = next((h for h in conn.client.label_values(x, [metric], a, b) if hosts.same(h, v)), None)
                 if hit:
-                    real, v = x, hit
+                    real, v = x, v if hosts.several(v) else hit
                     break
         if real:
             out[real] = v
@@ -250,6 +263,29 @@ def by_the_servers(word: str, names: list[str], names_of: Callable[[str], list[s
         elif mine := [v for v in names_of(name) if says(v)]:
             return [[name, "=", mine]]
     return None
+
+
+def _once(where: dict[str, str], only: list[list[Any]]) -> list[list[Any]]:
+    """(0.21.0) The conditions without those that the thing named in the question says already: "SERVER = srv-3 and SERVER = SRV-3.CORP.EXAMPLE"."""
+    def said(c: list[Any]) -> bool:
+        v = where.get(c[0])
+        return v is not None and c[1] == "=" and len(c[2]) == 1 and (hosts.same(str(c[2][0]), v) if hosts.is_server(c[0]) else str(c[2][0]).lower() == v.lower())
+    return [c for c in only if not said(c)]
+
+
+def servers_of(value: str, moment: dt.datetime, name: str = "") -> tuple[list[str], str]:
+    """The servers of this thing by the map, for the person who asks. Never an error: the figure is then said to be of all."""
+    from flask import g
+
+    from supagent.light import entities as E
+
+    try:
+        name = name or getattr(getattr(g, "user", None), "username", "")
+        return E.servers_of(value, name, moment) if name and E.ready_atlas() is not None else ([], "")
+    except Exception as ex:  # pylint: disable=broad-except
+        db.session.rollback()
+        log.info("supagent: the servers of %s are not known: %s", value, ex)
+        return [], ""
 
 
 def _said(r: Reading, where: dict[str, str], missing: list[str], by: list[str], split: list[str]) -> None:
@@ -318,7 +354,7 @@ class OnMetric:
 
     def filled(self, seconds: int, step: int) -> str:
         each = max(300, seconds // (96 if self.most else 24))      # (a peak is looked for every quarter of an hour of a day, each rate over that quarter: none is missed between two)
-        return self.expr.replace("__WINDOW__", f"{seconds}s").replace("__EACH__", f"{each}s").replace("__STEP__", f"{(each if self.most else 300) if self.wide else max(300, 2 * step)}s")
+        return self.expr.replace("__WINDOW__", f"{seconds}s").replace("__EACH__", f"{each}s").replace("__STEP__", f"{(each if self.most else 300) if self.wide else max(600, 2 * step)}s")      # (0.21.0) (two readings at least, also of an exporter that is read every five minutes)
 
 
 def on_metric(conn: Any, r: Reading, known: tuple[str, str, str | None, int | None], labels: dict[str, int], shared: Shared, by: list[str] | None, agg: Any) -> OnMetric:
@@ -336,9 +372,15 @@ def on_metric(conn: Any, r: Reading, known: tuple[str, str, str | None, int | No
     if not labels:                                            # no dashboard shows it: its name was learned, not its labels
         labels = {x: 0 for x in conn.client.label_names([name], a, b) if x != "__name__"}
     where, missing = _found(conn, name, labels, shared, a, b) if labels else (dict(shared.where), [])     # (no data: said below)
-    for k in [k for k in missing if k.lower() not in HOSTS]:
-        if (more := by_the_servers(shared.where[k], [x for h in HOSTS for x in labels if x.lower() == h], lambda x: conn.client.label_values(x, [name], a, b), only)) is not None:
+    for k in [k for k in missing if not hosts.is_server(k)]:
+        if (more := by_the_servers(shared.where[k], hosts.among(labels)[:3], lambda x: conn.client.label_values(x, [name], a, b), only)) is not None:
             only, missing, r.in_names = only + more, [x for x in missing if x != k], [*r.in_names, shared.where[k]]
+        elif own := next(iter(hosts.among(labels)), ""):
+            some, read_in = shared.once(("servers of", shared.where[k]), lambda k=k: servers_of(shared.where[k], w.end))      # (0.21.0) this source knows servers, no application: those that the map gives to it
+            r.servers = some
+            if some:
+                only, missing, r.on_its = only + [[own, "=", [hosts.parts(x)[0] if not hosts.twins(hosts.parts(x)[0]) else x for x in some]]], [x for x in missing if x != k], [*r.on_its, (shared.where[k], len(some), read_in)]
+    only = _once(where, only)
     timed = next((TIMES[c] for c in by or [] if c in TIMES), 0)
     by = [c for c in by or [] if c not in TIMES] if timed else by
     split = [x for x in (_splits(c, labels) for c in by or []) if x and x != "le"]
@@ -347,11 +389,12 @@ def on_metric(conn: Any, r: Reading, known: tuple[str, str, str | None, int | No
     if not split and not by and not timed and not where and not only and not share and not together and figure is None and (series or 0) > 12:
         split = _split({k: v for k, v in labels.items() if k not in where}, series)
     if figure is not None and not split and not by and not where and not timed and not figure.get("whole"):      # nobody is named: each server
-        split = [x for h in HOSTS for x in labels if x.lower() == h][:1] or _split(labels, series)
+        split = hosts.among(labels)[:1] or _split(labels, series)
         from supagent.light import resources
 
         split += resources.part_of(figure, labels, split)
-    parts = [matcher(k, v, v) for k, v in where.items()] + [f'{k}=~"({_quoted("|".join(re.escape(PORT.sub("", v)) for v in vs))})(:[0-9]+)?"' if any(PORT.search(v) for v in vs) else _matcher(k, "=", vs) for k, vs in few]
+    parts = [matcher(k, v, v) for k, v in where.items()] + [f'{k}=~"({_quoted("|".join(re.escape(PORT.sub("", v)) for v in vs))})(:[0-9]+)?"' if any(PORT.search(v) for v in vs) and not hosts.is_server(k)
+                                                            else _matcher(k, "=", vs) for k, vs in few]
     cond = [_matcher(k, op, v) for k, op, v in only]
     match, counted = ("{" + ", ".join(x) + "}" if x else "" for x in (parts + cond, parts + cond + [_matcher(*c) for c in share]))
     unit = unit_of(name, own_unit, kind)
@@ -419,6 +462,7 @@ def on_metric(conn: Any, r: Reading, known: tuple[str, str, str | None, int | No
         r.title += f", {', '.join(where.values())}"
     elif where:
         r.of = " and ".join(f"{k} = {v}" for k, v in where.items())
+    r.limits = [[k, "=", [v]] for k, v in where.items()] + [list(c) for c in only]
     _said(r, shared.where, missing, [c for c in by or [] if c != "le"], split)
     if split and figure is not None and (thing := resources.RESOURCES[figure["resource"]].thing or (split[0] if len(split) > 1 else "")):
         r.by = ", ".join([thing, *split[1:]])
@@ -457,8 +501,8 @@ def _metric(conn: Any, r: Reading, known: tuple[str, str, str | None, int | None
         return out
 
     def named(lab: dict[str, str], alone: bool) -> str:
-        own = {k: v for k, v in lab.items() if k not in where and not (k == "instance" and {"node", "host", "pod"} & set(lab))}
-        out = ", ".join(where.values()) if alone and where else _legend(own, None, alone) or ("total" if total else "all")
+        own = {k: v for k, v in lab.items() if (k not in where or hosts.several(where[k])) and not (k == "instance" and {"node", "host", "pod"} & set(lab))}
+        out = ", ".join(where.values()) if alone and where and not any(hosts.several(v) for v in where.values()) else _legend(own, None, alone) or ("total" if total else "all")
         if figure is not None and len(own) > 1 and not (alone and where):      # "srv-a, USERS": the server, then its part
             out = ", ".join(PORT.sub("", own[k]) for k in dict.fromkeys([*split, *own]) if k in own)
         return PORT.sub("", out) if figure is not None else out      # (a server's CPU is not its exporter's port's)
@@ -511,6 +555,7 @@ def _metric(conn: Any, r: Reading, known: tuple[str, str, str | None, int | None
                              _same(names, {k: (n, max(v for _t, v in pts)) for k, n, pts in said})))
 
     if usual:
+        _so_far(r, lines)
         read_all([on_the_hour(w.before(k), w) for k in range(1, WEEKS + 1)])
         if len(seen) < ENOUGH:                                # its server keeps less than three weeks: the days before
             weeks, seen = seen, []
@@ -525,6 +570,31 @@ def _metric(conn: Any, r: Reading, known: tuple[str, str, str | None, int | None
             if stands_out(line):
                 judge_peak(line, [p[key] for _v, p in seen[:3] if key in p])
         _sort(r, list(lines.values()))
+    return r
+
+
+_HERE = threading.local()                                     # (0.22.0) .keep: what is told of a figure as soon as its own period is read (read_each)
+
+
+def _so_far(r: Reading, lines: dict[Any, Line], split: list[str] = (), count: bool = False, full: bool = True) -> None:
+    """(0.22.0) The figure of the period, before the weeks that it is compared with are read: what is said when their queries take too long. Seen: "its server did not answer in time" of a
+    count that had been read in a second."""
+    keep = getattr(_HERE, "keep", None)
+    if keep is None or not lines:
+        return
+    got = replace(r, lines=[], every=dict(r.every), partial=True)
+    _settle(got, {k: replace(x) for k, x in lines.items()}, [], lambda _k: count, [], full)
+    keep(_named_apart(got, split, count))
+
+
+def _named_apart(r: Reading, split: list[str], count: bool) -> Reading:
+    """The records without a name (no value, or "") are said under the table, never ranked among the names."""
+    if len(split) == 1 and len(r.lines) > 1:                 # (0.19.0) "None is first for failed jobs": the records without a server are no server
+        blank = [x for x in r.lines if x.name in NAMELESS]
+        r.nameless = blank[0] if blank else None
+        if len(blank) > 1 and count:                           # (0.22.0) (no value, and "": both are records without a name)
+            r.nameless = Line(name="None", value=sum(x.value or 0 for x in blank), usual=sum(x.usual or 0 for x in blank) if any(x.usual is not None for x in blank) else None)
+        r.lines = [x for x in r.lines if x not in blank]
     return r
 
 
@@ -640,11 +710,32 @@ class OnIndex:
     missing: list[str] = field(default_factory=list)          # those this index has no field for
     split: list[str] = field(default_factory=list)
     timed: str = ""
+    loose: frozenset[str] = frozenset()                        # (0.22.0) the texts without an exact sub-field (keyword)
+    ways: frozenset[str] = frozenset()                         # (0.21.0) the fields that write one server in several ways
 
     @property
     def cond(self) -> str:
         """The conditions, after those on the time."""
-        return "".join(f" AND {_ident(k)} = {_text(v)}" for k, v in self.where.items()) + "".join(f" AND {_condition(*c)}" for c in self.only)
+        return "".join(f" AND {_condition(k, '=', [v])}" for k, v in self.where.items()) + "".join(f" AND {self.is_(c)}" for c in self.only)
+
+    def is_(self, c: list[Any]) -> str:
+        """This condition, in SQL, for the type that its field has here."""
+        from supagent.light.asking import kind_of
+
+        t = str(self.fields.get(c[0]) or "").lower()
+        return _condition(*c, word=c[1] == "is" and t not in ("", "boolean", "ip", "text") and kind_of(t) == "word")      # ("" has no word: a text without any is not there)
+
+    def by_records(self, w: Window) -> tuple[str, int]:
+        """(the text that OpenSearch cannot group or compare, among what is asked; how many records are to be read for it). ("", 0): none is asked."""
+        asked = [f for f in dict.fromkeys([*self.split, *self.where, *(c[0] for c in [*self.only, *self.share] if c[1] != "is")]) if f in self.loose]
+        if not asked:
+            return "", 0
+        rest = replace(self, only=[c for c in self.only if c[0] not in self.loose], where={k: v for k, v in self.where.items() if k not in self.loose})
+        return asked[0], _like_these(rest, w)
+
+    def col(self, name: str) -> str:
+        """The SQL of a field to split by: one line for each server, however it is written."""
+        return hosts.one_name(_ident(name)) if name in self.ways else _ident(name)
 
     def during(self, w: Window) -> str:
         t = _ident(self.time_field)
@@ -664,6 +755,7 @@ def on_index(obj: Any, shared: Shared, by: list[str] | None = None, agg: Any = N
 
     lowest = isinstance(agg, dict) and bool(agg.get("lowest"))
     among = (agg.get("among") or {}) if isinstance(agg, dict) else {}
+    obj_how, agg_of = form_of(agg), agg
     agg, only, share = how_of(agg)
     index = obj.name if obj.kind == "index" else obj.parent
     r = Reading(system="field", board="", board_title="", title=index if obj.kind == "index" else f"{index}.{obj.name}")
@@ -677,10 +769,16 @@ def on_index(obj: Any, shared: Shared, by: list[str] | None = None, agg: Any = N
     r.board_title = database.database_name
     head = db.session.query(KObject).filter_by(source_id=obj.source_id, kind="index", name=index).first()
     r.ended = _last_known(head, shared.window)
-    fields = x.fields = {n: t for n, t in db.session.query(KObject.name, KObject.data_type).filter(
-        KObject.source_id == obj.source_id, KObject.kind == "field", KObject.parent == index, KObject.gone_at.is_(None))}
+    known = db.session.query(KObject.name, KObject.data_type, KObject.stats["text"].as_string()).filter(
+        KObject.source_id == obj.source_id, KObject.kind == "field", KObject.parent == index, KObject.gone_at.is_(None)).all()
+    fields = x.fields = {n: t for n, t, _text in known}
+    x.loose = frozenset(n for n, _t, text in known if text)
     x.time_field = ((head.stats or {}).get("time_field") if head is not None else None) or next((n for n, t in fields.items() if t in ("date", "date_nanos", "timestamp")), "")
-    r.undated = not x.time_field
+    if isinstance(own := obj_how.get("dated_by"), str) and own in fields:      # (0.22.0) "closed this week": the week in which they were closed
+        x.time_field = own
+    elif obj.kind == "field" and str(obj.data_type or "").lower() in DATES and not (isinstance(agg_of, dict) and agg_of.get("between")):
+        x.time_field = obj.name                                # (0.22.0) (the figure of a date, closed_on: how many are dated by it in this period; a line for each moment says nothing)
+    r.undated, r.dated = not x.time_field, x.time_field if x.time_field.lower() not in ("@timestamp", "timestamp") else ""
     if r.undated and (not undated or any(c in TIMES for c in by or [])):
         r.status, r.reason = "skipped", "this index has no time field: no period to read"
         return x
@@ -690,7 +788,7 @@ def on_index(obj: Any, shared: Shared, by: list[str] | None = None, agg: Any = N
         """This field held the value in the weeks that are read: HOST may be the server, or where the job was sent from."""
         a, b = shared.window.before(WEEKS).start, shared.window.end
         _c, rows, _cut = _run(database, f"SELECT COUNT(*) AS v FROM {_ident(index)} WHERE {t} >= '{a:%Y-%m-%d %H:%M:%S}' AND {t} < "
-                                        f"'{b:%Y-%m-%d %H:%M:%S}' AND {_ident(name)} = {_text(v)}", 1, extract=False)
+                                        f"'{b:%Y-%m-%d %H:%M:%S}' AND {_condition(name, '=', [v])}", 1, extract=False)
         return bool(rows and rows[0][0])
 
     asked = shared.asked()
@@ -700,8 +798,8 @@ def on_index(obj: Any, shared: Shared, by: list[str] | None = None, agg: Any = N
             x.where[real] = written
             continue
         real = _real(k, fields)
-        if real is None and k.lower() in HOSTS:               # a server known as node: under the field that names it here
-            real = next((f for h in HOSTS for f in fields if f.lower() == h and holds(f, v)), None)
+        if real is None and hosts.is_server(k):               # a server known as node: under the field that names it here
+            real = next((f for f in hosts.among(fields)[:3] if holds(f, v)), None)
         if real is None and (only_one := _splits(k, list(fields))) is not None:      # (0.19.0) "only in emea": SALES_REGION, as "by region" is, when it holds the value
             real, v = next(((only_one, x) for x in dict.fromkeys((v, v.upper(), v.lower(), v.capitalize())) if holds(only_one, x)), (None, v))
         if real:
@@ -713,14 +811,25 @@ def on_index(obj: Any, shared: Shared, by: list[str] | None = None, agg: Any = N
         stats = db.session.query(KObject.stats).filter_by(source_id=obj.source_id, kind="field", parent=index, name=name, gone_at=None).scalar() or {}
         return [str(v) for v in stats.get("values") or []] if _number(stats.get("cardinality")) <= len(stats.get("values") or []) else []
 
-    for k in [k for k in x.missing if k.lower() not in HOSTS]:
-        if (more := by_the_servers(shared.where[k], [f for h in HOSTS for f in fields if f.lower() == h], names_of, only)) is not None:
+    for k in [k for k in x.missing if not hosts.is_server(k)]:
+        if (more := by_the_servers(shared.where[k], hosts.among(fields)[:3], names_of, only)) is not None:
             only, x.missing, r.in_names = only + more, [m for m in x.missing if m != k], [*r.in_names, shared.where[k]]
     x.timed = next((c for c in by or [] if c in TIMES), "")
     x.split = [f for f in (_splits(b, [n for n, t in fields.items() if str(t or "").lower() not in {*NUMBERS, "date", "date_nanos", "timestamp"}] if b not in fields else fields) for b in by or [] if b not in TIMES) if f]
     few, own_split = _among(among, lambda a, k: a.field(fields, k, index))
-    x.split, x.only = own_split or x.split, only + [[k, "=", vs] for k, vs in few]
+    x.split, x.only = own_split or x.split, _once(x.where, only) + [[k, "=", vs] for k, vs in few]
+    r.limits = [[k, "=", [v]] for k, v in x.where.items()] + x.only
+    x.ways = frozenset(f for f in [*x.split, *([obj.name] if agg == "distinct" and obj.kind == "field" else [])] if hosts.is_server(f) and _many_ways(obj.source_id, index, f))
     return x
+
+
+def _many_ways(source: int, index: str, name: str) -> bool:
+    """Whether this field of an index writes one server in several ways, or may (its list was cut)."""
+    from supagent.models import KObject
+
+    stats = db.session.query(KObject.stats).filter_by(source_id=source, kind="field", parent=index, name=name, gone_at=None).scalar() or {}
+    values = [str(v) for v in stats.get("values") or []]
+    return hosts.written_in_ways(values) and not any(hosts.twins(hosts.parts(v)[0]) for v in values)
 
 
 def read_field(obj: Any, shared: Shared, by: list[str] | None = None, agg: str | None = None, usual: bool = True) -> Reading:
@@ -752,14 +861,16 @@ def read_field(obj: Any, shared: Shared, by: list[str] | None = None, agg: str |
         measure = f"QUANTILE_CONT({each}, {0.95 if how == 'p95' else 0.5})" if how in ("p95", "median") else f"{how.upper()}({each})"
         what, count = f"{dict(SAID, p95='95th percentile', median='median').get(how, how)} time from {pair[0]} to {pair[1]}", False
     elif share:
-        measure, what, count = f"100.0 * COUNT(*) FILTER (WHERE {' AND '.join(_condition(*c) for c in share)}) / COUNT(*)", f"share of {told_of(share)}", False
+        measure, what, count = f"100.0 * COUNT(*) FILTER (WHERE {' AND '.join(x.is_(c) for c in share)}) / COUNT(*)", f"share of {told_of(share)}", False
+    elif obj.kind == "field" and str(obj.data_type or "").lower() in DATES and how != "distinct":
+        measure, what, count = "COUNT(*)", "documents", True   # (0.22.0) (dated by it: see on_index)
     elif obj.kind == "field" and not number and how != "distinct":
         split = [obj.name] if obj.name not in where else split      # the documents per value of a word
         measure, what, count = "COUNT(*)", "documents", True
     elif obj.kind == "index" or how == "count":
         measure, what, count = "COUNT(*)", "documents", True
     elif how == "distinct":
-        measure, what, count = f"COUNT(DISTINCT {f})", f"distinct {obj.name}", False
+        measure, what, count = f"COUNT(DISTINCT {x.col(obj.name)})", f"distinct {obj.name}", False
     elif how in ("p95", "median"):
         measure, what, count = f"QUANTILE_CONT({f}, {0.95 if how == 'p95' else 0.5})", f"{'95th percentile' if how == 'p95' else 'median'} of {obj.name}", False
     else:
@@ -772,7 +883,8 @@ def read_field(obj: Any, shared: Shared, by: list[str] | None = None, agg: str |
     _said(r, shared.where, x.missing, by or [], split)
     r.unit = "s" if len(pair) == 2 else "percent" if share else unit_of(obj.name, obj.unit) if number and how not in ("count", "distinct") else None      # (0.19.0) of a sum too: "614,831 EUR", "6.9 h"
     r.adds = count or how == "distinct"
-    cols = f"DATE_TRUNC('{timed[1:]}', {t})" if timed else ", ".join(_ident(c) for c in split)
+    r.in_all = count and bool(split) and bool(agg_.get("unasked"))
+    cols = f"DATE_TRUNC('{timed[1:]}', {t})" if timed else ", ".join(x.col(c) for c in split)
 
     def sql(win: Window) -> str:
         kept = x.cond[5:] if r.undated else x.during(win) + x.cond
@@ -827,7 +939,12 @@ def read_field(obj: Any, shared: Shared, by: list[str] | None = None, agg: str |
         try:
             plan = explained(database, r.query)
         except Refused:
-            if len(pair) != 2 or _run(database, f"SELECT COUNT(*) AS n FROM {_ident(index)} WHERE {x.during(w)}{x.cond}", 1, extract=False)[1][0][0] > FEW_RECORDS:
+            loose, many = x.by_records(w)
+            if loose:                                         # (0.22.0) "notices by severity", a text without keyword: read when there are few; else why not, and what to do
+                if many > TEXT_RECORDS:
+                    raise Refused(f"{loose} is a text without an exact sub-field (keyword): {many:,} records would be read one by one. Ask a shorter period") from None
+                usual = usual and many <= FEW_RECORDS
+            elif len(pair) != 2 or _run(database, f"SELECT COUNT(*) AS n FROM {_ident(index)} WHERE {x.during(w)}{x.cond}", 1, extract=False)[1][0][0] > FEW_RECORDS:
                 raise                                        # (0.19.1) (the time between two dates of some hundred tickets: they are read, there are few)
             plan = ""
         except Exception as ex:  # pylint: disable=broad-except   (an osagg that explains nothing: the query runs, with the same checks)
@@ -838,6 +955,8 @@ def read_field(obj: Any, shared: Shared, by: list[str] | None = None, agg: str |
     now = {k: v for k, v in ask(w).items()}
     r.every, r.full = {", ".join(k): v for k, v in now.items()} if split or timed else {"": v for v in [*now.values(), *([0.0] if count and not now else [])][:1]}, whole[w.start]
     befores, all_there = [], []
+    if usual:
+        _so_far(r, {k: Line(name=", ".join(k), value=v) for k, v in now.items()}, split, count, whole[w.start])
     for win in usual_windows(r, w, first) if usual else ():
         got = ask(win)
         if got:
@@ -859,9 +978,7 @@ def read_field(obj: Any, shared: Shared, by: list[str] | None = None, agg: str |
         elif where or only:
             return _none(r, where, only)
     _settle(r, {k: Line(name=", ".join(k), value=v) for k, v in now.items()}, befores, lambda _k: count, all_there, whole[w.start])
-    if len(split) == 1 and len(r.lines) > 1:                 # (0.19.0) "None is first for failed jobs": the records without a server are no server
-        r.nameless = next((x_ for x_ in r.lines if x_.name in NAMELESS), None)
-        r.lines = [x_ for x_ in r.lines if x_ is not r.nameless]
+    _named_apart(r, split, count)
     if not r.lines:
         r.status, r.reason = ("quiet", "none of the records of this period") if r.zero else ("empty", "nothing in this period")
     return r
@@ -891,7 +1008,7 @@ def _nearest(x: OnIndex, w: Window) -> tuple[str, float] | None:
     limit = next((c for c in x.only if c[1] in (">", ">=", "<", "<=")), None)
     if limit is None:
         return None
-    others = "".join(f" AND {_condition(*c)}" for c in x.only if c is not limit) + "".join(f" AND {_ident(k)} = {_text(v)}" for k, v in x.where.items())
+    others = "".join(f" AND {x.is_(c)}" for c in x.only if c is not limit) + "".join(f" AND {_condition(k, '=', [v])}" for k, v in x.where.items())
     _c, rows, _cut = _run(x.database, f"SELECT {'MAX' if limit[1][0] == '>' else 'MIN'}({_ident(limit[0])}) AS v FROM {_ident(x.index)} WHERE {x.during(w)}{others}", 1, extract=False)
     return (str(limit[0]), float(rows[0][0])) if rows and rows[0][0] is not None else None
 
@@ -907,7 +1024,7 @@ def edges(obj: Any, shared: Shared, agg: Any, by: list[str] | None = None) -> di
     x = on_index(obj, shared, by, agg)
     if x.r.status == "skipped":
         return {}
-    t, cols = _ident(x.time_field), ", ".join(_ident(c) for c in x.split)
+    t, cols = _ident(x.time_field), ", ".join(x.col(c) for c in x.split)
     sql = f"SELECT {cols + ', ' if cols else ''}MIN({t}) AS a, MAX({t}) AS b, COUNT(*) AS n FROM {_ident(x.index)} WHERE {x.during(shared.window)}{x.cond}"
     _c, rows, cut = _run(x.database, sql + (f" GROUP BY {cols} ORDER BY n DESC" if cols else ""), ALL, extract=False)
     if cut and cols:                                           # (0.20.1) the texts of the errors, by thousands: the last one is not among the most frequent ones
@@ -974,12 +1091,20 @@ def read_named(username: str, items: list[tuple[int, list[str], str | None]], sh
 
 def read_each(username: str, items: list[tuple[int, list[str], Any, Shared, bool]], seconds: float) -> list[Reading]:
     """(0.18.0) The same, each over its own period, with its usual or without."""
+    import time
+
     from supagent.light.reading import _short
 
-    def work(ident: int, by: list[str], agg: Any, shared: Shared, usual: bool) -> Any:
+    begun: dict[int, tuple[Reading, float]] = {}
+
+    def work(n: int, ident: int, by: list[str], agg: Any, shared: Shared, usual: bool) -> Any:
         def read(obj: Any) -> Reading:
             t0 = dt.datetime.now()
-            r = read_metric(obj, shared, by, agg, usual) if obj.kind == "metric" else read_field(obj, shared, by, agg, usual)
+            _HERE.keep = lambda r: begun.__setitem__(n, (r, time.monotonic()))
+            try:
+                r = read_metric(obj, shared, by, agg, usual) if obj.kind == "metric" else read_field(obj, shared, by, agg, usual)
+            finally:
+                _HERE.keep = None
             r.seconds = round((dt.datetime.now() - t0).total_seconds(), 2)
             return r
         return ident, read
@@ -987,8 +1112,10 @@ def read_each(username: str, items: list[tuple[int, list[str], Any, Shared, bool
     for ident, by, agg, shared, usual in items:
         also = (agg.get("also") or []) if isinstance(agg, dict) else []
         every.append([(ident, by, agg, shared, usual)] + [(i, by, {**agg, "way": n}, shared, usual) for i, n in also])
-    for name, got, ex in together(username, [work(*x) for some in every for x in some], seconds):
-        out.append(got if got is not None else Reading(system="metric", board="", board_title="", title=name, status="error", reason=_short(ex)) if ex is not None else
+    for n, (name, got, ex) in enumerate(together(username, [work(n, *x) for n, x in enumerate(x for some in every for x in some)], seconds, begun)):
+        if got is None and n in begun:                         # (0.22.0) only the weeks before were too slow
+            log.info("supagent: %s is not compared with the weeks before: %s", name, _short(ex) if ex is not None else "too slow")
+        out.append(got if got is not None else begun[n][0] if n in begun else Reading(system="metric", board="", board_title="", title=name, status="error", reason=_short(ex)) if ex is not None else
                    Reading(system="metric", board="", board_title="", title=name, status="late", reason="its server did not answer in time"))
     turn = iter(out)
     return [_joined([next(turn) for _x in some]) for some in every]
@@ -1023,7 +1150,10 @@ SILENT_S, BRIEF = 60.0, 10.0                                 # a source that lef
 _SILENT: dict[int, tuple[int, float]] = {}
 
 
-def together(username: str, works: list[tuple[int, Any]], seconds: float) -> list[tuple[str, Any, BaseException | None]]:
+COMPARE_S = 12.0                                             # (0.22.0) seconds more, once the figures of the period are read, for the weeks they are compared with
+
+
+def together(username: str, works: list[tuple[int, Any]], seconds: float, begun: dict[int, tuple[Any, float]] | None = None) -> list[tuple[str, Any, BaseException | None]]:
     """(0.19.0) [(the object's name, what the work gave, its error)] of [(supagent_object id, the work on it)], all at the same time, as the user;
     (.., None, None): not done within `seconds`. Each source has its own threads: one that hangs keeps the others from nothing, and each thread takes a
     connection of Superset's own pool for a moment, which has 15."""
@@ -1075,8 +1205,12 @@ def together(username: str, works: list[tuple[int, Any]], seconds: float) -> lis
         threads += [(threading.Thread(target=some, args=(todo, limit), daemon=True, name=f"supagent-measure-{source}-{i}"), limit) for i in range(min(AT_ONCE, len(mine)))]
     for t, _l in threads:
         t.start()
+    def waits() -> bool:
+        """Something is not read yet, or its comparison still has time."""
+        return not begun or any(i not in done and (i not in begun or time.monotonic() - begun[i][1] < COMPARE_S) for i in range(len(works)))
     for t, limit in threads:
-        t.join(max(0.0, limit - time.monotonic()))
+        while t.is_alive() and time.monotonic() < limit and waits():
+            t.join(min(0.25, max(0.0, limit - time.monotonic())) if begun is not None else max(0.0, limit - time.monotonic()))
     for source, mine in of.items():
         if done & {i for i, _d, _w in mine}:
             _SILENT.pop(source, None)

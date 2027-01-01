@@ -23,6 +23,7 @@ from typing import Any, Callable, Iterable
 
 from superset import db
 
+from supagent.knowledge import roles
 from supagent.knowledge.words import norm
 from supagent.light import finder, setting
 
@@ -76,7 +77,11 @@ class Card:
     timed: str = ""                                          # (0.20.1) the field that dates its records: the program reads the dates
     many: dict[str, int] = field(default_factory=dict)       # (0.20.1) field -> how many values it has, when it was learned
     codes: dict[str, str] = field(default_factory=dict)      # (0.20.0) field -> what somebody wrote that its codes mean: "0 = OK, 2 = failed"
+    of_others: frozenset[str] = frozenset()                  # (0.22.0) its fields that bear the name of another application than the one of the question
     notes: dict[str, str] = field(default_factory=dict)      # (0.20.0) field -> what somebody wrote of it in the catalog, whole
+    full: dict[str, float] = field(default_factory=dict)     # (0.22.0) field -> the percent of the records that have it, when few have
+    roles: dict[str, str] = field(default_factory=dict)      # (0.22.0) field -> what it is (knowledge.roles): state, code, text, identifier...
+    over: dt.date | None = None                              # (0.22.0) its records end before the period that is asked
     keys: set[str] = field(default_factory=set)              # (0.19.0) the fields with one value for each record: RUN_ID, a JOB_ID of one run. They name nothing
 
 
@@ -128,6 +133,11 @@ def cards(q: str, words: list[str], sources: set[int], allowed: Callable[[int], 
     for h in [*near, *first]:
         if h.kind == "field":
             marked[(h.source, "index", h.parent)].add(h.name)
+    by_field = {(h.source, "index", h.parent) for h in [*near, *first] if h.kind == "field"} - {(h.source, "index", h.name) for h in [*near, *first] if h.kind == "index"}
+    if len(by_field) > 1:                                      # (0.22.0) five indices have ERROR_DESCRIPTION: the one of the jobs of X first, not the first ones that were learned
+        at_ = {(s, k, n): i for i, (s, k, n, _v) in enumerate(ix.rank(words, named, sources, [], 60))}
+        order = iter(sorted((x for x in dict.fromkeys(own) if x in by_field), key=lambda x: at_.get(x, 99)))
+        own = [next(order) if x in by_field else x for x in dict.fromkeys(own)]
     own += [(s, "index", n) for n in also for s in sorted(sources) if (s, "index", n) in ix.place_at]      # (0.19.0) these ones only
     top = ranked[0][3] if ranked else 0.0
     told = {t.lower() for line in definitions(words) for t in re.findall(r"[A-Za-z_][\w@.]*", line)}      # the fields the team's definitions name
@@ -143,7 +153,7 @@ def cards(q: str, words: list[str], sources: set[int], allowed: Callable[[int], 
         if o is None:
             continue
         key = (source, kind, name)
-        if at >= len(own) and key not in late and ended(o.stats, since):
+        if (at >= len(own) or len(by_field) > 1 and key in by_field) and key not in late and ended(o.stats, since):
             late.add(key)
             turns.append(key)
             continue
@@ -174,6 +184,25 @@ def ended(stats: Any, since: dt.datetime | None) -> dt.date | None:
     return last if since is not None and last + STOPPED < since.date() and last + STOPPED <= day else None
 
 
+def _of_others(rows: list[Any], said: Iterable[str]) -> tuple[frozenset[str], frozenset[str]]:
+    """(0.22.0) (the fields that bear the name of another thing than the one that is named, those that bear its name): an index that many applications write has ORCHID_STEPS.load.duration beside
+    TULIPS_STEPS.load.duration, by hundreds. Asked of ORCHID, those of TULIPS are empty, and they took the place of the others in what the LLM reads, and in what was asked back."""
+    from supagent.light import hosts
+    from supagent.light.entities import is_thing
+
+    low, mine, others = {str(v).lower() for v in said}, set(), set()
+    for f in rows:
+        values = {str(v).lower() for v in (f.stats or {}).get("values") or []}
+        if values & low and is_thing(f.name) and not hosts.is_server(f.name):
+            mine |= values & low
+            others |= values - low
+    others = {v for v in others - mine if len(v) >= 3 and v.isalnum() and not v.isdigit()}
+    if not others:
+        return frozenset(), frozenset()
+    named = {f.name: set(re.findall(r"[a-z0-9]+", f.name.lower())) for f in rows}
+    return frozenset(n for n, t in named.items() if t & others and not t & mine), frozenset(n for n, t in named.items() if t & mine)
+
+
 def _card(key: str, o: Any, marked: set[str], said: list[str], words: set[str], told: set[str], since: dt.datetime | None = None) -> Card | None:
     """`said`: the values the question writes; `words`: its words ("failed" is the value FAILED of a status); `told`: the names the
     team's definitions write."""
@@ -185,8 +214,9 @@ def _card(key: str, o: Any, marked: set[str], said: list[str], words: set[str], 
     rows = db.session.query(KObject).filter(KObject.source_id == o.source_id, KObject.kind == ("field" if o.kind == "index" else "label"),
                                             KObject.parent == o.name, KObject.gone_at.is_(None)).all()
     time_field = (o.stats or {}).get("time_field")
-    c.timed = str(time_field or "")
+    c.timed, c.over = str(time_field or ""), ended(o.stats, since)
     lines: list[tuple[tuple, str]] = []
+    c.of_others, its_own = _of_others(rows, said) if o.kind == "index" else (frozenset(), frozenset())
     own = words - set(finder.name_tokens(o.name))              # (0.18.0) "the duration of the jobs", of an index of jobs: its field of a duration, before the ones that also speak of jobs
     for f in rows:
         kind = "word" if o.kind == "metric" else kind_of(f.data_type)
@@ -209,15 +239,29 @@ def _card(key: str, o: Any, marked: set[str], said: list[str], words: set[str], 
             c.keys.add(f.name)
         if many is not None:
             c.many[f.name] = many
+        its = roles.role(f.name, f.data_type, stats, o.stats, str(f.unit or "")) if o.kind == "index" else None
+        named = f.name in marked or f.name.lower() in told
+        if its is not None:
+            c.roles[f.name] = its.key
+            if its.rare is not None:
+                c.full[f.name] = its.rare
         if kind == "date" or o.kind == "index" and str(f.data_type or "").lower() not in WORD | NUMBER and f.name not in marked and f.name.lower() not in told and not set(finder.name_tokens(f.name)) <= words:
             continue                                           # (0.20.1) (a field that the connector computes: it can be asked; shown when it is named)
         low = {v.lower() for v in said}
-        hit = [v for v in values[:200] if v.lower() in low or (len(v) > 2 and finder.stem(norm(v)) in words)]
-        shown = (hit + [v for v in values if v not in hit])[:VALUES if (many or 0) <= 30 else 2]
-        text = f.name + (f" (number{f', {f.unit}' if f.unit else ''})" if kind == "number" else f" (word{f', {many} values' if many else ''})") + (
+        if f.name in c.of_others and f.name.lower() not in told:
+            continue
+        if its is not None and its.key in ("empty", "epoch") and not named:
+            continue                                           # (0.22.0) (no record has it; a date written as a number: the program reads the dates)
+        hit = [v for v in values[:200] if v.lower() in low and f.name in marked or (len(v) > 2 and finder.stem(norm(v)) in words)]
+        shown = (hit + [v for v in values if v not in hit and v.strip()])[:VALUES if (many or 0) <= 30 else 2]
+        sort = SORTS.get(its.key, "") if its is not None else ""
+        few = f": {', '.join(map(str, (stats.get('few') or [])[:VALUES]))}" if its is not None and its.key == "code" and kind == "number" else ""
+        text = f.name + (f" (number{f', {f.unit}' if f.unit else ''}{sort}){few}" if kind == "number" else " (text, only to show)" if its is not None and its.key == "text" else f" (word{f', {many} values' if many else ''}{sort})") + (
             ": " + ", ".join(v[:40] for v in shown) + ("..." if (many or len(values)) > len(shown) else "") if shown and kind == "word" else
             f": {' '.join(str(f.description).split())[:60]}" if f.description and f.name in marked else "")
-        rank = (not hit, not own & set(finder.name_tokens(f.name)), f.name not in marked and f.name.lower() not in told and not words & set(finder.name_tokens(f.name)), kind == "word" and not 1 < (many or 99) <= 60, kind == "word" and not values, f.id)
+        near = own & set(finder.name_tokens(f.name))
+        rare = f.name in c.full and not named and len(near) < 2 and not (f.name in its_own and near)      # (0.22.0) one step of one job in a hundred has it: after the fields that say something of every record
+        rank = (rare, not hit, not near, f.name not in marked and f.name.lower() not in told and not words & set(finder.name_tokens(f.name)), kind == "word" and not 1 < (many or 99) <= 60, kind == "word" and not values, f.id)
         lines.append((rank, text))
     if o.kind == "metric":
         for x in ((o.stats or {}).get("labels") or []) or ([] if c.fields else labels_now(o)):       # known by its name only
@@ -230,9 +274,49 @@ def _card(key: str, o: Any, marked: set[str], said: list[str], words: set[str], 
     head = f"{key}: " + (f"index {o.name}" if o.kind == "index" else f"metric {o.name} ({o.metric_type or 'type not known'}{f', {o.unit}' if o.unit else ''})")
     size = ", ".join(x for x in (f"{c.docs:,.0f} records" if c.docs else "", f"read by {c.shown} panel{'s' if c.shown > 1 else ''} of the team" if c.shown else "") if x)
     c.text = head + (f" ({size})" if size else "") + (f". {said_}" if said_ else "") + (f" Dated by {time_field}." if time_field else "") + (
-        f" Its records end on {last}." if (last := ended(o.stats, since)) else "") + "\n  " + (
+        f" Its records end on {c.over}." if c.over else "") + "\n  " + (
         "fields: " if o.kind == "index" else "labels: ") + ("; ".join(t for _r, t in sorted(lines, key=lambda x: x[0])[:FIELDS[min(int(key[1:]), len(FIELDS)) - 1]]) or "none")
     return c
+
+
+# what the LLM is told of a field beside "word" or "number", for those that are easily taken for something else
+SORTS = {"code": ", a code", "identifier": ", names one record", "day": ", a day", "planned": ", a date to come"}
+
+
+def goes_on(got: dict[str, Any], some: list[Card], q: str) -> Card | None:
+    """(0.22.0) The index that the LLM chose has no record since before the period, and another one here has all the fields that are asked and goes on: the copy of last month beside the index
+    of today. None: this one goes on, the question names it, or no other one is the same."""
+    card, how = got["card"], got["measure"][2]
+    if card.over is None or card.name.lower() in q.lower():
+        return None
+    used = {*got["measure"][1], *(c[0] for c in [*(how.get("only") or []), *(how.get("part") or [])]), *(how.get("show") or []), *(n for n, i in card.idents.items() if i == got["measure"][0])} - {""}
+    own = {f.lower() for f in card.fields}
+    near = [c for c in some if c.kind == "index" and c is not card and c.over is None and {u.lower() for u in used if not u.startswith("@")} <= {f.lower() for f in c.fields}
+            and len(own & {f.lower() for f in c.fields}) >= 0.8 * len(own)]
+    return near[0] if len(near) == 1 else None
+
+
+def one_field_each(only: list[list[Any]], card: Card, q: str) -> list[list[Any]]:
+    """(0.22.0) A value written once in the question is one condition, of the field that the records have. Seen: APPLICATION = X and the category of one step of one job = x, both at once: no
+    record is so. A field that the question itself types stays."""
+    from supagent.light import stated
+
+    typed = {s.name.lower() for s in stated.conditions(q)} if q else set()
+    strength = lambda f: (f.lower() in typed, card.full.get(f, 100.0), -f.count("."))
+    out: list[list[Any]] = []
+    for c in only:
+        if c[1] == "=" and len(c[2]) == 1 and card.kind == "index" and c[0].lower() not in typed:
+            v = str(c[2][0])
+            of = [x for x in only if x is not c and x[1] == "=" and len(x[2]) == 1 and str(x[2][0]).lower() == v.lower() and len(re.findall(rf"(?<!\w){re.escape(v)}(?!\w)", q or "", re.I)) < 2]
+            if any(strength(x[0]) > strength(c[0]) for x in of):
+                continue
+            if c[0] in card.full and not of:                   # (the field of a few records alone, and another one of nearly all of them has this value)
+                better = [(f, x) for f, values in card.values.items() if f not in card.full for x in values if x.lower() == v.lower()]
+                if len(better) == 1:
+                    c = [better[0][0], "=", [better[0][1]]]
+        if c not in out:
+            out.append(c)
+    return out
 
 
 def held(name: str, card: Card) -> str | None:
@@ -514,6 +598,7 @@ SAID_LIMIT = re.compile(r"\b((?:more|greater|longer|higher|bigger|larger|less|fe
 _ON_ITS_WAY = re.compile(r"(?:\b(?:has|have|had|was|were|is|are|went|goes?|gone|going|got|gets?|rose|climbed|passed|stayed|been|a|ont|est|sont|etait|etaient|ete|(?:mont|pass|rest)\w*)\s+)+$")      # ("went above 90%", "sont pass\u00e9s au-dessus de 90 %")
 
 
+_TOOK = re.compile(r"\b(?:took|takes?|taken|taking|last(?:s|ed|ing)|ran|running|waited|waits|waiting)\s+$")      # (0.21.0) "took over 1h": no period
 UNITS = {*TIME, *MANY, "%", "\u20ac", "$", "week", "month", "year", "semaine", "mois", "an"} | set("eur euro usd dollar gbp pound chf jpy yen percent pourcent pct b kb mb gb tb kib mib gib tib byte octet ko mo go to core coeur ms "
                                                                                              "celsius degree degre rps qps".split())
 
@@ -553,7 +638,7 @@ def _limits(q: str) -> list[tuple[int, int, str]]:
     text, out = norm(q), []
     for m in SAID_LIMIT.finditer(text):
         unit = (m.group(3) or "").rstrip("s") or (m.group(3) or "")
-        if not (m.group(1) == "over" and (unit in TIME or unit in ("week", "month", "year")) and _ON_ITS_WAY.search(text[:m.start()]) is None) and not re.match(r"\s+ago\b", text[m.end():]):
+        if not (m.group(1) == "over" and (unit in TIME or unit in ("week", "month", "year")) and _ON_ITS_WAY.search(text[:m.start()]) is None and _TOOK.search(text[:m.start()]) is None) and not re.match(r"\s+ago\b", text[m.end():]):
             word = m.group(3) and m.group(3) not in UNITS and unit not in UNITS       # (0.18.0) "more than 90 killed jobs": killed is no unit
             out.append((m.start(), m.start(3) if word else m.end(), m.group(2)[:len(m.group(2)) - len(m.group(3))].rstrip() if word else m.group(2)))
             out[-1] = (out[-1][0], out[-1][0] + len(text[out[-1][0]:out[-1][1]].rstrip()), out[-1][2])
@@ -654,6 +739,15 @@ class NoUnit(Wrong):
     """The unit of a field is not known: a limit said with a unit cannot be asked of it."""
 
 
+def _by_name(name: str) -> str:
+    """(0.21.0) The unit that a field says itself, when nobody explained it: SIZE_BYTES, DURATION_SEC, FILE_MB. "1 Go" of SIZE_BYTES was more than 1 byte."""
+    from supagent.light.measures import unit_of
+
+    if m := re.search(r"(?:^|_)([kmgtp])i?(?:b|o|bytes?|octets?)$", name, re.I):
+        return m.group(1).lower() + "b"
+    return str(unit_of(name, None) or "")
+
+
 def amount(text: str, unit: str, name: str = "") -> float:
     """The number of a limit, in the unit of its field: "1h" of a field in seconds is 3600. NoUnit: "2 hours" of a field whose unit nobody said."""
     m = re.fullmatch(r"(half an?|une demi[- ]?|[a-z-]+(?=\s|$)|-?\d[\d.,\s]*)\s*([a-z%\u20ac$]*)", norm(text).strip())
@@ -669,7 +763,7 @@ def amount(text: str, unit: str, name: str = "") -> float:
             n = float(re.sub(r"[,\s](?=\d{3}(?:\D|$))", "", head).strip().rstrip(",.").replace(",", "."))
         except ValueError as ex:
             raise Wrong(f"{text} is no number") from ex
-    of, own = m.group(2).rstrip("s") if len(m.group(2)) > 2 else m.group(2), (unit or "").strip().lower()
+    of, own = m.group(2).rstrip("s") if len(m.group(2)) > 2 else m.group(2), (unit or _by_name(name)).strip().lower()
     last = (own.split() or [""])[-1]
     mine = TIME.get(last.rstrip("s") if len(last) > 2 else last)
     if not of:
@@ -686,7 +780,7 @@ def amount(text: str, unit: str, name: str = "") -> float:
         raise NoUnit(f"{text}: the unit of {name or 'this field'} is not known")
     if of in SIZE and (whole := SIZE.get("b" if own in ("bytes", "decbytes", "binbps") else own)) is not None:      # (0.19.0) "less than 5 GB" of a figure in bytes was 5 bytes
         return n * SIZE[of] / whole
-    if of in TIME and not (own and of in MANY) or of in SIZE and of not in ("b", "go", "to", "mo", "ko"):
+    if of in TIME and not (own and of in MANY) or of in SIZE and (of not in ("b", "to") if not own else of not in ("b", "go", "to", "mo", "ko")):      # (0.21.0) "plus de 1 Go" of a SIZE whose unit nobody said: said, never "more than 1"
         raise NoUnit(f"{text}: the unit of {name or 'this field'} is not known")
     return n * MANY.get(of, 1)                                 # (EUR, tasks: what the field holds)
 
@@ -835,6 +929,21 @@ def naming(noun: str, card: Card) -> str:
     return next((f for f, t in fields.items() if t == [own]), "") or next((f for f, t in fields.items() if len(t) == 1 and t[0] in meant), "") or _alike(noun, usable) or _alike(noun.rstrip("s"), usable) or ""
 
 
+_LIKE = re.compile(r"^\s*(?P<name>[\w.@-]+)\s*(?P<op>=~|!~|~=?|\b(?:not\s+)?(?:i?like|matches|regexp|rlike)\b)\s*(?P<v>.+?)\s*$", re.I)
+
+
+def _pattern(text: Any) -> Any:
+    """(0.21.0) instance=~"srv-lon-.*|app-1.*" and HOST LIKE 'srv-lon-%': the names with stars, as every condition holds them."""
+    from supagent.light import hosts
+
+    if (m := _LIKE.match(str(text))) is None:
+        return text
+    v = re.sub(r"^\(\?[a-z]+\)", "", m.group("v").strip("\"'")).strip("\"'")
+    v = v[1:-1] if v.startswith("(") and v.endswith(")") else v.replace("(", "").replace(")", "") if v.count("(") == v.count(")") else v
+    some = [hosts.with_stars(x.strip().strip("\"'").replace("%", "*")).replace("\\", "") for x in v.split("|")]
+    return f"{m.group('name')}{'!=' if m.group('op').lower().startswith(('!', 'not')) else '='}" + "|".join(x for x in some if x)
+
+
 def _one_by_one(given: list[Any], usable: list[str]) -> list[str]:
     """(0.19.0) The conditions as they are meant, however they are written: "A=x and B=y" are two; "A=x|A=y" and "A=x or A=y" are A=x|y. One condition is
     about one field: "A=x|B=y" cannot be read, and is said."""
@@ -917,10 +1026,12 @@ def checked(form: dict[str, Any], some: list[Card], asked: list[str] = (), q: st
         return out
 
     def _some(where: str, given: Any) -> list[list[Any]]:
+        from supagent.light import hosts
+
         out: list[list[Any]] = []
         if isinstance(given, list) and len(given) > 1 and not any(re.search(r"[=<>]|\bin\b", str(x), re.I) for x in given) and _named(given[0], usable):
             given = [f"{given[0]}=" + "|".join(str(x) for x in given[1:])]      # (0.18.0) ["STATUS", "ERROR", "TIMEOUT"]
-        for text in _one_by_one(given if isinstance(given, list) else [given], usable):
+        for text in _one_by_one([_pattern(x) for x in given] if isinstance(given, list) else [_pattern(given)], usable):
             if (bare := _named(str(text).strip(), [*usable, *dates])) is not None:
                 if mend is not None or bare in dates:
                     continue                                   # (0.20.1) a field alone says no condition
@@ -944,14 +1055,25 @@ def checked(form: dict[str, Any], some: list[Card], asked: list[str] = (), q: st
                     log.info("supagent: asking the data: %s", ex)
                 continue
             values = [v.strip().strip("\"'") for v in m.group(3).split("|") if v.strip().strip("\"'")]
+            if len(values) == 1 and set(values[0]) <= set("*%") and card.kind == "index" and (CAUSE.search(name) or name in card.full):
+                out.append([name, "is", ["set" if m.group(2) == "=" else "empty"]])      # (0.22.0) ERROR_CATEGORY=*: the records that have one
+                continue
             if any(set(v) <= set("*%") for v in values):       # (0.19.0) ORDER_ID=*: no order has this name, and 0 would be the answer
                 raise Wrong(f"{m.group(3)} is no value: a condition holds the values of {name} that are asked; without it, all of them are counted")
             low = {v.lower(): v for v in card.values.get(name) or []}
             if len(values) == 1 and values[0].lower() not in low and len(some_ := re.split(r"\s*,\s*|\s+(?:or|ou)\s+", values[0])) > 1 and all(v.lower() in low for v in some_):
                 values = some_                                 # (0.19.0) CHANNEL=WEB, APP; CHANNEL=WEB or APP
+            for v in [v for v in values if hosts.several(v)]:      # (0.21.0) the servers stay as they are written, of another field these are the values that were learned
+                its = [x for k, x in low.items() if hosts.like(v).fullmatch(k)]
+                if not hosts.is_server(name):
+                    if not its:
+                        raise Wrong(f"{name} has no value like {v}; it has {', '.join(list(low.values())[:20])}")
+                    values = [x for w in values for x in (its if w == v else [w])]
             for i, v in enumerate(values):
                 if v.lower() in low:
                     values[i] = low[v.lower()]
+                elif hosts.several(v) and hosts.is_server(name) and any(hosts.like(v).fullmatch(k) for k in low):
+                    continue
                 elif card.whole.get(name):
                     raise Wrong(f"{name} has no value {v}; it has {', '.join(list(low.values())[:20])}")
             op = "!=" if m.group(2) in ("!=", "<>") else "="
@@ -975,13 +1097,15 @@ def checked(form: dict[str, Any], some: list[Card], asked: list[str] = (), q: st
     many_ = [n for x in re.split(r"\s*[,;/+&|]\s*|\s+(?:and|et|then|puis)\s+", by) if (n := _named(x, usable))] if by and _named(by, usable) is None else []
     show = []
     if len(many_) > 1:                                         # (0.20.1) "by ERROR_CATEGORY, ERROR_DESCRIPTION": a line for each category; both are shown of each record
-        words_ = sorted((f for f in many_ if card.fields[f] == "word"), key=lambda f: card.many.get(f) or 10 ** 9)
+        words_ = sorted((f for f in many_ if card.fields[f] == "word" and card.roles.get(f) != "text"), key=lambda f: card.many.get(f) or 10 ** 9)
         by, show = (words_[0] if words_ and (card.many.get(words_[0]) or 0) <= FEW_LINES else ""), list(dict.fromkeys(many_))
     split = [real(by, "in by")] if by and by.lower() not in ("none", "null") else []
     if not split and asked:
         split = [_named(asked[0], usable) or _alike(asked[0], usable) or next(
             (f for f in usable if card.fields[f] == "word" and finder.stem(norm(asked[0])) in finder.name_tokens(f)), asked[0])]
-    if split and card.fields.get(split[0]) == "number":
+    if split and card.roles.get(split[0]) == "text":           # (0.22.0) (a line for each text would be a line for each record)
+        show, split = list(dict.fromkeys([*show, split[0]])), []
+    if split and card.fields.get(split[0]) == "number" and card.roles.get(split[0]) != "code":      # (0.22.0) "by exit code": 0, 1, 2, 137 are names written as numbers
         raise Wrong(f"{split[0]} is a number: by needs a word field")
     ident, agg = card.ident, WRITTEN.get(calc, calc)
     if card.kind == "index":
@@ -991,6 +1115,8 @@ def checked(form: dict[str, Any], some: list[Card], asked: list[str] = (), q: st
             name = real(form.get("field"), "in field")
             if calc != "distinct" and card.fields.get(name) != "number":
                 raise Wrong(f"{name} is no number; the number fields: {', '.join(f for f, k in card.fields.items() if k == 'number') or 'none'}")
+            if calc in ("average", "sum", "median", "p95") and card.roles.get(name) in ("identifier", "epoch"):
+                raise Wrong(f"{name} is a number that names something: it has no {calc}")
             ident = card.idents[name]
             if calc == "distinct" and split in ([], [name]) and q and _WHO.search(norm(q)) and not _NUMBER.search(norm(q)):
                 ident, agg, split = card.ident, "count", [name]      # (0.19.0) "who receives it?": the names, not how many they are
@@ -998,6 +1124,7 @@ def checked(form: dict[str, Any], some: list[Card], asked: list[str] = (), q: st
         raise Wrong("distinct is for an index")
     elif calc in ("maximum", "minimum") and card.name.endswith("_bucket"):
         raise Wrong(f"{card.key} is a histogram: it has no {calc}; a number field of an index has one")
+    only, part = one_field_each(only, card, q), one_field_each(part, card, q)
     return {"measure": [ident, split, {"agg": agg, "only": only, "part": part, **({"show": show} if show else {})}], "period": str(form.get("period") or "").strip(),
             "card": card, "only": only + part}
 

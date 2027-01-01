@@ -40,7 +40,9 @@ next: Memory usage of srv-1 yesterday | Load of srv-1 yesterday
 | `refused` | a change was asked: this server only reads |
 | `unavailable` | a source or the LLM did not answer: calls again in a minute |
 
-`next` gives whole questions that go with this answer, only ones that can be answered here: the figures looked at beside this one, why, by whom. The same is in the data of the answer (`status`, `rows`, `sources`, `period`, `limited_to`, `choices`, `next`) for a program that reads no text.
+`next` gives whole questions that go with this answer, only ones that can be answered here: the figures looked at beside this one, why, by whom. The same is in the data of the answer (`status`, `rows`, `sources`, `period`, `limited_to`, `choices`, `next`) for a program that reads no text. `limited_to` is what every figure was limited to; `not_limited_to` is there when a part of the question could not be applied.
+
+A server is found under any of its writings (`srv-1`, `srv-1.example.com`, `SRV-1:9100`), and several at once with a star or a regular expression (`srv-par-*`, `srv-(par|lon)-0[1-3]`). The signs `.*`, `\d`, `[1-3]`, `(a|b)` and `|` are read. When no name is written so the status is `not_found`, and `unclear` with a choice when more than 100 are: never the figures of all of them.
 
 **What can be said to a security review**
 - Everything is read-only. No tool takes a query, none gives one back.

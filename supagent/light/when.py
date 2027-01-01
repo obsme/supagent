@@ -214,7 +214,16 @@ _SAYS = re.compile(rf"(?<!\bby )(?<!\bper )(?<!\bpar )(?<!\beach )(?<!\bevery )(
                    rf"(?:\d+|an?|one|une?) (?:years?|months?|ans?|annees?|mois) ago|(?:in |on |of |en |de )(?:(?:{_MONTH})(?: (?:19|20)\d\d)?|{_WD})|(?:end|start|beginning|middle|fin|debut|milieu) (?:of |du |de )(?:the |la |l')?(?:month|week|year|quarter|mois|semaine|annee|trimestre)|christmas|noel|easter|paques)\b")
 
 
-_CHOSEN = {"last 7 days": "7 derniers jours", "last 14 days": "14 derniers jours"}
+@_rule(r"(?<!hardly )(?<!rarely )\b(?:ever|(?:of |in )?all[ -]time|since the (?:very )?(?:beginning|start)(?! of)|depuis toujours|de tous les temps|depuis le (?:tout )?debut(?! (?:de|du|d'|des)))\b(?! since)")
+def _ever(m: re.Match[str], today: dt.date) -> str | None:
+    """(0.22.0) "The longest job ever?" was the longest of the last 24 hours. "Did it ever fail this week?" says its own period."""
+    rest = f"{m.string[:m.start()]} {m.string[m.end():]}"
+    return None if W.read(rest, dt.datetime.combine(today, dt.time(12))) is not None else EVER
+
+
+EVER = f"last {W.MAX_DAYS} days"
+_CHOSEN = {"last 7 days": ("last 7 days", "7 derniers jours"), "last 14 days": ("last 14 days", "14 derniers jours"),
+           EVER: (f"{EVER} (the most that is read)", f"{W.MAX_DAYS} derniers jours (le plus qui est lu)")}
 
 
 def _same_length(q: str) -> str:
@@ -235,7 +244,7 @@ def dates(question: str, now: dt.datetime, french: bool = False) -> tuple[str, d
         if isinstance(got, str):
             new = got
             if got in _CHOSEN:                                 # ("recently": the length is a choice of ours)
-                said[written] = _CHOSEN[got] if french else got
+                said[written] = _CHOSEN[got][int(french)]
         else:
             first, last = got[0], min(got[1], today)
             if first > last or (today - first).days > 5 * 366:

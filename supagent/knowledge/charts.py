@@ -38,6 +38,8 @@ def time_column(params: dict[str, Any], ds: Any) -> str | None:
     axis may be another time, e.g. a position time that puts D-1 and D-6 on the same day), else the chart's time
     axis, else its time column, else the first time column."""
     cols = _columns(ds)
+    if (learned := learned_time(ds)) in cols:
+        return learned
     if ds.main_dttm_col and ds.main_dttm_col in cols:
         return ds.main_dttm_col
     x = params.get("x_axis")
@@ -47,6 +49,27 @@ def time_column(params: dict[str, Any], ds: Any) -> str | None:
     if isinstance(g, str) and g in cols:
         return g
     return next((n for n, c in cols.items() if c.is_dttm), None)
+
+
+def learned_time(ds: Any) -> str:
+    """(0.22.0) The time field that was learned of the index of this dataset, when the catalog or the team's panels say it, or when the dataset has no main time column: a chart and a figure of
+    the chat are then read by the same date. "": the dataset's own."""
+    from superset import db
+
+    from supagent.models import KObject, Source
+
+    if getattr(ds, "sql", None) or not getattr(ds, "database_id", None):
+        return ""
+    st = db.session.query(KObject.stats).join(Source, Source.id == KObject.source_id).filter(
+        Source.database_id == ds.database_id, KObject.kind == "index", KObject.name == ds.table_name, KObject.gone_at.is_(None)).limit(1).scalar() or {}
+    sure = str(st.get("time_field_from") or "").startswith(("catalog", "dashboards"))
+    return str(st.get("time_field") or "") if sure or not ds.main_dttm_col else ""
+
+
+def time_said(params: dict[str, Any]) -> str:
+    """(0.22.0) The time column that the chart itself is read by: the one of its period, else of its time axis. "": it says none."""
+    ranges = [f.get("subject") for f in params.get("adhoc_filters") or [] if isinstance(f, dict) and f.get("operator") == "TEMPORAL_RANGE"]
+    return next((x for x in (*ranges, params.get("granularity_sqla")) if isinstance(x, str) and x), "")
 
 
 def metrics_of(params: dict[str, Any]) -> list[Any]:

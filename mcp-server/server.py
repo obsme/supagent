@@ -29,7 +29,7 @@ from remote import ToolsApi
 log = logging.getLogger("monitoring.server")
 SAID = """Monitoring of the production: metrics, logs and records, dashboards. For any question about a figure, a failure or a state, call `ask` with one whole question in plain \
 words (the thing, the measure, the period): it finds the source by itself. Do not guess metric or field names. It compares two dates, several figures or several things in one question: \
-do not split it, and add nothing that the person did not ask. Pass a short or unclear question as it is ("cpu", "srv-1"): the answer says what there is or which one to choose. Each call stands alone: repeat the thing and the period in a follow-up. \
+do not split it, and add nothing that the person did not ask. Pass a short or unclear question as it is ("cpu", "srv-1"): the answer says what there is or which one to choose. Each call stands alone: repeat the thing and the period in a follow-up. A server can be written with or without its domain, several with a star (srv-par-*). \
 Give the figures as they come, with their usual value and their source. Each answer ends with its status: answered; partly (say what is missing); unclear (ask again with one of its "choices", or ask \
 the person which one); no_data; not_found (say that nothing here gives it, never guess a figure); not_allowed (this server's user may not query the source: say it, do not ask again); refused (it only reads); unavailable (ask again in a minute). Its "next" questions go with it: ask them as they are to look further."""
 

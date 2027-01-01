@@ -128,6 +128,8 @@ def shown(username: str, measure: tuple, show: list[str], shared: Any, french: b
     if o is None or o.kind == "metric":
         return None
     how = {"agg": "count", "only": [*(measure[2].get("only") or []), *(measure[2].get("part") or [])], "part": []}
+    if having := _only_some_have(o, show, how["only"]):
+        how["only"].append([having, "is", ["set"]])
     _name, got, ex = M.together(username, [(o.id, lambda obj: _records(obj, shared.window, shared.now, shared.where, how, Asked(most, "new"), "", show))], seconds)[0]
     if ex is not None or not got or not got[2] or not got[3]:
         return None
@@ -135,7 +137,22 @@ def shown(username: str, measure: tuple, show: list[str], shared: Any, french: b
     timed = any((d := _moment(row[0])) is not None and d.time() != dt.time() for row in rows)
     lines, table = ops._table([ops.told("list when", french), *(said_by(c, french) for c in cols)],
                               [[ops.day_of(d, french, timed) if (d := _moment(row[0])) is not None else "-", *("-" if v is None else " ".join(str(v).split())[:200] for v in row[1:])] for row in rows], "", most)
-    return "\n".join([ops.told("list these", french, n=len(rows)), "", *lines]), table, [x.r.query]
+    return "\n".join([ops.told("list having" if having else "list these", french, n=len(rows), field=having), "", *lines]), table, [x.r.query]
+
+
+def _only_some_have(o: Any, show: list[str], only: list[Any]) -> str:
+    """(0.22.0) "Show me their descriptions", of 223 records of which 4 have one: the last 10 lines were 10 times "-". The first of these fields, when each of them is empty in many records and
+    no condition says it already; "": the last records are shown, whatever they have."""
+    from supagent.models import KObject
+
+    head = o.name if o.kind == "index" else o.parent
+    full = {n: (st or {}).get("filled_pct") for n, st in db.session.query(KObject.name, KObject.stats).filter(KObject.source_id == o.source_id, KObject.kind == "field", KObject.parent == head, KObject.name.in_(show), KObject.gone_at.is_(None))}
+    if not show or any(not isinstance(full.get(f), (int, float)) or full[f] >= MOSTLY for f in show) or any(c[0] in show for c in only):
+        return ""
+    return show[0]
+
+
+MOSTLY = 60                                                   # percent of the records that have a field: above it, the last ones are shown as they are
 
 
 def read(username: str, measure: tuple, plan: Any, shared: Any, seconds: float, q: str) -> Any:

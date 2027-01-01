@@ -135,7 +135,7 @@ def test_a_bare_word_gets_what_there_is_of_it(data, monkeypatch):  # noqa: F811
     from tests.test_several_0180 import Talk, _ask
 
     text, _t, agent = _ask(monkeypatch, "parcel runs", Talk())
-    assert agent.calls == 0 and "parcel-runs" in text and "You can ask, for example:" in text, text
+    assert agent.calls == 0 and "parcel-runs" in text and text.startswith("**parcel runs: which figure do you want?**") and agent.state == "unclear" and agent.choices and f"1. {agent.choices[0]}" in text, text
     assert agent._bare("the runs", ["run"]) and not agent._bare("failed runs", ["fail", "run"]) and not agent._bare("how many runs", ["run"])
 
 

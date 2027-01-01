@@ -34,7 +34,9 @@ def test_a_size_of_a_field_whose_unit_nobody_said():
 
     with pytest.raises(asking.NoUnit):
         asking.amount("5 GB", "")
-    assert asking.amount("5 go", "") == 5.0
+    with pytest.raises(asking.NoUnit):                         # (0.21.0) (and "1 Go" was more than 1 byte)
+        asking.amount("5 go", "")
+    assert asking.amount("5 to", "") == 5.0
 
 
 YESTERDAY = (NOW - DAY).replace(hour=0, minute=0), NOW.replace(hour=0, minute=0)

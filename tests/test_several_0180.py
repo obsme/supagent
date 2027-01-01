@@ -803,7 +803,7 @@ def test_rows_without_a_split_and_a_figure_that_stands_alone():
     assert [(r["of"], r["value"]) for r in several.rows([a, b], plan, w, 9)] == [("a", 4.0), ("b", 2.0), ("part", 2.0)] and len(several.rows([a, b], plan, w, 1)) == 1
     c = reading("a", {"x": 4.0, "y": 1.0})
     got = several.rows([c, b], several.Plan(names=["a", "b"], by="HOST"), w, 9)
-    assert [(r["of"], r["name"] if "name" in r else "") for r in got] == [("a", "x"), ("a", "y"), ("b", "")]
+    assert [(r["of"], r["name"] if "name" in r else "") for r in got] == [("a", "x"), ("a", "y"), ("b", "b")]
     assert several.rows([reading("a", {}, adds=False, status="error")], several.Plan(names=["a"], by="HOST"), w, 9) == []
 
 

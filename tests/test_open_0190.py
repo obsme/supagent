@@ -90,3 +90,10 @@ def test_a_source_that_stopped_is_no_calm(data, monkeypatch):  # noqa: F811
     assert "un 0 ici est un silence" in text and text.count("silence") == 1, text
     text, _t, _a = _ask(monkeypatch, "how many parcel runs in the last 24 hours?", Talk(form(source="S1", calculate="count", name="runs", only=[])))
     assert "The last record known there is of 19/09/2026" in text, text
+
+
+def test_none_is_open_now(tickets, monkeypatch):
+    """(0.21.0) "No data in this period, last 24 hours" was the answer when nothing is open: none is, now."""
+    text, trace, _a = _ask(monkeypatch, "how many open tickets of DESK_A are high?", Talk(form(**{**OPEN, "only": ["STATE=OPEN", "TEAM=DESK_A", "PRIORITY=HIGH"]})))
+    assert "now" in text and "last 24 hours" not in text and "No data" not in text and ("none" in text.lower() or "**0**" in text), text
+    assert trace[0]["args"]["state"]["period"][2] == "now"

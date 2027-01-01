@@ -33,8 +33,27 @@ FRENCH = {
 ASKED = {"Teams": ("team", "teams", "equipe", "equipes", "owner", "owns", "proprietaire", "appartient"), "Servers": ("server", "servers", "serveur", "serveurs", "machine", "machines", "host", "hosts"),
          "Customers": ("customer", "customers", "client", "clients")}
 MOST = 12
-_THE_RUNS = re.compile(r"\b(?:the|our|my|these|those|all|any|some|no|of|with|other|last|first|late|long|strange|\w+(?:ed|ing|est|ly)) runs?\b")      # (0.19.1) "any problem with the runs of SHOP?": records, not what it runs on
+_THE_RUNS = re.compile(r"\bruns? (?:and|et|vs|versus|or|ou)\b|\b(?:the|and|et|vs|versus|our|my|these|those|all|any|some|no|of|with|other|last|first|late|long|strange|total|average|max|maximum|min|minimum|daily|more|fewer|\w+(?:ed|ing|est|ly)) runs?\b|"
+                       r"^\W*(?:(?:show|give|list|get|me|us|and|ok|please|now)\W+)*runs?\b(?=\s+(?:of|on|by|in|for|from|with|where|per|today|yesterday|last|this|since)\b)")      # (0.19.1) "any problem with the runs of SHOP?": records, not what it runs on
 _MOSTLY = re.compile(r"\s+(?:(?:the|le) (?:most|plus)(?=\W*$)|most often|mostly|(?:le )?plus souvent|mainly|surtout|principalement)\b")      # "who uses POOL_3 the most?": the links are given with their shares
+
+
+_S, _KIND = r"(?P<s>servers?|hosts?|machines?|nodes?|vms?|box(?:es)?|serveurs?)", r"(?:(?:the|our|le|la|les|l')\s*)?(?:(?:jobs?|applications?|apps?|batch(?:es)?|pools?|services?|traitements?)\s+)?"
+_RUN = r"(?:runs?|running|ran|hosted|deployed|executed|installed|tourne(?:nt)?|tournait|deploye\w*|heberge\w*|execute\w*)"
+_ITS_SERVERS = tuple(re.compile(x, re.I) for x in (      # "the servers where the job X runs", "the machines that host X", "les serveurs o\u00f9 tourne X": the servers of X
+    rf"\b{_S}\s+(?:where|on which|that|which|o[u\u00f9]|sur lesquels)?\s*{_KIND}(?P<t>[\w][\w.:/-]*)\s+(?:is |are |was |were |est |sont )?{_RUN}\b(?:\s+(?:on|sur))?",
+    rf"\b{_S}\s+(?:(?:that|which|qui|o[u\u00f9]|sur lesquels)\s+)?(?:(?:are|is|sont|est|font|fait)\s+)?(?:run|runs|running|ran|host|hosts|hosting|execute|executes|executing|used by|behind|tourner|tournent|tourne|"
+    rf"h[e\u00e9]bergent|h[e\u00e9]berge|ex[e\u00e9]cutent|utilis[e\u00e9]s? par)\s+{_KIND}(?P<t>[\w][\w.:/-]*)"))
+
+
+def plain(q: str, things: set[str], says: Any) -> str:
+    """(0.21.0) "The memory of the servers where the job X runs" as "the memory of the servers of X": the same question, whatever the words of the link. `things`: the names of the question that are
+    known (lower case); `says`: whether what is left asks something: "which servers run X?" is about the link itself, and stays."""
+    for x in _ITS_SERVERS:
+        if (m := x.search(q)) is not None and m["t"].rstrip(".:-/").lower() in things and says(f"{q[:m.start()]} {q[m.end():]}"):
+            kind = re.sub(r"(?i)^box(es)?$", lambda b: "servers" if b.group(1) else "server", m["s"])      # ("the box running X")
+            return f"{q[:m.start()]}{kind} {'de' if m['s'].lower().startswith('serveur') else 'of'} {m['t']}{q[m.end():]}"
+    return q
 
 
 def things_of(q: str, viewer: E.Viewer) -> list[str]:

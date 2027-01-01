@@ -94,16 +94,23 @@ _LATEST = r"last(?!\s+(?:\d+|hour|day|night|week|month|year|quarter|few|monday|t
 _RUN = r"(?:run|ran|start|started|arrive[d]?|come|came|report(?:ed)?|sen[dt]|execute[d]?|launch(?:ed)?|finish(?:ed)?|complete[d]?|deliver(?:ed)?|appear(?:ed)?|show(?:ed)? up)"
 _FULL = r"(?:full|saturat\w*|exhausted|run(?:s|ning)? (?:out|low|short)|(?:out|short) of (?:space|room|disk|memory)|reach(?:es)?|exceed\w*|hit)"
 _PLEIN = r"(?:plein\w*|satur\w*|rempli\w*|manquer\w*|a court|debord\w*)"
+# (0.21.0) "what statuses can a run have?", "possible values of STATUS", "job status values?"
+VALUES = (r"\b(?:what|which|quels?|quelles?)\s+(?:(?:are|sont)\s+(?:the|les)\s+)?(?:(?:possible|different|distinct|known)\s+)?(?:[\w.-]+\s+){1,3}(?:can|could|may|does|do|peut|peuvent|a|ont)\s+(?:[\w.-]+\s+){0,4}(?:have|take|be|avoir|prendre|etre)\s*\??$|"
+          r"\b(?:possible|allowed|distinct|different|known)\s+(?:[\w.-]+\s+){0,2}(?:values|status(?:es)?|states|categories|types|kinds)\b|\b(?:values|statuses) (?:possible|allowed)\b|"
+          r"\bwhat (?:are the )?values\b|\bvalues (?:of|for|does|do|can|in)\b|\bvaleurs (?:possibles|de|du|des|d['\u2019]|que|prend|peut)\b|\bquelles? (?:sont les )?valeurs?\b|^\W*(?:[\w.-]+\s+){1,3}(?:possible )?values\W*$|"
+          r"\b(?:statuts?|etats?|categories|types) possibles?\b")
 # what the words of the question say by themselves, the most telling first
 _ASKS: tuple[tuple[str, re.Pattern[str]], ...] = (
     ("what_exists", re.compile(r"\b(?:which|what|quels?|quelles?)\s+(?:\w+\s+){0,2}(?:metrics?|fields?|index(?:es)?|indices|data|sources?|kpis?|labels?|information|metriques?|champs?|donnees|indicateurs?)\b.*"
                                r"\b(?:you have|we have|do we|do you|exists?|are there|is there|available|can (?:i|you|we)|as[- ]tu|avez[- ]vous|a[- ]t[- ]on|existe\w*|disponibles?|y a[- ]t[- ]il|connais\w*)\b|"
                                r"\b(?:which|what|quels?|quelles?)\s+(?:\w+\s+){0,1}(?:metrics?|fields?|index(?:es)?|indices|kpis?|metriques?|champs?|indicateurs?)\s+(?:(?:are|is|sont) )?(?:about|talks?|speaks?|mentions?|concerns?|relate[sd]?|parle(?:nt)?|concerne(?:nt)?)\b|"      # (0.19.1)
+                               r"^\W*(?:which|what|quels?|quelles?)\s+(?:sont les |are the )?(?:metrics?|kpis?|fields?|columns?|metriques?|indicateurs?|champs?|colonnes?)\s+(?:on|for|of|about|sur|pour|de|des|du)\s+(?:(?:the|our|les|nos|a|an|un|une|la|le) )?[a-z_-]+(?: servers?)?\W*$|"      # (0.21.0) "what metrics on servers?"
+                               rf"{VALUES}|"
                                r"\b(?:do you have|are there|is there|have you|as[- ]tu|avez[- ]vous|y a[- ]t[- ]il)\s+(?:\w+\s+){0,2}(?:metrics?|fields?|index(?:es)?|indices|data|kpis?|metriques?|champs?|donnees|indicateurs?)\b|"
                                r"\bhow many (?:\w+\s+){0,2}(?:metrics|indices|indexes|exporters|sources)\b(?!.*\b(?:down|fail\w*|answer\w*|missing|stopped)\b)|\bcombien de (?:metriques|sources|index|exporters)\b|\b(?:which|what|quels?)\s+(?:exporters?|sources?)\s+(?:do(?! not\b|n't\b)|have(?! no\b)|are there|avons|as|avez)\b|"
                                r"\b(?:unused|useless|not used|never used|inutilise\w*|pas utilise\w*|jamais utilise\w*)\b.*\b(?:metrics?|metriques?|index\w*|indices)\b|\b(?:metrics?|metriques?|index\w*|indices)\b.*\b(?:unused|useless|not (?:really )?used|never used|inutilise\w*|pas (?:vraiment )?utilise\w*|jamais utilise\w*|inutiles?)\b|"
                                r"\bwhat (?:does|do)\b.*\b(?:exporters?|index|source)\b.*\b(?:measures?|exposes?|contains?|holds?|gives?|says?)\b|\bque (?:mesure|contient|donne|expose)\b|"
-                               r"\b(?:what (?:can|could) you (?:tell|say)|what do you know|tell me what you know|que (?:sais[- ]tu|savez[- ]vous|peux[- ]tu (?:me )?dire|pouvez[- ]vous (?:me )?dire)|qu'est[- ]ce que tu sais)\b")),
+                               r"\b(?:what (?:can|could) you (?:tell|say)|what do you know|tell me what you know|(?:tu sais|vous savez|t'?as|tu as|vous avez) quoi (?:sur|comme|de|pour)|que (?:sais[- ]tu|savez[- ]vous|peux[- ]tu (?:me )?dire|pouvez[- ]vous (?:me )?dire)|qu'est[- ]ce que tu sais)\b")),
     ("since_when", re.compile(rf"\b(?:since when|depuis (?:quand|combien de temps|quelle date|quel jour))\b|\b(?:for )?how long (?:has|have|is|are)\b.*\b(?:been|\w+ing)\b|\bwhen did\b.*\b{_WHEN}\b|\bquand\b.*\b{_WHEN}\b|"
                               r"\b(?:the )?first time\b|\bpremiere fois\b|\bstarted when\b")),
     ("how_often", re.compile(r"\bhow (?:often|frequent(?:ly)?)\b|\b(?:a |avec )?quelle frequence\b|\btous les combien\b|\b(?:is|are) (?:it|they|this|these|\w+) (?:often|regularly|frequently)\b|\best[- ]ce souvent\b")),

@@ -19,17 +19,17 @@ import re
 import threading
 import time
 from dataclasses import dataclass, field, replace
-from typing import Any, Callable
+from typing import Any, Callable, Iterable
 
 from flask import current_app, g
 from superset import db
 
 from supagent.knowledge.words import norm
-from supagent.light import NAMES, agreed, asking, cards, derived, drawing, finder, form, hours, known, kpis, meant, nexts, ops, pages, picture, proof, resources, routing, say, setting, several, spelled, stated, steps, systems, talk, tries, when, written
+from supagent.light import NAMES, agreed, asking, cards, derived, drawing, finder, form, hosts, hours, known, kpis, meant, nexts, ops, pages, picture, pointed, proof, resources, routing, say, setting, several, spelled, stated, steps, systems, talk, tries, unclear, when, written
 from supagent.light import window as W
 from supagent.light.entities import PORT, bare, describes
 from supagent.light.measures import TIMES
-from supagent.light.reading import HOPELESS, HOSTS, Reading, Shared, better, first_of, read_cards, ready_window, said_by, slowness
+from supagent.light.reading import HOPELESS, Reading, Shared, better, first_of, read_cards, ready_window, said_by, slowness
 
 log = logging.getLogger(__name__)
 MAX_PANELS_OF_A_SEARCH = 6
@@ -114,8 +114,9 @@ HOW_IT_IS = re.compile(r"\b(?:perf\w*|activit\w*|behaviou?r|comportement|conditi
 # "is SHOP down?", "did SHOP crash last night?": of an application, how it goes says it; a server answers or not (light.resources)
 _OF_WHEN = {finder.stem(w) for w in "date dates dated time moment hour day old older oldest new newest latest recent last first vieux vieille vieil ancien ancienne anciens dernier derniere premier premiere recente heure jour quand".split()}
 _WENT_DOWN = {finder.stem(w) for w in "down go went gone been crash crashed tombe tombee plante alive online offline running stopped marche fonctionne tourne".split()}
+_IS_IT_UP = re.compile(r"^\W*(?:up|online|alive|joignable|en ligne)\W*$|\b(?:is|are|est|sont|all|still|encore|toujours|bien|tous|toutes)\b(?:(?!\bgoing\b)[^?])*\b(?:up|online|alive|reachable|debout|joignables?|en ligne)\b(?! (?:to|with|by|about|avec)\b)(?<!what is up)(?<!what's up)")
 _HOW_IT_GOES = {finder.stem(w) for w in """ca va up anything something news souci soucis probleme problemes problem problems trouble troubles issue issues wrong happening doing sienne siennes fait parle moi cloche
-                roule tourne bouge sais sait know quoi
+                roule tourne bouge sais sait know quoi bon bonne bien nickel ok okay good fine alright forme
                 analyse analyze analysis analyser diagnose diagnostic diagnostique diagnostiquer describe decris decrire investigate inspect inspecter examine examiner review summary summarize summarise
                 overview health healthy troubleshoot controle controler bilan resume sante""".split()}      # (0.20.0) (the third and fourth lines: "analyse srv-3" and "overview of SHOP" ask what "check srv-3" asks)
 ANALYSE = re.compile(r"\b(?:which|who|most|least|highest|lowest|top|worst|best|compare|versus|vs|why|how many|how much|trend|evolution|"
@@ -135,7 +136,8 @@ _STATE_WORD = re.compile(r"\b(?:status|state|statut|etat)\b")
 _LEFT_OUT = re.compile(r"\b(?:ones?|(?:the|les?|la)\s+(?:top|first|second|third|last|next|other|biggest|worst|best|\d+|premier\w*|deuxieme|troisieme|dernier\w*|autres?|pires?|meilleur\w*)|top \d+|celle?s?|celui|ceux)\b|^\W*(?:(?:at|on|in|for|by|to|from|of|a|dans|sur|pour|de|par)\s+)?(?:which|what|when|where|who|"
                        r"how (?:much|many|long)|later|earlier|sooner|more|less|worse|better|quand|ou|qui|quel(?:le)?s?|combien|plus|moins)(?:\W+\w+){0,3}\W*$")
 _WITHOUT = re.compile(r"\b(?:without|except|excluding|but not|sans|sauf|hors|excepte)\b")
-_HOW_MANY = re.compile(r"\b(?:how many|number of|count|combien|nombre)\b")
+_EACH_OF_THEM = re.compile(r"\b(?:for |of |on |pour |sur )?(?:both(?: of them)?|(?:the|les) (?:two|deux)|(?:all|each) of them|tous les deux|toutes les deux|chacune?)\b", re.I)      # (0.21.0) of the machines that a name can be
+_HOW_MANY = re.compile(r"\b(?:how many|number of|count|combien|nombre|nb|nbre)\b")
 ANALYSED = re.compile(r"\banaly[sz]\w*")                   # "Analyse <a panel's title>", as the production page asks it: that panel, no LLM
 # (0.15.0) "only for X", "pour PAYMENTS ?": of the last answer when it is that short; "for each desk, how many trades today?" is a question
 # (0.19.0) nothing but names after one of these is of the answer before: "only SHOP", "for FR and DE", "in NORTH"
@@ -209,6 +211,9 @@ def _ITSELF(system: str) -> re.Pattern[str]:      # pylint: disable=invalid-name
     return re.compile(rf"\b(?:is|was|did|has|est[- ]ce que|et)\W+(?:the\W+)?(?:{name})\W+(?:\w+\W+)?{state}\b|^\W*(?:{name})\W+(?:is|est|has|ne|a|seems|looks)?\W*(?:\w+\W+)?{state}\b")
 
 
+_ONLY_BY = re.compile(r"\W*(?:(?:no|non|ok|okay|and|et|yes|oui|rather|plutot|but|mais|sorry|pardon|now|maintenant)\W+)*(?:by|per|par)\s+(?:the\s+|l[ea]s?\s+)?(?P<by>[a-z][a-z_.-]*)\W*(?:(?:please|stp|svp)\W*)?$")      # ("no, by host")
+
+
 class Cancelled(Exception):
     pass
 
@@ -247,9 +252,12 @@ class LightAgent:
         self._passed: tuple[str, str] | None = None            # (0.19.0) what the team taught for these words, and why it can no longer be used
         self._trend, self._split_too = False, ""
         self._form_notes: list[str] = []                       # (0.19.0) what the form could not hold: "no usual value for a status that does not last"
+        self._left_out: dict[str, str] = {}                    # (0.22.0) of these, the conditions that the form lost: {the sentence: the condition}
         self._form_first: list[str] = []                       # and what must be read before the answer: "no field names the users"
         self._beside = ""                                    # (0.18.0) what a question by day and by something could not have
         self._of_plan: list[str] = []                          # (0.19.1) the notes that are of the figure itself
+        self._by_its_name = False                              # (0.21.0) the source that is called by the word of the question was put in the place of the one the LLM chose
+        self._every_one = ""                                   # (0.21.0) the question of each of the machines that a name can be
         self._near = False                                     # (0.19.1) the nearest field was read, not the one that was asked: no "yes" on it
         self._offers = False                                 # (0.19.1) the help: questions to click, and nothing was unclear
         self._goes_on = False                                # (0.19.0) what was said changes nothing: the next question is of the figures before
@@ -263,6 +271,11 @@ class LightAgent:
         self.choices: list[str] = []                           # (0.19.0) several things match: a whole question for each
         self.state = ""                                        # (0.19.0) "refused", "unclear": an answer that no figure can say
         self._typed: dict[str, str] = {}                       # (0.19.0) light.spelled, light.when: the slips and the periods of the question -> as they were read
+        self._of: list[tuple[int, str]] = []                   # (0.22.0) light.pointed: the indices that the question names, [(database, index)]: they alone are asked
+        self._alive: tuple[str, str, str] | None = None        # the one that is named has ended: (its name, the one of the same name that goes on, the question there)
+        self._example = 0                                      # the chart that shows how to ask, when it is of no index: it is read itself (supagent_board_card.id)
+        self._as_example: list[stated.Said] = []               # the conditions of the chart that shows how to ask
+        self._as_chart = ""                                    # and what the answer says of it
         self._never = ("", "")                                 # (0.19.0) (why, the period) that cannot be read: "next week", "31/02/2026" (when.cannot)
         self._when = ""                                        # (0.19.0) light.when: what says a period and was not read as one
         self._as_told = ""                                     # (0.18.0) several figures, as the code wrote them
@@ -309,6 +322,7 @@ class LightAgent:
         self._faults: list[str] = []                           # (0.20.1) why the form was refused
         self._besides: list[stated.Said] = []                  # (0.20.1) the conditions of a message that says nothing else
         self._shut = ""                                        # (0.20.1) the sentence that says which database this person may not query
+        self._shut_too = ""                                    # (0.22.0) and the one of a thing whose dashboards are read, and whose figures may not be
         self.listed: dict[str, Any] | None = None              # (0.20.1) the records shown under the figures, for a program
         self._own_boards: list[str] = []                           # (0.20.0) the dashboards of a question that was set with its own (light.questions)
 
@@ -466,6 +480,7 @@ class LightAgent:
         from supagent.common import now
 
         history = history or []
+        question = question if HELLO.match(question or "") or THANKS.match(question or "") else written.typed_in_a_chat(question or "")
         asks_, told_ = stated.parted(question or "")           # (0.20.1) "The fields of the errors are STATUS, ... Give me today's errors": the first sentence explains, the second one asks
         self._explained = list(dict.fromkeys([*told_, *(x for m in reversed(history[-20:]) if m.get("role") == "user" for x in stated.parted(str(m.get("content") or ""))[1])]))[:3]
         question = stated.whole(asks_, told_) if asks_ else " ".join(told_)
@@ -479,14 +494,25 @@ class LightAgent:
         if heard is None:
             return self._done(self.partial)
         question = self._as_production(heard)
+        question, asked_ = self._points_at(question)           # (0.22.0) an index or a chart that it names: before any word of it is read as something else
+        if asked_ is not None:
+            return self._done(asked_)
         self._chart = drawing.asked(question) if not self._own_boards else None
         if self._chart is not None:                            # (0.20.0) how to show it, not where to read it: the data are asked as for any question
             if not self._chart[1] and not self.last.get("measures"):
                 self.state, self.choices = "unclear", [self._say("chart_example")]
                 return self._done(self._say("chart_of_what"))
             question = self._chart[1] or (("en graphique" if self.french else "as a chart") if self._one_number() else "le m\u00eame" if self.french else "the same")
-        question = self._word_said(question)
-        question, self._typed = spelled.read(written.as_data(self._by_name(question), self.sources()))
+        question = self._word_said(self._picked(question))
+        if self.last:
+            question = written.no_first(question)
+            if (rest := re.match(r"^\W*(?:non|no|nope|nan)\s*,\s*(.+)$", question, re.I | re.S)) and W.read(rest.group(1), self.now, self.french) is not None and not self._own_words(rest.group(1)) and not (
+                    finder.index().places(rest.group(1), self.sources())):
+                question = f"{'et' if self.french else 'and'} {rest.group(1)}"      # ("no, last week": the same, of last week)
+            elif rest and written.goes_on(rest.group(1)) and not talk.meaning(question):
+                question = rest.group(1)                       # (0.22.0) ("no, only SHOP", "no, by host": the question before, changed so; "no" was read as what is asked)
+        question, slips = spelled.read(written.as_data(self._by_name(several.of_the_most(question)), self.sources()))
+        self._typed.update(slips)
         self._never = ("", "")
         if form.asks_said(question) != "forecast":             # (0.19.0) "next week", "31/02": never the last 24 hours in silence
             question, *never = when.cannot(question, self.now)
@@ -501,7 +527,10 @@ class LightAgent:
             if (self.last.get("plan") or {}).get("asks") == "listed" and self._split(question, []):      # ("the last 5 failed jobs", then "same by region": counted, no list of them)
                 self.last = {**self.last, "plan": {**self.last["plan"], "asks": ""}, "measures": [[i, by, {k: v for k, v in how.items() if k not in ("listed", "show")}] for i, by, how in self.last["measures"]]}
         question, self._trend = steps.plainly(question, self.last, self._days_of_last(), self.french)
+        whole = question
         question, self._show = stated.to_show(question, self.sources())
+        if len(self._show) == 1 and not self.last.get("measures") and not stated.conditions(question) and not self._own_words(question, list(finder.index().places(question, self.sources()))):
+            question, self._show = whole, []                   # (0.22.0) "show me the error descriptions of X": they are what is asked, nothing else is (tries.to_show finds the field)
         if self._show and not self._own_words(question) and self.last.get("measures"):      # ("and show me their descriptions": of the ones of the answer before)
             question = "le m\u00eame" if self.french else "the same"
         elif self.last.get("measures") and not self.last.get("cards") and (more := stated.alone(question)):      # (0.20.1) "Use POSITION_LABEL D-1": seen, the LLM made another question of it, and the application was lost
@@ -529,11 +558,20 @@ class LightAgent:
         if (none := self._of_nothing(question)) is not None:
             self._end(step, "")
             return self._done(none)
+        if not self._meant and (whole := talk.corrected(question, self._asked_last(), self.french, lambda said: not self._own_words(said, finder.index().places(said, self.sources())))):
+            self._meant, self._anew = True, whole != talk.meaning(question)      # (0.21.0) "I mean the grid tasks, not the runs": the question before, as it is meant
+            if self._anew:
+                self._of_whole = question
+            question = self.question = whole
+        if disk_ := resources.and_its_disk(question, self.last):
+            question = self.question = disk_
         if not self._meant and not done_to_last and (whole := self._written_whole(question)):
             self._meant = self._anew = True
             self._of_whole = question                          # (its dates are those of what was typed, else those of the answer before)
             question = self.question = whole
         question, asked_ = (question, None) if done_to_last else self._in_our_words(question)
+        asked_ = asked_ if asked_ is not None else self._which_machine(question)
+        question, self._every_one = self._every_one or question, ""
         if asked_ is not None:
             self._end(step, "")
             return self._done(asked_)
@@ -621,6 +659,8 @@ class LightAgent:
         if target is not first_:                               # (0.20.1) read in another metric: the next question goes on from this one
             step["args"]["state"] = {**step["args"]["state"], "measures": [list(m) for m in target.measures], "where": target.where}
         step["args"]["state"]["basis"] = self._basis(readings)
+        if target.measures and tries.none(readings):
+            step["args"]["state"]["empty"] = True              # (0.22.0) ("see this chart", said of it: how to ask, not what to read)
         if self._wide:                                         # (0.19.0) "only that one" is of the 7 days that were read, not of the 24 hours that have nothing
             step["args"]["state"]["period"] = [target.window.start.isoformat(), target.window.end.isoformat(), target.window.label, True]
         self.readings, self.window, self.target = readings, target.window, target
@@ -715,7 +755,7 @@ class LightAgent:
     @staticmethod
     def _precise(q: str) -> list[str]:
         """The names of one thing the question writes: letters and figures, five signs at least (abcd3web002, POOL_7)."""
-        return [n for n in pages.names_in(q) if len(n) > 4 and re.search(r"\d", n) and re.search(r"[A-Za-z]{2}", n) and not TIME_WORD.fullmatch(norm(n))]
+        return [n for n in pages.names_in(written.one_by_one(q)) if len(n) > 4 and re.search(r"\d", n) and re.search(r"[A-Za-z]{2}", n) and not TIME_WORD.fullmatch(norm(n))]
 
     @staticmethod
     def _never_heard(name: str, ix: Any, places: dict[str, Any]) -> bool:
@@ -763,7 +803,8 @@ class LightAgent:
                     self._unheard = ""
                     more = self._target(rest)
                 if isinstance(more, Target):
-                    if not any(norm(str(v)) in {norm(str(x)) for x in found.where.values()} for v in more.where.values()):
+                    beside = [str(x) for m in more.measures if isinstance(m[2], dict) for some in (m[2].get("among") or {}).values() for x in some]      # (0.21.0) (compared with another one: it is there)
+                    if not any(norm(str(v)) in {norm(str(x)) for x in found.where.values()} for v in more.where.values()) and not any(hosts.same(x, str(v)) for x in beside for v in found.where.values()):
                         more.where = {**more.where, **found.where}
                     return more
                 if self._data_wanted() and not (HOW_IT_IS.search(norm(rest)) or ANALYSED.search(norm(rest))) and not self._asks_how(norm(rest), {}):
@@ -794,7 +835,9 @@ class LightAgent:
                 return said
         if not self._never_heard(name, ix, ix.places(q, self.sources())):      # (0.19.0) the data have it: what was asked of it is not there, never "I do not know POOL_10"
             return ""
-        near = nearest(name, known_names())
+        near = nearest(name, known_names(self.username))
+        if near and not again and name in q and self._own_words(q, [name]):
+            self.state, self.choices = "not_found", [q.replace(name, x) for x in near[:3]]      # (0.21.0) the same question, of the one that was meant
         if figures:
             return self._say("no_metric_has" if found.whole else "unknown_so_far", name=name, what=name) + "\n\n" + self._say("pages", what=pages.sources(told_in))
         return self._say(("unknown_data" if again else "unknown") if found.whole else "unknown_so_far", what=name) + ("\n\n" + self._say("unknown_near", what=", ".join(near)) if near else "")
@@ -816,23 +859,41 @@ class LightAgent:
 
         try:
             words = {w for k in kpis.book(self.sources(), self.now) if not k.kind for w in finder.name_tokens(k.name)}
-            return linked.how_many(q, self.username, self.french, words) or linked.answer(q, self.username, self.french)
+            return linked.how_many(q, self.username, self.french, words) or (None if self._verb_of_metric(q) else linked.answer(q, self.username, self.french))
         except Exception as ex:  # pylint: disable=broad-except   (the dashboards still answer)
             db.session.rollback()
             log.warning("supagent: light: the map did not answer: %s", ex)
             return None
 
+    def _verb_of_metric(self, q: str) -> bool:
+        """(0.21.0) "Grid tasks running on srv-3": `grid_tasks_running` is a metric, and the verb is a word of its name; "what is running on srv-3?" asks what the map says."""
+        from supagent.light import linked
+
+        plain, ix = norm(q), finder.index()
+        verb = linked.LINKS.search(plain)
+        if verb is None or re.search(r"\b(?:what|who|which|quoi|que|qu|qui|quel\w*)\b", plain):
+            return False
+        verbs = {finder.stem(w) for w in verb.group(0).split() if len(w) > 2}
+        return any(len(have & verbs) and len(have & rest) for rest in [{w for w in finder.words_of(q) if not finder.names_a_kind(w)} - verbs] for h in ix.search([*verbs, *rest], ["metric"], self.sources(), 20) for have in [set(finder.name_tokens(h.name))])
+
     def _done(self, answer: str) -> tuple[str, list[dict]]:
         if self._shut and answer.startswith(self._shut) and not self.readings:
             self.state = "not_allowed"                         # (0.20.1) a program that is told "not found" asks again in other words
+        if self._alive and tries.none(self.readings):
+            name, other, there = self._alive
+            answer, self.choices, self._offers = answer + "\n\n" + self._say("goes_on", name=name, other=other), [there], True
         if self.choices and (self.state in ("unclear", "refused", "not_found") or self._offers):      # (0.19.1) every question back can be answered by one click, on the page as in the tools
             if not self.trace:
                 self._end(self._step("ask"), "")
-            self.trace[-1].setdefault("args", {})["choices"] = self.choices[:4]
+            args = self.trace[-1].setdefault("args", {})
+            args["choices"] = self.choices[:4]
+            if self.state == "unclear" and not self._offers:   # (0.21.0) and by a word: "1", "the second one"
+                args["state"] = {**(args.get("state") or {**self.last, "french": self.french}), "offered": self.choices[:4]}
         for t in self.trace:
             t.pop("_t0", None)
         answer = say.than_first(say.odd_first(answer, self.french), self.question, self.french)
         answer = say.no_word(answer) if self._near else answer
+        answer = say.elided(answer) if self.french else answer
         if self._passed:                                       # (never another figure in the place of the team's, and nobody told)
             answer += "\n\n" + self._say("taught_lost", what=self._passed[0], why=self._passed[1])
         t = self.target
@@ -840,12 +901,18 @@ class LightAgent:
             answer, self.partly = self._say(self._never[0], what=self._never[1], read=t.window.label) + "\n\n" + answer, True
         elif self._when and self.readings and t is not None and not t.window.named and not (t.plan is not None and t.plan.asks):
             answer, self.partly = self._say("no_period", what=self._when, read=t.window.label) + "\n\n" + answer, True
+        if t is not None and self._left_out:
+            self._put_back(t)
         if self._form_first and self.readings and t is not None and t.measures and not t.cards:
             answer = say.no_word(answer)                       # (0.19.1) (no "Yes" on a figure that is not limited to what was asked)
             answer, self.partly = "\n\n".join(self._form_first) + "\n\n" + answer, True
             self.notes = [*(x.replace("**", "") for x in self._form_first), *self.notes]
         if self._anew:
             answer += "\n\n" + self._say("typed", what=self.question)
+        if self._as_chart:
+            answer = self._as_chart + "\n\n" + answer
+        if self._shut_too:
+            answer, self.partly = self._shut_too + "\n\n" + say.not_all_read(answer, self.french), True
         if self._typed:
             answer += "\n\n" + self._say("typed", what=", ".join(f"{t} = {w}" for t, w in self._typed.items()))
         if self._named:
@@ -986,7 +1053,11 @@ class LightAgent:
             return self._refused("write")
         if LIST.search(q) and not [w for w in self._own_words(q) if w not in ("bord", "tableau")]:
             return self._list(self._asked_systems(plain))
-        return None
+        if self._own_boards or not self.sources() or W.read(q, self.now, self.french) is not None or finder.index().places(q, self.sources()):
+            return None
+        if (of := ops.of_a_field(q, self._own_words(q), self.sources(), self.french, self._of)) is not None:
+            self.route = {"by": "code", "said": "what was learned of the field"}
+        return of
 
     def _boards(self, only: list[str] | None = None, keep: Callable[[Any], bool] | None = None, most: int | None = None) -> list[Any]:
         """The dashboards this user may open, those of `keep`, the `most` first ones: the access is checked one by one (a query
@@ -1068,7 +1139,9 @@ class LightAgent:
             return own
         # (0.19.1) "what's up with SHOP?", "ca va SHOP ?", "anything on SHOP?", "SHOP issues?", "is SHOP down?" are "SHOP?"; what asks more keeps its words: "why did SHOP crash?", "how many issues on SHOP?"
         asks = bool(WHY.search(plain) or COUNTED.search(plain) or form.asks_said(q))
-        host = any(str(p[2]).lower() in HOSTS for v in values for p in finder.index().values.get(norm(str(v)), ()))
+        host = any(hosts.several(v) for v in values) or any(hosts.is_server(p[2]) for v in values for p in finder.index().values.get(norm(str(v)), ()))
+        if host and _IS_IT_UP.search(plain) and set(own) <= resources.ANSWERS:
+            return [finder.stem("up")]                         # (0.21.0) "is srv-3 up?": whether it answers, and not how it goes
         goes, names = _HOW_IT_GOES if asks or host else _HOW_IT_GOES | _WENT_DOWN, names if asks else set(finder.index().index_words)
         if all(w in goes and w not in names for w in own):
             return []
@@ -1116,6 +1189,16 @@ class LightAgent:
         self._split_too = several.told("one split at a time", self.french, other=next(w for w in two if w != new))
         return f"par {new}" if self.french else f"by {new}"
 
+    def _other_split(self, q: str, measures: list[tuple]) -> str:
+        """(0.22.0) "Alerts by team and severity" was read by team, and the severity was lost without a word. "": both are there, or one of them is no field of what is read."""
+        both = steps.by_both(q)
+        for m, c in measures if both else []:
+            its = [next((f for f, kind in c.fields.items() if kind == "word" and finder.meaning(finder.stem(w)) & set(finder.name_tokens(f))), "") for w in both] if c is not None else []
+            done = {str(b).lower() for b in m[1] or []}
+            if len(its) == 2 and all(its) and its[0] != its[1] and len(left := [f for f in its if f.lower() not in done]) == 1:
+                return several.told("one split at a time", self.french, other=said_by(left[0], self.french).lower())
+        return ""
+
     def _day_by_day(self, target: Target) -> None:
         """"Sales by channel and by day": the channels side by side. The conversation goes on with the sales by channel: "and by region?", "in %", "the total?" are of them, not of each column."""
         plan, self._beside = target.plan, ""
@@ -1150,7 +1233,8 @@ class LightAgent:
         def alone(ident: int, by: list[str], how: Any) -> bool:
             real = field_of(ident, by[0], "") if by and str(by[0])[:1] not in "@+" else None
             only = how.get("only") or [] if isinstance(how, dict) else []
-            return real is not None and (any((field_of(ident, k, v) or ("",))[0] == real[0] for k, v in target.where.items()) or any(c[0] == real[0] and c[1] == "=" and len(c[2]) == 1 for c in only))
+            ones = [k_v for k_v in target.where.items() if not hosts.several(k_v[1])]      # (0.21.0) (srv-lon-*: several servers, a line for each)
+            return real is not None and (any((field_of(ident, k, v) or ("",))[0] == real[0] for k, v in ones) or any(c[0] == real[0] and c[1] == "=" and len(c[2]) == 1 and not hosts.several(c[2][0]) for c in only))
         plan = target.plan
         if plan is None or not target.measures or not all(alone(m[0], list(m[1] or []), m[2]) for m in target.measures):
             return
@@ -1554,6 +1638,10 @@ class LightAgent:
         plain = norm(q)
         only = self._asked_systems(plain)
         places = ix.places(asking.without_limit(q), self.sources())
+        from supagent.light import linked
+
+        if (said := linked.plain(q, {str(w).lower() for w in places}, lambda rest: bool(self._own_words(rest, places)))) != q:
+            q, plain, places = said, norm(said), ix.places(asking.without_limit(said), self.sources())
         where = self._where(places)
         if only is not None and (its := next((s for s in only if _ITSELF(s).search(plain)), "")):      # (0.19.1) "is grafana down?" is of Grafana itself; "servers down", what one of its panels shows, was said to be normal
             if not where:
@@ -1568,7 +1656,17 @@ class LightAgent:
             system, board = ix.boards.get(doc, ("", ""))
             return not system or ((only is None or system in only) and self.may_open(system, board))
 
+        if self._example:
+            return self._made(Target(cards=[self._example], window=window or self._undated(), said=q, generic=True, question=q))
+        if self._of:                                           # (0.22.0) the index is named: neither a dashboard, nor a rule, nor another source
+            return self._of_the_index(q, plain, words, places, where, window, allowed)
+
         shown = {str(x).lower() for x in self.last.get("names") or []}      # (the names of the answer before are known, whatever holds them)
+        odd, many_, stars = written.unread(q)                  # (0.21.0) srv-tok-00[1-3]: never the figures of all the servers
+        if odd:
+            self.state = "not_found" if many_ < 1 else "unclear"
+            self.choices = [q.replace(odd, stars)] if many_ > 0 else []
+            return self._say("no_server_like" if not many_ else "unread_names" if many_ < 0 else "too_many_like", what=odd, n=say.fig(float(many_), None, self.french), stars=stars)
         for n in self._precise(q):                             # (0.14.3) never read by its parts: srv-amer-999 was answered with
             if n.lower() not in shown and self._never_heard(n, ix, places):               # the regions, for its "amer"
                 self._unheard = n
@@ -1578,6 +1676,8 @@ class LightAgent:
         if (name := self._only_name(q, places)) and (told_ := self._has_none({"": name})):
             return told_
         last = self.last if (self.last.get("cards") or self.last.get("measures")) and not self._anew else {}
+        if not last and only is None and (m := _ONLY_BY.match(plain)) is not None:
+            return self._by_what(m.group("by"))
         self._strange = self._not_known(q, places, ix)
         if (last or self._history) and self._strange and AGAIN.search(q) and set(words) <= {finder.stem(norm(w)) for w in self._strange}:
             self._unheard = self._strange[0]                      # (0.16.1) "and for ABCD?": said, never the last figures under its name
@@ -1621,6 +1721,10 @@ class LightAgent:
         if data and not follows and not (last and AGAIN.search(q)) and (found := self._no_figure(q, plain, words, places, window)) is not None:
             return found
         if data and not last and window is None and not where and self._bare(plain, words) and (known_ := self._exists(q, words, allowed)) is not None:
+            if not self.state and (some := ops.asked_in(known_, self.french)):      # (0.21.0) "the queue?": which figure of it is for the person to say
+                self.state, self.choices = "unclear", some
+                known_ = self._say("of_which", what=" ".join(re.findall(r"[^\W\d_][\w-]*", q)[-2:]) if len(words) > 1 else next((w for w in re.findall(r"[^\W\d_][\w-]*", q) if finder.stem(norm(w)) in words), q)) + "\n\n" + "\n".join(
+                    f"{n}. {x}" for n, x in enumerate(some, 1)) + "\n\n" + known_.partition("\n\n")[2]
             return known_                                      # (0.19.0) "jobs": what there is of them, and what can be asked
         if data and (many := self._several_figures(q, plain, last, words, where, window, places, allowed)) is not None:
             return many
@@ -1635,6 +1739,7 @@ class LightAgent:
                 carried.plan.asks = "" if carried.plan.asks == "why" and not same and any(m[1] for m in carried.measures) else carried.plan.asks      # ("why?", then "by status": how many of each)
                 carried.plan.by = carried.plan.by if same else next((m[1][0] for m in carried.measures if m[1]), "")
             return carried
+        words = [] if last.get("measures") and words and talk.says_its_field(q, words, where) else words
         if last and not words and where and AGAIN.search(q) and (none := self._has_none(where)):
             return none
         if last and not words and (AGAIN.search(q) or (window is not None and not where) or (where and talk.remembered(last, {}) and len(re.findall(r"[\w.:-]+", q)) <= 2)):
@@ -1648,6 +1753,13 @@ class LightAgent:
             after = {}
         if only is None and (routed := self._routed(q, words, places, where, window, allowed, shown=not data)) is not None:
             return routed
+        if data and where and words and set(words) <= resources.ANSWERS and all(hosts.is_server(k) for k in where) and not resources.find(["down"], where, self.sources(), held=True):
+            others = set(ix.sources) - self.sources()          # (0.21.0) (who may not query what says it is told so: a dashboard on other servers said "nothing unusual" of one that was down)
+            if others and (not resources.find(["down"], {}, self.sources()) or resources.find(["down"], where, others, held=True)) and (closed := tries.closed_for(self, ["down"], words)):
+                self._shut = closed
+                return closed
+            words = []                                         # (0.21.0) "is srv-3 up?", and nothing says it of this one: how it is, by what is measured there
+            self._form_notes.append(self._say("no_up"))
         if data and (figures := self._figures(q, words, where, window, places)) is not None:
             self.route = {"by": "code", "said": "a server's figures: their usual formula on the metrics"}
             return figures
@@ -1760,6 +1872,9 @@ class LightAgent:
                 return self._made(Target(cards=found, measures=health, health=bool(health), focus=set(found), where=where, window=window or self._undated(),
                                          how="instead" if found and words and data and asking.ready() and not self._silent else "",      # (0.19.1) "how many licences does SHOP use?", and nothing has it: said first
                                          said=", ".join(f"{k} = {v}" for k, v in where.items()), generic=not words))
+            if self._shut_too and not words:                   # (nothing else is known of it)
+                self._shut, self._shut_too = self._shut_too, ""
+                return self._shut
             if data and not words and (told_ := self._kpis("", "went_wrong", window, where)) is not None:
                 return told_                                   # (0.19.0) no panel and no server's figure: what the records say of it ("I do not know NIGHT_LOAD", which 40,000 records name)
         if last and AGAIN.search(q):
@@ -1906,18 +2021,22 @@ class LightAgent:
     @staticmethod
     def _words_beside(words: list[str], where: dict[str, str]) -> list[str]:
         """The words that ask something beside the things named: "of the server srv-1", "the emea region" say no more than their names."""
-        from supagent.light.measures import HOSTS
-
         said = {t for k in where for t in finder.name_tokens(k)}
-        if any(k.lower() in HOSTS for k in where):
+        if any(hosts.is_server(k) for k in where):
             said |= {finder.stem(x) for x in ("server", "servers", "serveur", "host", "machine", "node", "instance")}
         return [w for w in words if w not in said] if where else words
 
     def _kept_window(self, last: dict[str, Any]) -> Any:
-        """The period the question before named, for one that names none."""
+        """The period the question before named, for one that names none. (0.22.0) One that went on until now ("today", "the last 3 hours") goes on until now: seen, a question of 16:59 that
+        was read until 16:39, when the first one was asked."""
         if not last.get("period") or not last["period"][3]:
             return None
         a, b, label, _named = last["period"]
+        then = dt.datetime.fromisoformat(b)
+        for french in (bool(last.get("french")), not last.get("french")) if self.now and then < self.now and norm(label) not in ("now", "maintenant") else ():      # ("now" is of what is open, no period)
+            later = then + dt.timedelta(minutes=1)             # ("yesterday", "last month" were over: they stay the days that they were, also after midnight)
+            if all((was := W.read(label, at, french)) is not None and was.end == at for at in (then, later)) and (now := W.read(label, self.now, french)) is not None:
+                return now if last.get("french") == self.french else replace(now, label="m\u00eame p\u00e9riode" if self.french else "same period")
         if last.get("french") != self.french:
             label = "même période" if self.french else "same period"
         return W.Window(dt.datetime.fromisoformat(a), dt.datetime.fromisoformat(b), label, True)
@@ -1932,20 +2051,19 @@ class LightAgent:
         """{label: [the names]} when the question names several things of one kind: "cpu of srv-1 and srv-2" is of both."""
         from supagent.light.entities import is_thing
 
-        each = [next(iter(self._where({w: found}).items())) for w, found in places.items()]
+        each = list(self._fields_of(places).values())
         if len(each) < 2 or not is_thing(each[0][0]) or not all(talk.alike(each[0], x) for x in each[1:]):
             return None
-        return {each[0][0]: list(dict.fromkeys(v for _k, v in each))[:talk.THINGS]}
+        return {each[0][0]: list(dict.fromkeys(v for _k, v in each))[:written.MOST_NAMES]}
 
     def _each_named(self, places: dict[str, list[tuple]], measures: list[Any]) -> dict[str, list[str]] | None:
         """{label: [the names]} when several names of one field are asked, beside the conditions of the figures ("failed jobs of A and B"): things or not."""
         taken = {v.lower() for m in measures if isinstance(m[2], dict) for c in m[2].get("only") or [] for v in c[2]}
         each: dict[str, list[str]] = {}
-        for w, found in places.items():
-            for k, v in self._where({w: found}).items():
-                if v.lower() not in taken and v not in each.setdefault(k, []):
-                    each[k].append(v)
-        many = {k: v[:talk.THINGS] for k, v in each.items() if len(v) > 1}
+        for k, v in self._fields_of(places).values():
+            if v.lower() not in taken and v not in each.setdefault(k, []):
+                each[k].append(v)
+        many = {k: v[:written.MOST_NAMES] for k, v in each.items() if len(v) > 1}
         return many if len(many) == 1 else None
 
     def _carried(self, q: str, plain: str, last: dict[str, Any], words: list[str], where: dict[str, str], window: Any, data: bool, places: dict[str, list[tuple]]) -> Target | dict[str, str] | None:
@@ -1967,9 +2085,13 @@ class LightAgent:
         if many is not None:
             key = next(iter(many))
             how = {"among": many}
+            if got is None and new and set(new) <= resources.ANSWERS and hosts.is_server(key):
+                got = (["down"], False)                        # (0.21.0) "are srv-1 and srv-2 up?": of both, never of the first one
             measures = [(i, [key], {**(m if isinstance(m, dict) else {"agg": m, "only": [], "part": []}), **how}) for i, _by, m in kept] if not new else []
             if got is not None:
-                measures = [(i, [key], {**m, **how}) for i, _by, m in self._ways(got, {key: many[key][-1]}, [])]
+                name = many[key][-1]                           # (0.21.0) read where these two are, as for one of them: two Prometheus have the same metrics, and not the same servers
+                its = [f for w, found in places.items() if w.lower() == name.lower() or hosts.same(w, name) for f in found if f[0] == "label"]
+                measures = [(i, [key], {**m, **how}) for i, _by, m in self._ways(got, self._where({name: its}) if its else {key: name}, [], [f[1] for f in its])]
             if measures:
                 self._follows = bool(last)
                 rest = {k: v for k, v in (last.get("where") or {}).items() if not any(talk.alike((k, v), (key, x)) for x in many[key])}
@@ -1978,10 +2100,8 @@ class LightAgent:
         if where:
             return None
         if kept and split and not [w for w in new if w not in {finder.stem(norm(s)) for s in split}] and (leans or short):
-            from supagent.light.measures import HOSTS
-
             self._follows = True                                   # "and by region?": the same figure, split otherwise (one server's CPU by region: every server's)
-            alone = {k for k in last.get("where") or {} if k.lower() == split[0].lower() or (k.lower() in HOSTS and any(isinstance(m, dict) and m.get("resource") for _i, _b, m in kept))}
+            alone = {k for k in last.get("where") or {} if k.lower() == split[0].lower() or (hosts.is_server(k) and any(isinstance(m, dict) and m.get("resource") for _i, _b, m in kept))}
             low, names_ = bool(several.LOWEST.search(plain)), list((last.get("plan") or {}).get("names") or [])
             if (last.get("plan") or {}).get("asks") in kpis.ASKS and (has := kpis.with_field({m[0] for m in kept}, split)):      # ("errors", then "on which server?": of those that say it)
                 kept = [m for m in kept if m[0] in has]
@@ -1999,11 +2119,27 @@ class LightAgent:
 
     def _ways(self, asked: tuple[list[str], bool], where: dict[str, str], by: list[str], first: list[int] = ()) -> list[tuple[int, list[str], dict[str, Any]]]:
         out = []
+        by = by or (["server"] if any(hosts.several(v) for v in where.values()) else [])      # (0.21.0) the cpu of srv-lon-*: of each of them
         for i, key, way in resources.find(asked[0], where, self.sources(), first)[:4]:
             out.append(resources.measure(i, key, way, resources.split_of(key, by), asked[1], self.french))
             if not where and (also := resources.elsewhere(key, i, self.sources())):
                 out[-1][2]["also"] = also
         return out
+
+    def _on_its_servers(self, asked: tuple[list[str], bool], where: dict[str, str], by: list[str], window: Any) -> list[tuple[int, list[str], dict[str, Any]]]:
+        """(0.21.0) "The cpu of SHOP": no metric of CPU knows an application, and the map knows its servers. The figure is read where these servers are, and is limited to them (light.measures).
+        []: a server is named, a metric has the thing itself, or the map does not know."""
+        from supagent.light.measures import servers_of
+
+        if len(where) != 1 or any(hosts.is_server(k) for k in where) or any("://" in v for v in where.values()) or resources.find(asked[0], where, self.sources(), held=True):
+            return []
+        ix = finder.index()
+        for name in servers_of(next(iter(where.values())), window.end if window is not None else self.now, self.username)[0][:5]:
+            at = {w: [f for f in found if f[0] == "label"] for w, found in ix.places(name, self.sources()).items()}
+            its = self._where({w: found for w, found in at.items() if found})
+            if its and (got := resources.find(asked[0], its, self.sources(), [f[1] for found in at.values() for f in found], held=True)):
+                return [resources.measure(i, key, way, resources.split_of(key, by), asked[1], self.french) for i, key, way in got[:4]]
+        return []
 
     def _behind(self, panels: list[Any]) -> tuple[list[Any], str]:
         """(the source these panels read, what the LLM is told of it): the team made a panel with the words of the question. An index before a
@@ -2075,8 +2211,9 @@ class LightAgent:
         from supagent.light.entities import is_thing
 
         plain = norm(q)
-        things = [w for w, found in places.items() if norm(w) in plain and (re.search(r"[\d_]", w) or any(is_thing(f[2]) for f in found) and finder.stem(norm(w)) not in finder.index().subjects)]
+        things = [w for w, found in places.items() if norm(w) in plain and (re.search(r"[\d_ ]", w) or any(is_thing(f[2]) for f in found) and finder.stem(norm(w)) not in finder.index().subjects)]
         split = {t for b in (*by, *self._split(q, [])) for t in (finder.stem(norm(b)), *finder.name_tokens(b))}
+        split |= {t for w in things if " " in w for f in places[w] for t in finder.name_tokens(f[2])}      # (0.22.0) ("the jobs in the night batch queue": the queue is where, not what)
         wrong = [w for w in dict.fromkeys(finder.stem(x) for x in re.findall(r"[a-z]+", plain)) if w in kpis.VAGUE and w in finder.ASKING]      # ("the problems of the pricing" are not "the pricing")
         return [w for w in asking.words_asked(self._own_words(q, things)) if w not in split and w not in several.OF_COMPARING] + wrong
 
@@ -2125,6 +2262,11 @@ class LightAgent:
         self._end(self._step("plan", {"figures": [known.figure_key(r.words[0].split())], "sources": [r.name]}), r.name)
         return planned
 
+    def _of_servers(self, q: str, words: list[str]) -> tuple[list[str], bool] | None:
+        """The figures of a server that these words ask, whatever its name: "cpu and memory of srv-north-3", when nobody knows this server."""
+        of_names = {t for n in self._precise(q) for t in (*finder.name_tokens(n), *finder.text_tokens(n))}
+        return resources.about(words, True) or (resources.about([w for w in words if w not in of_names], True) if of_names else None)
+
     def _figures(self, q: str, words: list[str], where: dict[str, str], window: Any, places: dict[str, list[tuple]]) -> Target | str | None:
         """CPU, memory, disk, network, load: read of the metrics with their own formula, without the LLM. None: another question, or
         no metric of this installation says it."""
@@ -2133,21 +2275,23 @@ class LightAgent:
         if (op := form.asks_said(q)) and (where or op != "forecast") and not any(w in r.words for w in words for r in resources.RESOURCES.values()):
             return None                                        # (0.19.1) "when will /data be full on srv-3?" asks when, not whether it is
         by = self._split(q, [])
-        if not by and where and not {k.lower() for k in where} & set(HOSTS) and (several.LOWEST.search(norm(q)) or several.RANKING.search(norm(q)) or SERVERS & set(words)):
+        if not by and where and not any(hosts.is_server(k) for k in where) and (several.LOWEST.search(norm(q)) or several.RANKING.search(norm(q)) or SERVERS & set(words)):
             by = ["server"]                                    # ("highest cpu in emea", "cpu of the servers in emea": of each, as without the region)
         if not by and not places and resources.of_a_server(words) and resources.about(rest := [w for w in words if w not in kpis.OF_ALL], True):
             by, words = ["server"], rest                       # (0.19.1) "what is full?", "is anything overloaded?": the servers, of which it is known
         whose = resources.whose(norm(q), words, bool(where or by))      # (0.19.0) "the oracle servers": who, not what; nothing says which ones they are, and the answer says so
         words = [w for w in words if w != whose]
-        if where and not by and not {k.lower() for k in where} & set(HOSTS) and resources.of_a_server(words):
+        if where and not by and not any(hosts.is_server(k) for k in where) and resources.of_a_server(words):
             return None                                        # (0.19.1) ("is the pool POOL_3 full?": no disk of it)
         got = resources.about(words, bool(where or by), [finder.stem(norm(b)) for b in by])
+        if where and words and set(words) <= resources.ANSWERS and all(hosts.is_server(k) for k in where):
+            got = (["down"], False)                            # (0.21.0) (of a server, "up" is no database)
         first = [f[1] for found in places.values() for f in found if f[0] == "label"]
-        measures = self._ways(got, where, by, first) if got is not None else []
+        measures = self._on_its_servers(got, where, by, window) if got is not None else []
+        measures = measures or (self._ways(got, where, by, first) if got is not None else [])
         if not measures and where:
             measures = self._ways(resources.of_named(words, where), where, by, first)
-        of_names = {t for n in self._precise(q) for t in (*finder.name_tokens(n), *finder.text_tokens(n))} if not measures else set()
-        if not measures and (asked_ := got or (resources.about([w for w in words if w not in of_names], True) if of_names else None)) is not None and (closed := tries.closed_for(self, asked_[0], words)):
+        if not measures and (asked_ := got or self._of_servers(q, words)) is not None and (closed := tries.closed_for(self, asked_[0], words)):
             self._shut = closed
             return closed                                      # (0.20.1) in a Prometheus that this person may not query: said at once, no other field in its place
         if got is None and not measures:
@@ -2155,20 +2299,25 @@ class LightAgent:
         if not measures:                                       # (0.19.0) nobody measures it: said at once, with the metrics that would say it
             own = [w for k in got[0] for w in words if w in resources.RESOURCES[k].words]
             sure = any(w in resources.UP for w in words)       # ("the sites that do not answer": a field SITE says where, never that)
-            if (names := resources.missing(got[0], self.sources())) and (sure or not finder.index().search(own, ["metric", "field", "index"], self.sources(), 1)):
-                self._found_nothing = True
+            held_by_name = any(f[0] == "label" and not hosts.is_server(f[2]) for found in places.values() for f in found)      # (0.21.0) (a queue that is named, and a metric has it: this one says it)
+            if (names := resources.missing(got[0], self.sources())) and not held_by_name and (sure or not finder.index().search(own, ["metric", "field", "index"], self.sources(), 1)):
+                self._found_nothing, self.state = True, "not_found"      # (0.21.0) (nothing measures it: no question back)
                 r = resources.RESOURCES[got[0][0]]
                 return self._say("not_measured", what=r.fr if self.french else r.title, names=(" ou " if self.french else " or ").join(f"`{n}`" for n in names))
             return None
         if several.LOWEST.search(norm(q)):
             for m in measures:
                 m[2]["lowest"] = not m[2].get("lowest")
+        measures = [(i, by_, resources.on_the_disk(q, how)) for i, by_, how in measures]      # (0.21.0) "disk /data on srv-3": this one, not the fullest
         for k in resources.dropped(got[0], [m[2]["resource"] for m in measures], words) if got is not None else ():
             r = resources.RESOURCES[k]
             self._form_notes.append(self._say("not_measured_too", what=r.fr if self.french else r.title, names=(" ou " if self.french else " or ").join(f"`{n}`" for n in resources.missing([k], self.sources()))))
         found = self._made(Target(measures=measures, where=where, window=window or self._undated(),
                                   said=", ".join(m[2]["title"] for m in measures) + (f" ({', '.join(where.values())})" if where else ""), generic=False))
         found.unused = [next((x for x in re.findall(r"\w+", q) if finder.stem(norm(x)) == whose), whose)] if whose else []
+        if len(measures) > 1 and measures[0][1] and all(m[1] == measures[0][1] and not m[2].get("also") for m in measures) and not asking.limits_said(q) and not asking.meant_limit(q, "percentunit"):
+            # (0.21.0) "cpu, memory and disks of the servers of SHOP": one line for each, not one table under the other. ("Which servers are full?": of each figure, only those that are)
+            found.plan, found.question = several.Plan([m[2]["title"] for m in measures], by=measures[0][1][0], lowest=bool(measures[0][2].get("lowest")), french=self.french), q
         return found
 
     def _conditions(self, q: str, named: list[Any], words: list[str]) -> bool:
@@ -2184,10 +2333,16 @@ class LightAgent:
 
         if not asking.ready() or not self.sources():
             return None
+        asked_ = self._of_servers(q, words)
+        if asked_ is not None and not resources.find(asked_[0], {}, self.sources()) and (closed := tries.closed_for(self, asked_[0], words)):
+            self._shut = closed                                # (0.21.0) "cpu and memory of srv-3", in a Prometheus that this person may not query: said, as for one figure
+            return closed
         op, two = form.asks_said(q), several.dates(q, self.now, self.french)
+        if not op and two is None and len(where) == 1 and not steps.by_time(q) and (ready_ := resources.about(words, True)) is not None and self._on_its_servers(ready_, where, [], window):
+            return None                                        # (0.21.0) "the disk of the server that runs X, up or down?": the ready figures of its servers, no form
         if op == "what_exists":
             return self._exists(q, words, allowed)
-        if op == "forecast" and resources.of_a_server(words) and ({k.lower() for k in where} & set(HOSTS) or SERVERS & set(words)):
+        if op == "forecast" and resources.of_a_server(words) and (any(hosts.is_server(k) for k in where) or SERVERS & set(words)):
             words, q, plain = [*words, "disk"], f"{q.rstrip(' ?!.')} (disk)", f"{plain.rstrip(' ?!.')} (disk)"      # (0.19.1) "when will /data be full on srv-3?": what fills up on a server is its disks
         about = window if two is None else two.window
         timed = several.by_time(q, about or self._undated())
@@ -2320,16 +2475,25 @@ class LightAgent:
         said = [w for w in re.findall(r"[a-z0-9]+", plain) if w not in ("the", "les", "le", "la", "des", "of", "du", "de", "our", "my", "all")]
         return 0 < len(said) <= 2 and all(finder.stem(w) in finder.index().subjects for w in said) and bool(words) and routing.match(plain, words, self.sources()) is None and resources.about(words, False) is None
 
-    def _exists(self, q: str, words: list[str], allowed: Callable[[int], bool]) -> str | None:
-        """(0.19.0) "Which metrics do you have for the disks?": what was learned, no figure is read."""
+    def _exists(self, q: str, words: list[str], allowed: Callable[[int], bool], split: bool = False) -> str | None:
+        """(0.19.0) "Which metrics do you have for the disks?": what was learned, no figure is read. (0.22.0) `split`: the LLM read that the values of a field are asked."""
         self.route = {"by": "code", "said": "what was learned of the sources"}
+        if not self.sources() and (closed := self._closed()):
+            return closed                                      # (0.21.0) ("the queue?" of a person who may query nothing: no "nothing here is about it")
         own = [w for w in talk.subject(asking.words_asked(words)) if w not in OF_THERE]
+        own = own or [w for w in words if w in resources.THE_SERVERS]      # (0.21.0) "what metrics on servers?"
         if not own and not finder.index().named(q, self.sources()):
             return ops.all_there_is(self.sources(), self.french)
+        if (text := ops.values_of(q, own, self.sources(), self.french, self._of, split and not re.search(r"\b(?:metrics?|metriques?|fields?|champs?|columns?|index\w*|indices|kpis?)\b", norm(q)))) is not None:
+            return text
+        what = " ".join(w for w in re.findall(r"[\w:.&%-]+", q) if finder.stem(norm(w)) in own)
+        if closed := tries.learned_elsewhere(self, own, what):      # (before what comes near: "TIMEOUT jobs by pool" is no queue)
+            self._shut = closed
+            return closed
         if (text := ops.exists(q, own, self.sources(), allowed, self.french)) is not None:
             return text
         self.state = "not_found"
-        return ops.none_about(" ".join(w for w in re.findall(r"[\w:.&%-]+", q) if finder.stem(norm(w)) in own), self.sources(), self.french)
+        return ops.none_about(what, self.sources(), self.french)
 
     def _formed(self, q: str, words: list[str], where: dict[str, str], window: Any, places: dict[str, list[tuple]], allowed: Callable[[int], bool], op: str = "", two: Any = None, timed: str = "",
                 some: list[tuple[str, list[str]]] = (), left: list[tuple[str, list[str]]] = (), ready: list[Any] = (), first: list[Any] = (), hint: str = "", near: list[Any] = ()) -> Target | str | None:
@@ -2340,6 +2504,7 @@ class LightAgent:
         if self.code_only or self._silent or self._asked:
             return None
         self._asked = True                                     # the same form twice would give the same answer, and the wait twice
+        brief = written.one_of_many(q, places)                 # (0.21.0) for the choice of the source and for the LLM only: a question back, and what is kept, are of all the names
         step = self._step("plan", {})
         cards_, got, by = [], None, self._split(q, [])
         plain, ready = norm(q), list(ready)
@@ -2348,8 +2513,10 @@ class LightAgent:
         read = [int(m[0]) for m in self.last.get("measures") or []] if leans or self._anew else []
         window = window or (self._kept_window(self.last) if leans and two is None else None)
         more = " ".join(x for x in (op, "two dates" if two is not None else "", f"per {timed}" if timed else "several" if len(some) > 1 else "") if x)
-        text = "" if leans or self._meanings or self._for_all else self._words_kept(two.rest if two is not None else q, places, more)      # (0.20.0) read as one person said in one conversation: never kept for the others, nor read from what they asked
-        text = known.beside(text, hint, *self._explained, *self._show)
+        text = "" if leans or self._meanings or self._for_all or brief != q else self._words_kept(two.rest if two is not None else q, places, more)      # (0.20.0) read as one person said in one conversation: never kept for the others, nor read from what they asked
+        chose = [] if self._word is not None else unclear.kept(q, words, self.sources())      # (0.21.0) somebody was asked which one before
+        told_so = [f"\u201c{what}\u201d is {name} here" for what, name in chose]
+        text = known.beside(text, hint, *self._explained, *self._show, *told_so, *(f"index {n}" for _s, n in self._of))
         if (before := known.recall(text, self.sources())) is not None and (before["plan"] or (forms := self._forms_again(before["measures"]))):
             self.route = {"by": "code", "said": f"asked before in the same words ({before['since']}): the same sources and the same calculations"}
             self._say_notes([(str(k), dict(kw)) for k, kw in before.get("notes") or []])      # (the second one who asks reads what the first one read)
@@ -2366,8 +2533,12 @@ class LightAgent:
             found.unused = list(before["unused"])
             return found
         try:
-            cards_ = several.gather((asking.without_limit(q), words), list(left) or list(some), self.sources(), allowed, first, read, bool(ready), near, op,
-                                    (window or self._undated()).start)
+            if self._of:                                       # (0.22.0) the index that is named, and no other
+                cards_ = asking.cards(brief, words, {s for s, _n in self._of}, allowed, most=several.CARDS, also=list(dict.fromkeys(n for _s, n in self._of)))
+            else:
+                cards_ = several.gather((asking.without_limit(brief), words), list(left) or list(some), self.sources(), allowed, first, read, bool(ready), near, op,
+                                        (window or self._undated()).start)
+                cards_ = self._with_those_that_hold(cards_, brief, words, places, allowed, [own for _p, own in list(left) or list(some)])
             if not cards_:
                 self._end(step, "")
                 return None
@@ -2382,9 +2553,22 @@ class LightAgent:
             taught = [r.told(q) for r in routing.said_in(q, self.sources()) if not {k.name for k in ready} & set(r.words)]      # (0.18.0) what the team means by these words
             defined = [*(m.told() for m in self._meanings), *asking.definitions_of_each([w for _p, w in left] + [finder.text_tokens(k.name) for k in ready], words, cards_, by)]
             defined = [*self._explained, *defined]             # (0.20.1) what this message explains comes first
-            got = several.fill(self._llm, q, cards_, ready, list(dict.fromkeys([*([hint] if hint else []), *defined[:len(self._explained)], *taught, *defined])), period, [b for b in by if some or not re.match(r"(?:which|quel)", plain)], told,
-                               talk.for_form(self._history, self.last, next((c.name for c in cards_ if c.ident in read or set(c.idents.values()) & set(read)), "")) if leans else "", op,
-                               min(several.SECONDS, max(5.0, self.until - time.monotonic() - 8)) if self.until else several.SECONDS, self._faults)      # (a program that asks waits less; 8 s to read)
+
+            def filled(of: list[Any]) -> Any:
+                return several.fill(self._llm, brief, of, ready, list(dict.fromkeys([*([hint] if hint else []), *told_so, *defined[:len(self._explained)], *taught, *defined])), period, [b for b in by if some or not re.match(r"(?:which|quel)", plain)], told,
+                                    talk.for_form(self._history, self.last, next((c.name for c in cards_ if c.ident in read or set(c.idents.values()) & set(read)), "")) if leans else "", op,
+                                    min(several.SECONDS, max(5.0, self.until - time.monotonic() - 8)) if self.until else several.SECONDS, self._faults)      # (a program that asks waits less; 8 s to read)
+            got = filled(cards_)
+            if not self._of and (can := self._that_hold(got, cards_, places)) and (again_ := filled(can)) and again_[0]:      # (0.21.0) the jobs of SHOP, of an index that has no SHOP, beside one that has
+                got, cards_ = again_, can
+            if got and not self._of and (far := several.strangers(got[0], q)):      # (0.21.0) the incidents of these applications, beside the failures of others: the source that has them
+                i, theirs = far[0]
+                its = [{v: [p for p in finder.index().values.get(v, ()) if p[0] == "field"]} for v in sorted(theirs)[:3]]
+                names_ = [n for x in its for n in unclear.that_have(finder.words_of(got[1].names[i] if i < len(got[1].names) else q), x, self.sources())]
+                if names_ and (more_ := asking.cards(q, words, self.sources(), allowed, most=2, also=list(dict.fromkeys(names_))[:2])):
+                    got = (several.of_the_same_things(got[0], q, more_), *got[1:])
+            for m, c in got[0] if got else ():
+                self._not_invented(m, c, q, [*defined, *taught, *told_so])
         except Exception as ex:  # pylint: disable=broad-except   (the question is answered as before)
             from supagent.runner import Cancelled as Stopped
 
@@ -2405,12 +2589,12 @@ class LightAgent:
         if not got or not got[0]:
             self._unlike = two                                 # (read as something near it, then: what is left out is said)
             return None
-        measures, plan, lost = several.only_asked(got, q, self._own_words(q, places), by)
+        measures, plan, lost = several.only_asked(got, q, self._own_words(q, places), by, list(places))
         if len(plan.names) == 1:                               # (its name is of any of them, whose it is is said beside it)
             plan.names = [several.of_all(plan.names[0], [*self._whose(where), *(w for w, found in places.items() if any(is_thing(f[2]) for f in found) and not any(kpis.is_state([f[2], "=", [w]]) for f in found))])]
         from supagent.light.measures import field_of
 
-        near_, unsaid = "", []
+        near_, unsaid, not_these = "", [], []
         held_ = {i: [w for w, found in places.items() if any(field_of(i, f[2], f[4]) for f in found)] for i in {int(m[0]) for m, _c in measures}}      # (0.19.1) "how much did we sell?": DIRECTION = SELL is put in after
         for n, (m, c) in enumerate(measures if plan.asks != "at_hour" else []):      # "average resolution time" read from FIRST_RESPONSE_HOURS: said, never passed off as it
             what, field = proof.nearest(plan.names[n], m, c, defined) if c is not None and n < len(plan.names) else ("", "")
@@ -2424,26 +2608,42 @@ class LightAgent:
             if plan.asks in ("first_time", "last_time"):           # ("the oldest ticket, what is its date?": the first one, which is what is read)
                 unread_ = [w for w in unread_ if w not in _OF_WHEN]
             for w in unread_:                                  # (0.19.1) "incidents", read as the tickets; "returned runs", and every run is counted: said
-                written = next((x for x in re.findall(r"[^\W\d_][\w-]*", q) if finder.stem(norm(x)) == w), None) or next((x for x in re.findall(r"[^\W\d_][\w-]*", q) if finder.others(finder.stem(norm(x))) & (finder.others(w) | {w})), w)
-                if proof.head_is(w, plan.names[n], unread_):
-                    plan.notes.append(("read as", dict(what=written, name=several.named_plainly(c))))
+                word_ = next((x for x in re.findall(r"[^\W\d_][\w-]*", q) if finder.stem(norm(x)) == w), None) or next((x for x in re.findall(r"[^\W\d_][\w-]*", q) if finder.others(finder.stem(norm(x))) & (finder.others(w) | {w})), w)
+                if proof.head_is(w, plan.names[n], unread_) and (theirs := finder.index().called(w, self.sources())) and c.name not in theirs:
+                    plan.notes.append(("not these", dict(what=word_, name=theirs[0], used=c.name)))      # (0.22.0) ("same for the deals", by host: "nothing here has this name" was said of an index that is here, and the runs were called deals)
+                    plan.names[n], not_these = " ".join(x for x in plan.names[n].split() if finder.stem(norm(x)) != w) or ("enregistrements" if self.french else "records"), [*not_these, word_]
+                elif proof.head_is(w, plan.names[n], unread_):
+                    plan.notes.append(("read as", dict(what=word_, name=several.named_plainly(c))))
                 elif state_ := proof.stands_for(w, m, q):       # ("stuck", read as STATUS = RUNNING: not everything is counted)
-                    plan.notes.append(("read state", dict(what=written, how=state_)))
+                    plan.notes.append(("read state", dict(what=word_, how=state_)))
                 elif m[2].get("agg") == "count" and w not in {finder.stem(norm(x)) for x in unsaid}:
-                    unsaid = [*unsaid, written]
+                    unsaid = [*unsaid, word_]
                 elif m[2].get("agg") != "count" and c.kind == "index" and not near_ and (read_ := next((f for f, i in c.idents.items() if i == m[0]), "")):
                     near_ = read_                              # ("average order size", read from ITEMS)
-                    plan.notes.append(("nearest", dict(what=written, name=c.name, field=read_)))
+                    plan.notes.append(("nearest", dict(what=word_, name=c.name, field=read_)))
             plan.names[n:n + 1] = [proof.calculated(x, m, q if len(measures) == 1 else "", self.french) for x in plan.names[n:n + 1]]
+        said_ = {norm(w) for x in [*plan.names, *unsaid, *(str(v) for m, _c in measures for y in m[2].get("only") or [] for v in y[2])] for w in re.findall(r"[^\W_]+", x)}
+        unsaid = [*unsaid, *(w for w in meant.strangers(q, places) if norm(w) not in said_)]      # (0.22.0) ("failed jobs of zephyr", and nobody here is called so)
+        if not any(k == "no name" for k, _kw in plan.notes) and (missing := several.split_not_held(q, by, measures, plan, self.french)) is not None:
+            plan.notes.append(missing)
+            if missing[0] == "no split":                       # (said once, and not in the name of the figure too)
+                measures, plan.by = [((m[0], [], *m[2:]), c) for m, c in measures], ""
         if not plan.asks and (c := proof.no_time(q, measures)) is not None:
             plan.notes.append(("no time", dict(name=c.name)))
+        for m, _c in measures if not any(hosts.is_server(k) for k in where) else ():      # (0.21.0) "failed jobs and cpu by server": the CPU of the servers of every Prometheus, as when it is asked alone
+            if m[2].get("resource") and not m[2].get("also") and m[1] and hosts.is_server(m[1][0]) and (also := resources.elsewhere(m[2]["resource"], int(m[0]), self.sources())):
+                m[2]["also"], m[1][:] = also, resources.split_of(m[2]["resource"], ["server"])
         self._say_notes(plan.notes)
-        self._also_in = several.also_in(q, measures[0][1], cards_) if len(measures) == 1 else ""
+        measures = self._each_meaning(q, words, places, measures, cards_, read, chose, plan) if not self._of else measures
+        if not self._of and (back := self._which_source(q, words, places, measures, cards_, read, chose)) is not None:
+            return back
+        self._also_in = (several.also_in(q, measures[0][1], cards_, places) or next((c.name for c in unclear.sources(q, words, *measures[0], cards_, places, True)[1][1:]), "")) if len(measures) == 1 else ""
+        self._split_too = self._split_too or self._other_split(q, measures)
         self.route = {"by": "the LLM", "said": "chosen by the LLM among " + ", ".join(f"{c.kind} {c.name}" for c in cards_)}
         if plan.asks == "what_exists" and form.asks_said(q) != "what_exists" and any(c[1] == "=" and {str(v).lower() for v in c[2]} & {w.lower() for w in places} for m, _c in measures for c in m[2].get("only") or []):
             plan.asks = ""                                     # ("who receives DAILY_SALES?": the form is of this one, and complete)
         if plan.asks == "what_exists":
-            return self._exists(q, words, allowed)
+            return self._exists(q, words, allowed, any(m[1] for m, _c in measures))
         log.info("supagent: light: the form gave %s (%s)%s", ", ".join(plan.names), plan.asks or "figures", f"; not held: {', '.join(lost)}" if lost else "")
         used = {v.lower() for m, _c in measures for c in [*(m[2].get("only") or []), *(m[2].get("part") or [])] for v in c[2]}
         held = {*finder.text_tokens(" ".join([*plan.names, *lost, *(f"{c.name} {' '.join(c.fields)}" if c is not None else "" for _m, c in measures)])), *(finder.stem(norm(v)) for v in used)}
@@ -2452,6 +2652,8 @@ class LightAgent:
         ways = {a: f"{w} {several.said_of(q)}".strip() for w in several.ways_said(q) if (a := self._aggregate(w)) and a != "sum" and several.unanswered(w, sorted(held)[:1], measures, replace(plan, by="", top=0), held, a)}
         if plan.asks in ("first_time", "last_time"):
             gone = [p for p in gone if set(finder.words_of(p)) - _OF_WHEN]      # ("the oldest ticket, what is its date?")
+        if not plan.asks and not gone and not ways:            # (0.22.0) "by host, same for the deals", and the LLM gave the batch alone: the deals have an index, and the answer had no word about them
+            lost = [*lost, *(x for x in self._named_not_read(q, words, held, [c for _m, c in measures]) if norm(x) not in {norm(y) for y in [*lost, *unsaid]})]
         gone = [p for p in gone if self._aggregate(p) not in ways] + list(ways.values())      # (one of three calculations asked by name: first in a list is none of them)
         if len(measures) == 1 and not (two or timed or lost or plan.asks or plan.formulas or plan.share or gone) and measures[0][1] is not None:
             m, card = measures[0]                              # one figure: with its usual, its peak, what stands out
@@ -2460,7 +2662,7 @@ class LightAgent:
             own_ = (plan.names[0] if plan.names else "").removesuffix(f" ({near_})")
             read_ = [*m[2]["only"], *(m[2].get("part") or [])]
             found = self._planned([{"measure": [m[0], list(m[1]), m[2]], "card": card, "only": read_}], q, places, window)      # (first: the thing asked is kept apart from the conditions, and is no part of the name)
-            asked_ = " ".join(x for x in q.split() if norm(x) not in {norm(w) for w in unsaid})
+            asked_ = " ".join(x for x in q.split() if norm(x.strip(",;:?.!")) not in {norm(w) for w in [*unsaid, *not_these]})
             if name := several.own_name(asked_, own_, m[2], [w for w in words if not any(w in finder.text_tokens(p) for p in places)], m[1][0] if m[1] else "", card.name) or self._as_said(q, m, card, places) or proof.plain(m, card, self.french):
                 m[2]["called"] = proof.calculated(several.as_noun(name, m[2], self.french), m, q, self.french) + (f" ({near_})" if near_ and near_ not in name else "")      # (0.19.0) "failed jobs", not "documents in ... where STATUS = FAILED": that is under the answer
             found.unused = unsaid
@@ -2482,19 +2684,75 @@ class LightAgent:
             known.keep(text, q, chosen, {**found.plan.kept(), "other": None}, found.unused, plan.notes, self.sources())
         return found
 
+    @staticmethod
+    def _that_hold(got: Any, cards_: list[Any], places: dict[str, list[tuple]]) -> list[Any]:
+        """(0.21.0) The indices that have the thing of the question, when the LLM chose one whose values are all known, and it is not among them. []: the choice stands."""
+        from supagent.light.entities import is_thing
+
+        its = {w: found for w, found in places.items() if any(is_thing(f[2]) for f in found)}
+        if not its or not got or not got[0] or not any(c is not None and c.kind == "index" and not unclear.holds(c, its) for _m, c in got[0]):
+            return []
+        can = [c for c in cards_ if unclear.holds(c, its)]
+        return can if any(c.kind == "index" for c in can) else []
+
+    def _with_those_that_hold(self, cards_: list[Any], q: str, words: list[str], places: dict[str, list[tuple]], allowed: Callable[[int], bool], parts: list[list[str]] = ()) -> list[Any]:
+        """(0.21.0) None of the sources that the words found has the thing of the question: those that have it are put first, and the ones that surely have not are left out."""
+        from supagent.light.entities import is_thing
+
+        its = {w: found for w, found in places.items() if any(is_thing(f[2]) for f in found)}
+        if its and len(parts) > 1 and any(unclear.holds(c, its) for c in cards_):      # "transfers and runs of SHOP": the source of the runs that has SHOP, too
+            for own in parts:
+                can = unclear.that_have(own, its, self.sources())
+                if can and not {n.lower() for n in can} & {c.name.lower() for c in cards_} and (more := asking.cards(q, words, self.sources(), allowed, most=1, also=can[:1])):
+                    log.info("supagent: light: %s is read too, for %s", more[0].name, " ".join(own))
+                    keep = cards_ if len(cards_) < several.CARDS else [c for c in cards_ if c is not next((x for x in reversed(cards_) if not unclear.holds(x, its)), cards_[-1])]
+                    cards_ = [*keep, replace(more[0], key=(key := f"S{len(keep) + 1}"), text=re.sub(r"^S\d+", key, more[0].text))]
+            return [replace(c, key=f"S{n + 1}", text=re.sub(r"^S\d+", f"S{n + 1}", c.text)) for n, c in enumerate(cards_)]
+        if not its or not cards_ or any(unclear.holds(c, its) for c in cards_) or not (names := unclear.that_have(words, its, self.sources())):
+            return cards_
+        more = asking.cards(q, words, self.sources(), allowed, most=2, also=names[:2])
+        if not more:
+            return cards_
+        log.info("supagent: light: none of %s has %s: %s", ", ".join(c.name for c in cards_), ", ".join(its), ", ".join(c.name for c in more))
+        return [replace(c, key=f"S{n + 1}", text=re.sub(r"^S\d+", f"S{n + 1}", c.text)) for n, c in enumerate(more)]
+
+    def _not_invented(self, m: tuple, card: Any, q: str, told: list[str]) -> None:
+        """(0.21.0) A server that nobody named is no condition: "the incidents of srv-3", and a local LLM added SERVER = srv-9, an example of the form. What the question, the conversation, the
+        catalog and the answer before say is said."""
+        if card is None or not isinstance(m[2], dict):
+            return
+        spoken: list[str] | None = None
+        for k in ("only", "part"):
+            for c in [c for c in m[2].get(k) or [] if c[1] in ("=", "!=") and hosts.is_server(c[0])]:
+                if spoken is None:
+                    text = " ".join([q, self._of_whole, *told, card.said, *card.notes.values(), *(str(x.get("content") or "") for x in self._history[-12:]), json.dumps(self.last, default=str)])
+                    spoken = [x.rstrip(".:-/") for x in re.findall(r"[A-Za-z0-9][\w.:/@-]*", text)]
+                    pieces = [w for w in re.findall(r"[a-z]{3,}", " ".join(norm(x) for x in re.findall(r"[^\s,;?!()]+", q) if not re.search(r"[\d_]", x)))]      # ("the paris servers": srv-par-1)
+                left = [v for v in c[2] if any(hosts.same(v, x) for x in spoken) or any(w.startswith(t) or t.startswith(w) for t in re.findall(r"[a-z]{3,}", str(v).lower()) for w in pieces)]
+                if len(left) < len(c[2]):
+                    log.info("supagent: light: %s %s %s is not in the question: left out", c[0], c[1], ", ".join(str(v) for v in c[2] if v not in left))
+                if left:
+                    c[2][:] = left
+                else:
+                    m[2][k].remove(c)
+
     def _not_held(self, measures: list[Any], q: str, places: dict[str, list[tuple]]) -> dict[str, str]:
         """The names of the question that the conditions of these figures do not hold already: they limit all of them. (0.19.1) The same for a form that was kept: "the app or the web?", asked a
         second time, was limited to the app, and the web had none."""
         used = {str(v).lower() for m in measures for k in ("only", "part") for c in (m[2].get(k) or [] if isinstance(m[2], dict) else []) for v in c[2]}
+        used |= {w.lower() for w in places if any(hosts.same(w, v) for v in used)}      # (0.21.0) (srv-3 in the condition, srv-3.corp.example in the question)
         used |= self._held_in_all(measures, places)
         used |= self._states(measures, places) | self._verbs(measures, q, places) | {w.lower() for w in places if steps.refused(q, str(w))}
+        bare = [m for m in measures if isinstance(m[2], dict) and m[2].get("resource") and not m[2].get("only") and not m[2].get("among")]
+        used -= {w.lower() for w, found in places.items() if any(hosts.several(w) or not m[1] for m in bare) and any(hosts.is_server(f[2]) for f in found) and not steps.refused(q, str(w))}      # (0.21.0) "runs and cpu of srv-3": the runs say srv-3 already, its CPU does not
         return self._where({w: found for w, found in places.items() if w.lower() not in used})
 
     @staticmethod
     def _held_in_all(measures: list[Any], places: dict[str, list[tuple]]) -> set[str]:
         """(0.19.1) The names that every value of a condition holds: "trades of FX", read as DESK = FX_ASIA or FX_OPTIONS, are of FX."""
         kept = [set.intersection(*(set(finder.name_tokens(str(v))) for v in c[2])) for m in measures if isinstance(m[2], dict) for k in ("only", "part") for c in m[2].get(k) or [] if c[1] == "=" and c[2]]
-        return {w.lower() for w in places if (own := set(finder.name_tokens(w))) and any(own <= x for x in kept)}
+        lines = {str(v).lower() for m in measures if isinstance(m[2], dict) for v in m[2].get("lines") or []}      # (0.22.0) ("by severity, how many critical?": it has its line)
+        return {w.lower() for w in places if (own := set(finder.name_tokens(w))) and any(own <= x for x in kept)} | {w.lower() for w in places if w.lower() in lines}
 
     def _not_applied(self, t: Target, note: str, more: str) -> str:
         """(0.19.1) What the figure is not limited to is said before the figure: under it, "987 failed jobs" was read as those of the region that was asked. The notes that follow."""
@@ -2511,6 +2769,15 @@ class LightAgent:
         self._form_first = [several.told(k, self.french, **kw) for k, kw in notes if k in first]
         self._of_plan = [*(several.told(k, self.french, **kw) for k, kw in notes)]
         self._near = any(k == "nearest" for k, _kw in notes)
+        self._left_out = {several.told(k, self.french, **kw): str(kw["what"]) for k, kw in notes if k == "left out"}
+
+    def _put_back(self, t: Target) -> None:
+        """(0.22.0) "Without APPLICATION = X, which could not be applied", said of an answer that is limited to X: the form had lost it, and the thing that the question names had put it back."""
+        held = {norm(str(v)) for v in t.where.values()}
+        each = [{norm(str(v)) for c in m[2].get("only") or [] if c[1] == "=" for v in c[2]} if isinstance(m[2], dict) else set() for m in t.measures or []]
+        held |= set.intersection(*each) if each else set()
+        gone = {said for said, what in self._left_out.items() if (its := re.split(r"\s*(?:!=|=)\s*", what, maxsplit=1))[1:] and "!=" not in what and {norm(v) for v in its[1].split("|")} <= held}
+        self._form_first = [x for x in self._form_first if x not in gone]
 
     @staticmethod
     def _part_of(name: str, some: list[tuple[str, list[str]]]) -> str:
@@ -2602,13 +2869,35 @@ class LightAgent:
         if (many := self._several(places) or named_ or self._each_named(places, measures)) is not None:         # "the CPU and the memory of srv-1 and srv-2": a line for each
             key, names = next(iter(many.items()))
             where = {k: v for k, v in where.items() if v not in names}
-            measures = [(m[0], list(m[1] or []) or [key], m[2]) if any(set(names) & set(c[2]) for c in m[2].get("only") or []) else (m[0], list(m[1] or []) or [key], {**m[2], "among": many}) for m in measures]
+            measures, whose_ = several.one_for_each(measures, plan, names)
+            if len({frozenset(x) for x in whose_ if x}) > 1:   # (0.21.0) ("the runs of srv-1 and the failures of srv-2": each its own)
+                measures = [m if x else (m[0], list(m[1] or []) or [key], {**m[2], "among": many}) for m, x in zip(measures, whose_)]
+                plan.by = plan.by or next((m[1][0] for m in measures if m[1]), "")
+            else:
+                measures = [(m[0], list(m[1] or []) or [key], self._all_of(m, key, names) or {**m[2], "among": many}) for m in measures]
+                plan.by = plan.by or key
+        elif len(measures) > 1 and not plan.formulas and not plan.asks and (stars := {w: found for w, found in places.items() if hosts.several(w)}):
+            key = next(iter(self._where(stars)))               # (0.21.0) "failed runs and memory of srv-lon-*": a line for each of them too
+            measures = [(m[0], list(m[1] or []) or [key], m[2]) for m in measures]
             plan.by = plan.by or key
         plan.lowest = bool(several.LOWEST.search(norm(q))) or bool(measures and measures[0][2].get("lowest") and several.LOST_MOST.search(norm(q)))
         for m in measures if plan.lowest else ():
             m[2]["lowest"] = True
         self._found_nothing, self._unheard = False, ""
         return self._made(Target(measures=[tuple(m) for m in measures], where=where, window=window, said=", ".join(plan.names), generic=False, plan=plan, question=q))
+
+    def _of_the_index(self, q: str, plain: str, words: list[str], places: dict[str, list[tuple]], where: dict[str, str], window: Any, allowed: Callable[[int], bool]) -> Target | str:
+        """What is asked of the index that is named (light.pointed): several figures or one, by the form; its number of records when no LLM answers."""
+        its = set(self._of)
+        places = {w: [p for p in found if p[0] == "field" and (p[1], p[3]) in its] or found for w, found in places.items()}
+        where = self._where(places)
+        ix = finder.index()
+        hits = [ix.hit(d, 1.0) for s, n in self._of for d in ix.by_name.get(n.lower(), ()) if ix.sources[d] == s and finder.KINDS[ix.kinds[d]] == "index"]
+        found = self._several_figures(q, plain, {}, words, where, window, places, allowed) or self._asked_of_data(q, words, places, window, allowed, hits)
+        if found is None:                                      # (nothing in it says what is asked, or no LLM answers: its records, and what they are not limited to)
+            found = self._of_measures(q, hits, words, where, window, ix)
+            found.unused = self._unused(q, words, hits, found, ix)
+        return found
 
     def _asked_of_data(self, q: str, words: list[str], places: dict[str, list[tuple]], window: Any, allowed: Callable[[int], bool],
                        first: list[Any] = (), hint: str = "", near: list[Any] = ()) -> Target | str | None:
@@ -2621,7 +2910,7 @@ class LightAgent:
         """The words a question is known by (light.known): the things it names, under the name of their kind."""
         from supagent.light.entities import is_thing
 
-        things = {w: next(iter(self._where({w: found}))) for w, found in places.items()}
+        things = {w: k for w, (k, _v) in self._fields_of(places).items()}
         return known.key(q, {w: label for w, label in things.items() if is_thing(label)}, self.now, self.french, more, [w for w, label in things.items() if not is_thing(label)])
 
     @staticmethod
@@ -2631,8 +2920,8 @@ class LightAgent:
         from supagent.light.entities import is_thing
 
         said, conditions = {str(w).lower() for w in places}, [c for m in measures for c in [*(m[2].get("only") or []), *(m[2].get("part") or [])]]
-        if any(is_thing(c[0]) and {v.lower() for v in c[2]} & said for c in conditions):
-            return True
+        if any(is_thing(c[0]) and {v.lower() for v in c[2]} & said for c in conditions) or any(is_thing(k) for m in measures for k in m[2].get("among") or {}):
+            return True                                        # (0.21.0) (a line for each of these servers)
         things = {w for w in said if f"{{={w}}}" not in text} if re.search(r"\{[^=}]", text) else set()
         titles = [str(x) for x in (*names, *(m[2].get("called") or "" for m in measures))]
         return bool(things) and (any(proof.written(w, norm(x)) for w in things for x in titles) or any(
@@ -2654,9 +2943,24 @@ class LightAgent:
             out.append({"measure": [int(ident), list(by), how], "period": "", "card": card, "only": [*(how.get("only") or []), *(how.get("part") or [])]})
         return out
 
+    def _by_what(self, by: str) -> str:
+        """(0.22.0) "No, by host", and nothing was asked before it: what to show is asked, and never chosen among thousands of metrics. What the team looks at first, that has such a field."""
+        from supagent.light.entities import family_of
+        from supagent.light.measures import splits_of
+
+        family, names, server = family_of(by), [], hosts.is_server(by) or finder.stem(by) in resources.THE_SERVERS
+        by_ = next((w for w in re.findall(r"[^\W\d_][\w.-]*", self.question) if norm(w) == by), by)      # (as it was typed: h\u00f4te)
+        for k in kpis.book(self.sources(), self.now):
+            has = splits_of(k.measure[0], 30)
+            if len(names) < 3 and k.name not in names and any(finder.stem(norm(x)) == finder.stem(by) or family is not None and family_of(x.replace(" ", "_")) == family or server and hosts.is_server(x.replace(" ", "_")) for x in has):
+                names.append(k.name)
+        self.state, self.choices = "unclear", [f"{x} {'par' if self.french else 'by'} {by_}" for x in names]
+        return self._say("by_what", by=by_)
+
     def _planned(self, forms: list[dict[str, Any]], q: str, places: dict[str, list[tuple]], window: Any) -> Target:
         """What the forms ask, limited to the things the question names."""
         from supagent.light.entities import is_thing
+        from supagent.light.measures import field_of
 
         self._found_nothing, self._unheard = False, ""
         said_ = {str(w).lower() for w in places}
@@ -2665,6 +2969,10 @@ class LightAgent:
             for c in [c for c in f["measure"][2]["only"] if c[1] == "=" and len(c[2]) == 1 and c[2][0].lower() in said_ and is_thing(c[0])]:
                 f["measure"][2]["only"].remove(c)
                 kept[c[0].lower()] = c[2][0]
+            for c in [c for c in f["measure"][2]["only"] if c[1] == "=" and len(c[2]) == 1 and hosts.is_server(c[0]) and any(hosts.same(c[2][0], w) for w in places)]:
+                f["measure"][2]["only"].remove(c)              # (0.21.0) srv-3 in the form, srv-3.corp.example in the question: the name of the question stays
+                if c in f["only"]:
+                    f["only"].remove(c)
         used = {v.lower() for f in forms for _k, _op, some in f["only"] for v in some}      # said in the form: not kept twice
         if several.LOWEST.search(norm(q)):
             for f in forms:
@@ -2687,15 +2995,35 @@ class LightAgent:
         where = {**self._where({w: found for w, found in places.items() if w.lower() not in used}), **kept}
         if (many := self._each_named(places, [f["measure"] for f in forms])) is not None:      # (0.18.0) "failed jobs of A and B": of both, a line for each; "by region": of both together
             key = next(iter(many))
-            where = {k: v for k, v in where.items() if k != key}
+            where = {k: v for k, v in where.items() if k != key and not any(hosts.same(str(v), n) or norm(str(v)) == norm(n) for n in many[key])}      # (the first of them, under the name of another field)
             for f in forms:
                 ident, by, how = f["measure"]
-                of_both = {k: v for k, v in self._of_those(ident, {**how, "among": many}, by[0] if by else "").items() if k != "among"}
+                its = field_of(ident, key, many[key][0])
+                if its and any(c[0] == its[0] and c[1] == "=" for c in [*how["only"], *(how.get("part") or [])]) and (whole_ := self._all_of(f["measure"], key, many[key])) is not None:      # (0.21.0) the LLM said the first one: all of them
+                    how.update(whole_)
+                    f["measure"] = [ident, by or ([] if both else [its[0]]), how]
+                    continue
+                # (0.21.0) already a line for each server, and the LLM forgot which ones: these only, never all of them
+                of_both = {k: v for k, v in self._of_those(ident, {**how, "among": many}, by[0] if by and not (its and its[0].lower() == by[0].lower()) else "").items() if k != "among"}
                 alone = not by and not (both and of_both["only"] != how["only"])
                 how.update({"among": many} if alone else of_both)      # (the same dict: its name is written in it after)
                 f["measure"] = [ident, [key] if alone else by, how]
         return self._made(Target(measures=[tuple(f["measure"]) for f in forms], where=where, window=window or self._undated(),
                                  said=", ".join(f["card"].name for f in forms), generic=False))
+
+    @staticmethod
+    def _all_of(m: Any, key: str, names: list[str]) -> dict[str, Any] | None:
+        """(0.21.0) A figure that the LLM limited to one of these names, or to some: to all of them. None: it has no condition on their field."""
+        from supagent.light.measures import field_of
+
+        said = [c for k in ("only", "part") for c in m[2].get(k) or []]
+        if any(set(names) <= set(c[2]) for c in said):
+            return m[2]
+        held = [h for v in names if (h := field_of(m[0], key, v))]
+        if not held or not any(c[0] == held[0][0] and c[1] == "=" for c in said):
+            return m[2] if any(set(names) & set(c[2]) for c in said) else None
+        every = [held[0][0], "=", list(dict.fromkeys(v for _f, v in held))]
+        return {**m[2], "only": [*(c for c in m[2].get("only") or [] if c[0] != every[0] or c[1] != "="), every], "part": [c for c in m[2].get("part") or [] if c[0] != every[0] or c[1] != "="]}
 
     @staticmethod
     def _other_names(forms: list[dict[str, Any]], places: dict[str, list[tuple]], q: str) -> set[str]:
@@ -2717,6 +3045,8 @@ class LightAgent:
             for c in [c for c in f["measure"][2]["only"] if c[1] == "=" and all(str(v).lower() in said for v in c[2])]:
                 for w, found in places.items():
                     held = next((h for x in found if (h := field_of(f["measure"][0], x[2], x[4])) and h[0] == c[0]), None)
+                    if any(str(w).lower() in {str(v).lower() for v in o[2]} for o in f["measure"][2]["only"] if o is not c):
+                        continue                               # (0.21.0) ("FAILED, category TIMEOUT": it is the category, no second status)
                     if held and str(held[1]).lower() not in {str(v).lower() for v in c[2]}:
                         c[2].append(held[1])
                         out.add(str(w).lower())
@@ -2771,15 +3101,31 @@ class LightAgent:
             return set()
         return {str(w).lower() for w, found in places.items() if not str(w).isupper() and found and all(finder.says_a_state(f[2]) for f in found)}
 
+    @staticmethod
+    def _fields_of(places: dict[str, list[tuple]]) -> dict[str, tuple[str, str]]:
+        """{the word of the question: (the field that most sources know it by, the value as it is written)}. (0.22.0) The field of nearly every record before the host of one step of a few jobs; and
+        one field for all the servers that are named: seen, srv-1 was an EXEC_HOST and srv-2 a SERVER, two different things of which only these two were kept, among nine."""
+        ix, out = finder.index(), {}
+
+        def best(some: Iterable[tuple]) -> tuple[str, list[tuple]]:
+            by: dict[str, list[tuple]] = {}
+            for f in some:
+                by.setdefault(f[2].lower(), []).append(f)
+            return max(by.items(), key=lambda x: (max(ix.filled(f) for f in x[1]) * finder.RARER >= 100, len(x[1])))
+        each = {w: best(found) for w, found in places.items() if found}
+        machines = [w for w, (name, _its) in each.items() if hosts.is_server(name)]
+        one = best(f for w in machines for f in places[w] if hosts.is_server(f[2]))[0] if len(machines) > 1 else ""
+        for w, (name, its) in each.items():
+            if one and w in machines:
+                name, its = one, [f for f in places[w] if f[2].lower() == one]
+            out[w] = (name, next((f[4] for f in its if f[4] == w), its[0][4] if its else w))      # (EMEA of the jobs, emea of the servers: as it was typed)
+        return out
+
     def _where(self, places: dict[str, list[tuple]]) -> dict[str, str]:
         """The filter the question's values make: {"application": "RISK"}, the field most sources know each value by."""
         out: dict[str, str] = {}
-        for w, found in places.items():
-            by: dict[str, list[tuple]] = {}
-            for f in found:
-                by.setdefault(f[2].lower(), []).append(f)
-            name = max(by, key=lambda n: len(by[n]))
-            out.setdefault(name, next((f[4] for f in by[name] if f[4] == w), by[name][0][4]))      # (EMEA of the jobs, emea of the servers: as it was typed)
+        for name, v in self._fields_of(places).values():
+            out.setdefault(name, v)
         return dict(list(out.items())[:3 + len(stated.places("; ".join(places), finder.index(), None)) if len(out) > 3 else 3])
 
     # ---- the target of each case
@@ -2833,6 +3179,19 @@ class LightAgent:
         return list(dict.fromkeys(w for w in re.findall(r"[^\W_]+", q) if finder.stem(norm(w)) in out))
 
     @staticmethod
+    def _named_not_read(q: str, words: list[str], held: set[str], cards_: list[Any]) -> list[str]:
+        """(0.22.0) The words of the question that are the name of an index ("the deals"), when nothing of what is read says them: neither its name, its fields, its text, nor what the figure is called."""
+        its, parts = finder.index().index_words, [x for x in re.split(r"[,;]|\b(?:and|et|puis|then)\b", q) if re.search(r"\w", x)]
+        if len(parts) < 2 or any(c is None for c in cards_):
+            return []
+        said, out = held | {t for c in cards_ for t in finder.text_tokens(c.said)}, []
+        for x in parts:                                        # (a part of which nothing is read: "slowest apps" is one thing, and the applications are its split)
+            own = [(w, t) for w in re.findall(r"[^\W_]+", x) if (t := finder.stem(norm(w))) in words]
+            if own and not any(finder.meaning(t) & said for _w, t in own):
+                out += [w for w, t in own if t in its and t not in finder.RECORDS]
+        return list(dict.fromkeys(out))
+
+    @staticmethod
     def _lacks(hits: list[Any], by: str) -> bool:
         """None of these sources has the field or the label the question splits by."""
         from supagent.light.measures import _alike
@@ -2857,10 +3216,11 @@ class LightAgent:
         """The label or field written after "by" / "per" / "par"."""
         from supagent.light.entities import is_thing
 
+        q = resources.without_titles(q)                        # (0.21.0) ("processus tués par manque de mémoire par serveur": by server)
         ranked = re.search(r"\b([\w.]+)\s+(?:by|par)\s+(?:the\s+|their\s+|l[ea]s?\s+|leurs?\s+)?(number\s+of\s+|nombre\s+de\s+)?([\w.]+)(?:\s+([\w.]+))?", q, re.I)
         if ranked and (ranked.group(2) or _is_figure(ranked.group(3), ranked.group(4))):      # (0.18.0) "the top 5 servers by failed jobs": one line for each server
             return [ranked.group(1)] if several.top_of(q) or is_thing(ranked.group(1)) or is_thing(ranked.group(1).rstrip("s")) else []
-        m = re.search(r"\b(?:by|per|par|for each|of each|pour chaque|de chaque)\s+(?:the\s+|l[ea]s?\s+)?([\w.]+)", q, re.I)
+        m = re.search(r"(?<!\bside )(?<!\bstep )(?<!\bone )\b(?:by|per|par|for each|of each|pour chaque|de chaque)\s+(?:the\s+|l[ea]s?\s+)?([\w.]+)", q, re.I)
         if m is None and (first := several.of_the_first(q)) and any(is_thing(x) for w in (first, first.rstrip("s")) for x in (w, *finder.english(w))):
             return [first]                                     # (0.20.0) ("the memory of the 5 busiest servers": a line for each)
         if m is None and (m := re.search(rf"\b(?:which|quel(?:le)?s?)\s+{asking.NO_PART}([\w.]+)", asking.which_names(q), re.I)) and re.search(r"\bquel(?:le)?s?\s+(?:est|sont|[eé]tai\w+)\b|\bwhich (?:is|are|was|were)\b", q, re.I):
@@ -2887,10 +3247,37 @@ class LightAgent:
 
         if not setting("light.ask_data", True):
             return cards_, []
-        read = {i: {str(u)[7:] for u in uses or [] if str(u).startswith("metric:")} for i, uses in db.session.query(BoardCard.id, BoardCard.uses).filter(BoardCard.id.in_(cards_ or [0]))}
-        health = resources.health(where, self.sources(), {m for some in read.values() for m in some}, self.french)
-        said = {m for _i, _by, how in health if how["resource"] in resources.DOWNS for m in resources.RESOURCES[how["resource"]].ways[how["way"]].metrics}
+        read = self._metrics_of(cards_)
+        health = resources.health(where, self.sources(), (), self.french)      # (those that a panel gives too leave once both are read: _once_each)
+        others = set(finder.index().sources) - self.sources()  # (0.22.0) what measures it is in a database that this person may not query: said first. "Nothing unusual" came from a count of the servers down elsewhere
+        shut = [x for x in resources.health(where, others, (), self.french) if x[2]["resource"] not in {how["resource"] for _i, _by, how in health}] if others else []
+        if shut:
+            names = tries.databases_of([i for i, _by, _how in shut])
+            what = [resources.RESOURCES[k].fr if self.french else resources.RESOURCES[k].title for k in dict.fromkeys(how["resource"] for _i, _by, how in shut)]
+            self._shut_too = self._say("no_right_too", who=", ".join(where.values()), figures=first_of(what, 4, self.french), what=", ".join(names)) if names else ""
+        said = {m for _i, _by, how in [*health, *shut] if how["resource"] in resources.DOWNS for m in resources.RESOURCES[how["resource"]].ways[how["way"]].metrics}
         return [i for i in cards_ if not (read.get(i) and read[i] <= said)], health
+
+    @staticmethod
+    def _metrics_of(cards_: list[int]) -> dict[int, set[str]]:
+        """{panel: the metrics it reads}"""
+        from supagent.models import BoardCard
+
+        return {i: {str(u)[7:] for u in uses or [] if str(u).startswith("metric:")} for i, uses in db.session.query(BoardCard.id, BoardCard.uses).filter(BoardCard.id.in_(cards_ or [0]))}
+
+    def _once_each(self, t: Target, panels: list[Reading], ready: list[Reading]) -> list[Reading]:
+        """(0.21.0) How a server is, by the panels of the team and by its ready figures: a ready figure that a panel gave is not said twice, and a panel of another Prometheus, which has nothing
+        of this server, is not listed as "no data" when its ready figures were read."""
+        if len(ready) != len(t.measures):
+            return [*panels, *ready]
+        metrics = self._metrics_of([r.ident for r in panels])
+        told_ = {m for r in panels if r.lines for m in metrics.get(r.ident, ())}
+        keep = [m[2]["resource"] in resources.DOWNS or not told_ & set(resources.RESOURCES[m[2]["resource"]].ways[m[2]["way"]].metrics) for m in t.measures]
+        t.measures, ready = [m for m, ok in zip(t.measures, keep) if ok], [r for r, ok in zip(ready, keep) if ok]
+        if any(r.lines for r in ready):
+            panels = [r for r in panels if r.lines or r.status not in ("empty", "quiet")]
+        t.cards = [r.ident for r in panels]
+        return [*panels, *ready]
 
     def _of_value(self, places: dict[str, list[tuple]], where: dict[str, str], ix: Any, allowed: Any) -> list[int]:
         """The panels that can show a thing (a host, an application) under any of its names: those on an index that has its
@@ -2977,7 +3364,7 @@ class LightAgent:
         self._follows = True
         if dates and (last.get("plan") or {}).get("by") in TIMES and (window.end - window.start).total_seconds() <= TIMES[last["plan"]["by"]]:
             last = self._undivided(last)                       # ("per day", then "and yesterday?": one line says nothing)
-        measures = [(int(m[0]), list(m[1] or []), self._instead(m[2], where, int(m[0]))) for m in last.get("measures") or []]
+        measures = [(int(m[0]), list(m[1] or []), resources.on_the_disk(q, self._instead(m[2], where, int(m[0])))) for m in last.get("measures") or []]
         plan = several.follows(last, window, self.french, bool(AGAIN.search(q)) or bool(where) and self._another_value(q, finder.index().places(q, self.sources()), last, where), dates) if last.get("plan") and measures else None
         many = self._each_named(finder.index().places(q, self.sources()), []) if where and measures else None
         if many is None and measures and talk.COMPARE.search(norm(q)) and not any(isinstance(m[2], dict) and m[2].get("among") for m in measures):      # (after "flash or official?": the same two, of the new name)
@@ -2998,12 +3385,12 @@ class LightAgent:
     @staticmethod
     def _of_those(ident: int, how: dict[str, Any], split: str, name: str = "") -> dict[str, Any]:
         """The figure of the few names compared, for another split: "SHOP and STOCK", then "by region" is of these two, not of all. (Servers by region: every server's, as for one.)"""
-        from supagent.light.measures import HOSTS, field_of
+        from supagent.light.measures import field_of
 
         only = list(how.get("only") or [])
         for k, names in (how.get("among") or {}).items():
             held = [field_of(ident, k, v) for v in names]
-            if all(held) and held[0][0].lower() != split.lower() and not (k.lower() in HOSTS and how.get("resource")):
+            if all(held) and held[0][0].lower() != split.lower() and not (hosts.is_server(k) and how.get("resource")):
                 only = [c for c in only if c[0].lower() != held[0][0].lower()] + [[held[0][0], "=", [w for _f, w in held]]]
                 said = str(how.get("called") or name)          # (whose it is, in its name)
                 how = {**how, "called": f"{said} ({', '.join(names)})"} if said and names[0] not in said else how
@@ -3122,9 +3509,89 @@ class LightAgent:
                                       "question": q[:300], "french": self.french}}
         return self._say("which") + "\n\n" + "\n".join(f"{i}. {h.name} ({NAMES[h.system]})" for i, h in enumerate(hits, 1))
 
+    def _may_see(self, doc: int) -> bool:
+        system, board = finder.index().boards.get(doc, ("", ""))
+        return not system or self.may_open(system, board)
+
+    def _points_at(self, q: str) -> tuple[str, str | None]:
+        """(0.22.0) (the question without the index or the chart that it points at, None), or (the question, what is asked back)."""
+        if self._own_boards or not self.sources():
+            return q, None
+        if (example := pointed.chart(q, self._may_see, bool(self.last.get("empty")))) is not None:
+            return self._as_the_chart(example), None
+        some = pointed.indices(q, self.sources())
+        return self._of_index(q, some) if some else (q, self._closed_index(q))
+
+    def _as_the_chart(self, c: Any) -> str:
+        """"We should have errors, see this chart to know how to query: Status Distribution": the question before, asked as the chart asks: of its index, with its conditions. A chart of
+        something else than an index is read itself."""
+        found = pointed.having(c.index, self.sources(), part=False)[1] if c.index else []
+        before = self._asked_last()
+        q = c.rest if pointed.asks_itself(c.rest) or not before and self._own_words(c.rest) else before
+        self._from_the_start()
+        if not found or not q:
+            self._example = c.ident
+            return q or c.title
+        self._of = found[:1]
+        typed = {s.name.lower() for s in stated.conditions(q)}
+        self._as_example = [stated.Said(f, op, values, (0, 0)) for f, op, values in c.only if f.lower() not in typed]
+        self._explained = [f"The chart \"{c.title}\" of the team counts the records of {found[0][1]}" + (f" where {c.said}" if c.only else "") + (f", by {', '.join(c.by)}" if c.by else ""), *self._explained][:4]
+        self._as_chart = self._say("as_chart", title=c.title, index=found[0][1], how=(f", {c.said}" if c.only else "") + (self._say("as_chart_by", by=", ".join(c.by)) if c.by else ""))
+        return q
+
+    def _from_the_start(self) -> None:
+        """The question before is asked anew, of something else: its words go on, not what was read for it."""
+        self.last = {k: self.last[k] for k in ("question", "before", "french", "period") if k in self.last}
+
+    def _of_index(self, q: str, some: list[Any]) -> tuple[str, str | None]:
+        """"Only on the job_events index": nothing else is read, and the name is no value of the data."""
+        rest = pointed.without(q, some)
+        places = finder.index().places(rest, self.sources())
+        alone = not self._own_words(rest, places) and not places
+        window = W.read(q, self.now, self.french) or (self._kept_window(self.last) if alone else None) or W.default(self.now, self.french)
+        found, over = pointed.settled(some, places, window.start)
+        if pointed.asks_inside(q, rest) and W.read(q, self.now, self.french) is None and (inside := ops.inside(found, self._own_words(rest), self.french)):
+            self.route = {"by": "code", "said": "what was learned of the index"}
+            return q, inside
+        names = list(dict.fromkeys(n for _s, n in found))
+        if len(names) > max(1, len(some)) and not self.whole:
+            if len(names) > pointed.MOST:
+                return q, None                                 # (a word that many of them have names none)
+            self.state, self.choices = "unclear", [pointed.instead(q, some[0], n, self.french) for n in names]
+            self._end(self._step("find", {"state": {**self.last, "french": self.french}}))
+            return q, "\n\n".join([self._say("in_short", name=some[0].typed, n=len(names)), "\n".join(f"{n}. {x}" for n, x in enumerate(names, 1))])
+        if alone and not self.last.get("question") and (inside := ops.inside(found, [], self.french)):      # (0.22.0) ("the deals index", "only in job_events", and nothing was asked before)
+            self.route = {"by": "code", "said": "what was learned of the index"}
+            return q, inside
+        if alone and not self.last.get("question"):            # ("the job_events index?": what is known of it, by its whole name)
+            return " ".join(f"{rest} {', '.join(names)}".split()), None
+        if alone:                                              # ("only on the job_events index": the question before, there)
+            rest = self._asked_last()
+            self._from_the_start()
+        self._of = found
+        if len(some) == 1 and all(x in over for x in found) and (other := pointed.going_on(found[0], self.sources(), window.start)):
+            self._alive = (found[0][1], other, pointed.instead(q, some[0], other, self.french))
+        for n in some:
+            its = [x for x in names if any(x == y for _s, y in n.found)]
+            if its and n.typed.lower() != its[0].lower():
+                self._typed[n.typed] = ", ".join(f"`{x}`" for x in its)
+        return rest, None
+
+    def _closed_index(self, q: str) -> str | None:
+        """An index is named that is known, of a database that this person may not query: said, never another index in its place."""
+        others = set(finder.index().sources) - self.sources()
+        some = [n for n in pointed.indices(q, others) if n.level >= 2] if others else []
+        if not some:
+            return None
+        self.state = "refused"
+        self._end(self._step("find", {"state": {**self.last, "french": self.french}}))
+        return self._say("closed_index", name=some[0].found[0][1])
+
     def _in_our_words(self, q: str) -> tuple[str, str | None]:
         """(0.19.1) (the question with a word of this platform in place of one that nothing here has, None), or (the question, what is asked back). A word that somebody explained
         before is read so. Else the LLM looks into the list of what is measured: one thing it can be, and the answer says so; several, and the person is asked, once."""
+        if written.unread(q)[0]:                               # (0.21.0) srv-(lon|par)-\d{3}: `srv-` is no word to look up. The LLM said "servers", and the expression was lost
+            return q, None
         for name, some in written.in_short(q, self.sources()):      # (0.19.1) "is the DAILY_PNL report out?", and the data say DAILY_PNL_OFFICIAL
             if len(some) == 1:
                 q, self._typed[name] = meant.put(q, name, some[0]), some[0]
@@ -3159,6 +3626,85 @@ class LightAgent:
         self.state, self.choices = "unclear", [meant.put(q, word, x) for x in some]
         self.trace[-1]["args"] = {"state": {**self.last, "french": self.french, "names": self.choices, "word": {"word": word, "question": q[:300], "options": some}}}
         return q, "\n\n".join([self._say("which_word", what=word), "\n".join(f"{n}. {x}" for n, x in enumerate(self.choices, 1)), self._say("or_say")])
+
+    def _picked(self, q: str) -> str:
+        """(0.21.0) The reply to a question back ("1", "the second one", "the paris one"): the whole question that was offered. Anything else is a question of its own."""
+        offered = [str(x) for x in self.last.get("offered") or []]
+        if not offered:
+            return q
+        of = self.last.get("source") or {}
+        self.last = {k: v for k, v in self.last.items() if k not in ("offered", "source")}
+        said = talk.picked(q, offered)
+        if said and of:                                        # (it is kept for everybody when it leads to an answer)
+            self._word = (str(of["what"]), str(of["names"][offered.index(said)]))
+        return said or q
+
+    def _which_machine(self, q: str) -> str | None:
+        """(0.21.0) "The cpu of app-1", and app-1.paris and app-1.london are two machines: which one, never the first of them, nor both added up."""
+        ix = finder.index()
+        for m in re.finditer(r"(?<![\w.@/-])[A-Za-z0-9][\w-]*(?::\d{2,5})?(?![\w@/-]|\.[A-Za-z0-9])", q) if ix.twins else ():
+            short = hosts.parts(m.group(0))[0]
+            some = ix.twins.get(short.lower())
+            if not some or self.whole:
+                continue
+            some = [x for x in some if ix.places(x, self.sources())]      # (those of the sources that this person may read)
+            if len(some) > 1 and _EACH_OF_THEM.search(norm(q[:m.start()] + q[m.end():])):
+                self._every_one = _EACH_OF_THEM.sub(" ", q[:m.start()] + " and ".join(some[:4]) + q[m.end():])      # (0.21.0) "the load of app-1, both": of each of them
+                return None
+            if len(some) > 1:
+                self.state, self.choices = "unclear", [q[:m.start()] + x + q[m.end():] for x in some[:4]]
+                self.trace[-1]["args"] = {"state": {**self.last, "french": self.french}}
+                return "\n\n".join([self._say("machines", name=short, n=len(some)), "\n".join(f"{n}. {x}" for n, x in enumerate(some[:4], 1))])
+        return None
+
+    def _each_meaning(self, q: str, words: list[str], places: dict[str, list[tuple]], measures: list[tuple], some: list[Any], read: list[int], chose: list[tuple[str, str]], plan: Any) -> list[tuple]:
+        """(0.21.0) "Was SHOP slow?": two metrics say it of SHOP, its runs and its requests. Both are given, side by side: a question back is for what no answer can hold. The same measures else."""
+        from supagent.light.entities import is_thing
+
+        if len(measures) != 1 or self.whole or plan.asks or plan.formulas or routing.said_in(q) or not any(is_thing(f[2]) for found in places.values() for f in found):
+            return measures
+        m, c = measures[0]
+        its = {str(w).lower() for w, found in places.items() if any(is_thing(f[2]) for f in found)}      # (the thing itself is no condition of its own: both are read of it)
+        if c is None or c.kind != "metric" or c.ident in read or m[1] or m[2].get("part") or m[2].get("resource") or any(x[1] != "=" or not {str(v).lower() for v in x[2]} <= its for x in m[2].get("only") or []):
+            return measures
+        cards_ = unclear.sources(q, words, m, c, some, places)[1]
+        if not 1 < len(cards_) <= 3 or any(name in {x.name for x in cards_} for _what, name in chose):
+            return measures
+        plan.names = [re.sub(r"(?: (?:seconds?|milliseconds?|ms|bytes|ratio|avg|average|max|min|sum|rate|total|p\d{2,3}))+$", "", several.named_plainly(x)) or x.name for x in cards_]
+        return [((x.ident, [], {k: v for k, v in m[2].items() if k not in ("called", "only")} | {"only": []}), x) for x in cards_]
+
+    def _which_source(self, q: str, words: list[str], places: dict[str, list[tuple]], measures: list[tuple], some: list[Any], read: list[int], chose: list[tuple[str, str]] = ()) -> Target | str | None:
+        """(0.21.0) Two sources, or two fields, say as much of the question as the one that was chosen, and nothing settles it: which one is asked, once (light.unclear)."""
+        if self.whole or not measures or any(c is None for _m, c in measures) or routing.said_in(q):      # (what the team taught, not what the LLM chose before)
+            return None
+        used = {c.name for _m, c in measures}
+        for m, c in measures:
+            if c.ident in read or m[0] in read:                # (the conversation is about it)
+                continue
+            if (one := next((x for x in chose if x[1] in {c.name, *(f for f, i in c.idents.items() if i == m[0])}), None)) is not None:
+                self._words_read = [*self._words_read, self._say("read_word", what=one[0], name=one[1])]
+                self._form_notes += self._words_read[-1:]
+                continue
+            said, cards_ = unclear.sources(q, words, m, c, some, places)
+            names = [x.name for x in cards_]
+            if not names:
+                said, names = unclear.fields(q, words, m, c)
+            elif set(names) <= used:                           # (each one is in the answer)
+                continue
+            if (its := unclear.named_so(said, cards_)) is not None and not self._by_its_name:      # (0.21.0) "open incidents": the index of the incidents, whatever else can mean it
+                self._asked, self._by_its_name = False, True
+                return self._target(unclear.asked_of(q, its.name, self.french))
+            if (one := next((x for x in chose if x[1] in names), None)) is not None:      # (the LLM took the other one all the same: the question is asked again, of the one that was chosen)
+                self._asked, self._word = False, (one[0], one[1])
+                return self._target(unclear.asked_of(q, one[1], self.french) if cards_ else unclear.with_field(q, one[0], one[1], self.french))
+            if names:
+                what = unclear.written(q, said) or q
+                log.info("supagent: light: %r can be %s", what, ", ".join(names))
+                self.state, self.choices = "unclear", [unclear.asked_of(q, x, self.french) if cards_ else unclear.with_field(q, what, x, self.french) for x in names]
+                lines_ = [f"{n}. **{x}**" + (f": {t}" if (t := several.said_short(next((y for y in cards_ if y.name == x), None))) else "") for n, x in enumerate(names, 1)]
+                self.trace[-1].setdefault("args", {})["state"] = {**self.last, "french": self.french, "source": {"what": what, "names": names}}
+                return "\n\n".join([self._say("which_source", what=what, n=len(names)), "\n".join(lines_), self._say("or_say")])
+        return None
 
     def _word_said(self, q: str) -> str:
         """(0.19.1) The reply to "what do you mean by passes?": one of the questions that were offered, its number, or other words. The first question as it was meant."""
@@ -3234,6 +3780,8 @@ class LightAgent:
 
     def _nothing(self, words: list[str], q: str, near: list[Any]) -> str:
         self._found_nothing = True
+        if not self.sources() and (closed := self._closed()) and self._shut:
+            return closed                                      # (0.21.0) "nothing here" would be wrong: this person may query none of the databases
         asked = finder.without_request(q)
         what = " ".join(w for w in re.findall(r"[\w:.-]+", asked) if finder.stem(norm(w)) in set(words)) or " ".join(words)
         self._sought = what[:80]
@@ -3313,8 +3861,11 @@ class LightAgent:
                         got2, t.window, self._wide = more, wider, True
                 t.window = t.plan.window or t.window
                 t.plan.held, t.plan.begins = several.names_held(t.measures, t.plan), several.begins_on(t.measures, t.plan)
+                for n, names_ in several.of_all_beside(t.measures, t.plan).items() if len(got2) >= len(t.measures) and not t.where else ():
+                    if not got2[n].note and not got2[n].unheld:
+                        got2[n].note, got2[n].unheld = f"of all, not only {', '.join(names_)}", names_
                 t.back, (self._as_told, table) = False, several.answer(got2, t.plan, t.window, t.question, self.french, t.unused)
-                self._as_told = say.is_normal(t.question, got2, self.french) + self._as_told
+                self._as_told = say.who_is_down(got2, t.measures, self.french) + say.is_normal(t.question, got2, self.french) + self._as_told
                 self._end(step, self._as_told[:1500])
                 self.picture = table.pop("picture", None)
                 step["table"] = table
@@ -3338,12 +3889,16 @@ class LightAgent:
                 self._end(step, say.for_llm(got2, t.window, 1500))
                 step["table"] = say.table(got2, self.french)
             step["queries"] = [r.query for r in got2 if r.query] + (did.queries if did is not None else [])
-            out += got2
+            out = self._once_each(t, out, got2) if t.health and t.cards and t.plan is None else out + got2
         return out
 
     # ------------------------------------------------------------------------------------------ #
     # say
     # ------------------------------------------------------------------------------------------ #
+    def _on_its(self, readings: list[Reading]) -> list[str]:
+        """(0.21.0) "The cpu of SHOP": of the servers it runs on. Which ones, and where this was read, is said."""
+        return [self._say("on_its", who=who, n=f"{n} serveur{'s' if n > 1 else ''}" if self.french else f"{n} server{'s' if n > 1 else ''}", where=where) for who, n, where in dict.fromkeys(tuple(x) for r in readings for x in r.on_its)]
+
     def _known_from(self, t: Target, answer: str) -> str:
         """(0.19.1) "240 orders last month", of an index whose first record is of the 27th: said, in the place of "not enough history to say what is usual"."""
         if not t.measures or t.cards or not self.readings or t.plan is not None and (t.plan.asks or t.plan.begins or t.plan.short):
@@ -3384,6 +3939,8 @@ class LightAgent:
         more = self._say("not_all", n=t.left, what=re.sub(r" \([^()]*\)", "", t.said)[:120]) + "\n\n" if t.left else ""
         if by_names := dict.fromkeys(x for r in readings for x in r.in_names):
             more = self._say("in_names", who=", ".join(by_names)) + "\n\n" + more
+        for x in self._on_its(readings):
+            more = x + "\n\n" + more
         if wide:
             titles = list(dict.fromkeys(r.title for r in wide))
             them = ("this panel" if len(titles) == 1 else "these panels") if not self.french else ("ce panneau" if len(titles) == 1 else "ces panneaux")
@@ -3402,6 +3959,8 @@ class LightAgent:
             len(known) == 1 == len(t.measures or []) and not t.cards and known[0].every and known[0].full and known[0].adds and t.measures[0][1] and isinstance(t.measures[0][2], dict) and several.who_has_none(q) is not None) else []
         if readings and over is None and not limited and (limit := self._not_limited(q)):
             more = self._not_applied(t, self._say("no_limit", what=limit), more)      # (0.17.0) a condition that could not be asked is said, never lost
+        if readings and (hours_ := W.SOME_HOURS.search(q)) and not (self.window is not None and self.window.minutes < 1440):      # (0.21.0) "during working hours": every hour is counted, and it was not said
+            more = self._not_applied(t, self._say("no_limit", what=hours_.group(0).strip()), more)
         if readings and self._unlike is not None:
             more = several.told("not compared", self.french, when=self._unlike.other.label) + "\n\n" + more
         if readings and t.unused:
@@ -3482,16 +4041,18 @@ class LightAgent:
         lost = [w for w in self._strange if finder.stem(norm(w)) not in held]
         wrong += [self._say("not_limited", what=", ".join(lost))] if lost else []
         more = [self._say("in_names", who=", ".join(by_names))] if (by_names := dict.fromkeys(x for r in readings for x in r.in_names)) else []
+        on_its = self._on_its(readings)
         wrong += [self._say("whole", who=", ".join(dict.fromkeys(x for r in readings for x in r.unheld)) or ", ".join(t.where.values()), them="these figures" if not self.french else "ces chiffres", what=", ".join(dict.fromkeys(r.called for r in readings if r.note)))] if limited else []
         wrong += [self._say("no_limit", what=", ".join(t.unused))] if t.unused and t.plan.asks else []      # (the operations of light.ops say nothing of it)
         for x in wrong:
             more = [y for y in [self._not_applied(t, x, "").strip(), *more] if y]
         more += [self._beside] if self._beside else []
-        self.partly = bool(more or wrong or t.unused or self._undone or self._half)
+        self.partly = bool(self._beside or wrong or t.unused or self._undone or self._half)      # (0.21.0) (how a name was read is a remark: nothing is missing)
+        more = [*on_its, *more]
         more += self._form_notes
         more += [ops.told(f"cannot {self._undone}", self.french)] if self._undone else []
         more += [self._say("wide")] if self._wide else []
-        self.notes = [x.replace("**", "") for x in more]
+        self.notes = [x.replace("**", "") for x in [*more, *([several.told("lost", self.french, what=", ".join(f"\u201c{x}\u201d" for x in t.unused))] if t.unused and not t.plan.asks else [])]]
         first = [r for r in readings if not r.at]
         source = say.sources([r for r in first if r.state != "unknown"] or first, t.window, self.french)
         if t.plan.other is not None:
@@ -3755,23 +4316,26 @@ PLAIN = {"TEAM DOCUMENTS": ("the team's documents", "les documents de l'équipe"
 HEADING = re.compile(r"(\b(?:the|les|des|aux)\s+)?\b(" + "|".join(k.replace(" ", r"\s+") for k in PLAIN) + r")\b")
 
 
-def known_names() -> list[str]:
-    """The servers the inventories and the lists of names know (to propose the nearest ones, never more)."""
+def known_names(username: str = "") -> list[str]:
+    """The servers the inventories and the lists of names know (to propose the nearest ones, never more), of what this person may read."""
     from supagent.light import inventory
-    from supagent.light.entities import atlas
+    from supagent.light.entities import Viewer, atlas
 
-    out = {h.name for h in inventory.known().hosts.values()}
+    out, viewer = {h.name for h in inventory.known().hosts.values()}, Viewer(username) if username else None
     for k in atlas().kinds.values():
-        if k.label.split(" (")[0] == "Servers":
-            out |= set(k.values)
+        if k.label.split(" (")[0] == "Servers" and (viewer is None or viewer.kind(k)):
+            out |= set(k.values if viewer is None else viewer.values(k))
     return sorted(out)
 
 
 def nearest(name: str, names: list[str], most: int = 4) -> list[str]:
     import difflib
 
-    low = name.lower()
-    near = {n.lower(): n for n in names if n.lower()[:3] == low[:3]}
+    low = hosts.parts(name)[0].lower()                        # (0.21.0) srv-3.other.example, and srv-3 is known: with its own domain, or none
+    near: dict[str, str] = {}
+    for n in names:
+        if n.lower()[:3] == low[:3]:
+            near.setdefault(hosts.parts(n)[0].lower(), n)
     return [near[x] for x in difflib.get_close_matches(low, list(near), most, 0.8)]
 
 

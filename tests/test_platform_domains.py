@@ -21,5 +21,5 @@ def test_servers_written_with_their_domain(platform, monkeypatch):  # noqa: F811
         assert "srv-3" in answer and "srv-4" not in answer and "srv-30" not in answer, answer
     answer, _t = ask("What is wrong with srv-3?")
     assert "Load of the servers" in answer and "Logs of the shop" in answer, answer
-    assert same.matcher("instance", "srv-3", None) == 'instance=~"(?i)srv\\\\-3([.][a-z0-9.-]+)?(:[0-9]+)?"'
-    assert same.matcher("instance", "srv-3", hosts[2]) == 'instance=~"srv\\\\-3\\\\.example\\\\.com(:[0-9]+)?"'
+    short = 'instance=~"(?i:srv\\\\-3([.][a-z0-9.-]+)?)(:[0-9]+)?"'
+    assert same.matcher("instance", "srv-3", None) == same.matcher("instance", "srv-3", hosts[2]) == short

@@ -58,13 +58,14 @@ def _best(name: str, mine: Iterable[str], held: dict[str, str | None]) -> tuple[
 
 def matcher(label: str, value: str, written: str | None) -> str:
     """The PromQL matcher of this thing: with its port when the label writes one, whichever exporter it is."""
-    from supagent.light.entities import PORT, family_of
+    from supagent.light import hosts
+    from supagent.light.entities import PORT
 
+    if hosts.is_server(label):                                # (0.21.0) one label writes a server in several ways, one for each program: never the one form that was seen first
+        return hosts.matcher(label, [value])
     if written and not PORT.search(written):
         return f'{label}="{_quoted(written)}"'
     base = re.escape(PORT.sub("", written or value))
-    if written is None and family_of(label) == family_of("server") and "." not in value:      # (not seen: its domain may be written)
-        base += "([.][a-z0-9.-]+)?"
     return f'{label}=~"{"" if written else "(?i)"}{_quoted(base)}(:[0-9]+)?"'
 
 
@@ -91,14 +92,15 @@ def holding(metrics: Iterable[str], where: dict[str, str]) -> dict[str, set[int]
     from supagent.light.entities import _number, bare
     from supagent.models import KObject
 
-    held = {k: {n for (how, n, _p) in places(k, v) if how == "label"} for k, v in where.items()}
     from supagent.light import finder
 
-    labels = sorted({n for some in held.values() for n in some} | {p[2] for v in where.values() for p in finder.index().values.get(v.strip().lower(), ()) if p[0] == "label"})
+    ix = finder.index()
+    keys = {k: {v.strip().lower(), bare(v), *ix.writings(v)} for k, v in where.items()}      # (0.21.0) (under any of its writings, and all those of "srv-*")
+    held = {k: {n for (how, n, _p) in places(k, v) if how == "label"} | {p[2] for w in keys[k] for p in ix.values.get(w, ()) if p[0] == "label"} for k, v in where.items()}
+    labels = sorted({n for some in held.values() for n in some})
     if not labels:
         return {}
 
-    keys = {k: {v.strip().lower(), bare(v)} for k, v in where.items()}
     found: dict[tuple[str, int], set[str]] = {}
     names = sorted(set(metrics))
     for i in range(0, len(names), 500):
@@ -112,7 +114,7 @@ def holding(metrics: Iterable[str], where: dict[str, str]) -> dict[str, set[int]
                 if sure is not None:                           # (0.20.1) the data were asked which metrics hold it: a list that is cut says nothing more
                     if metric in sure:
                         found.setdefault((metric, source), set()).add(k)
-                elif label in held[k] and (part or any(bare(x) == bare(v) for x in values)):
+                elif label in held[k] and (part or any(bare(x) in keys[k] for x in values)):
                     found.setdefault((metric, source), set()).add(k)
     out: dict[str, set[int]] = {}
     for (metric, source), ks in found.items():
@@ -199,6 +201,7 @@ class Asked:
 
 def left(labels: dict[str, str], where: dict[str, str]) -> bool | None:
     """Whether a series is of the things asked, by its own labels; None: none of its labels can say it."""
+    from supagent.light import hosts
     from supagent.light.entities import bare, family_of, plain_name
 
     said = None
@@ -206,7 +209,7 @@ def left(labels: dict[str, str], where: dict[str, str]) -> bool | None:
         mine = [y for x, y in labels.items() if plain_name(x) == plain_name(k)] or [
             y for x, y in labels.items() if family_of(k) is not None and family_of(x) == family_of(k)]
         if mine:
-            if not any(bare(y) == bare(v) for y in mine):
+            if not any(bare(y) == bare(v) or hosts.is_server(k) and hosts.same(y, v) for y in mine):
                 return False
             said = True
     return said

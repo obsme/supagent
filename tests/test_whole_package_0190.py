@@ -114,8 +114,9 @@ def _twice(text: str) -> list[str]:
     """The functions, classes and constants that a file defines two times at its top: the second one hides the first."""
     seen, out = set(), []
     for node in ast.parse(text).body:
-        names = [node.name] if isinstance(node, (ast.FunctionDef, ast.ClassDef)) else [t.id for t in node.targets if isinstance(t, ast.Name)] if isinstance(node, ast.Assign) else [
-            node.target.id] if isinstance(node, ast.AnnAssign) and isinstance(node.target, ast.Name) else []
+        targets = node.targets if isinstance(node, ast.Assign) else [node.target] if isinstance(node, ast.AnnAssign) else []
+        names = [node.name] if isinstance(node, (ast.FunctionDef, ast.ClassDef)) else [a.asname or a.name.partition(".")[0] for a in node.names] if isinstance(node, (ast.Import, ast.ImportFrom)) else [
+            n.id for t in targets for n in ast.walk(t) if isinstance(n, ast.Name) and isinstance(n.ctx, ast.Store)]      # (A, B = 1, 2 too: a second LONG hid the 400 days of "since when")
         used = {n.id for n in ast.walk(node) if isinstance(n, ast.Name) and isinstance(n.ctx, ast.Load)}
         out += [n for n in names if n in seen and n not in used]      # (X = X + more: on purpose)
         seen |= set(names)
@@ -127,6 +128,7 @@ def test_no_name_is_defined_twice():
     twice = [f"{p.relative_to(ROOT)}: {n}" for p in FILES for n in _twice(p.read_text(encoding="utf-8"))]
     assert not twice, twice
     assert _twice("def a(): pass\nB = 1\ndef a(x): pass\nB = B + 1\n") == ["a"]
+    assert _twice("A, B = 1, 2\nB = 3\nfrom x import c\ndef c(): pass\n") == ["B", "c"]
 
 
 def test_every_function_of_another_file_exists(app):

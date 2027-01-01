@@ -662,7 +662,7 @@ def test_only_what_was_asked():
     from supagent.light import several
 
     def kept(names, lost, words, q="", **kw):
-        got = several.only_asked(([(n, None) for n in names], several.Plan(list(names), **kw), list(lost)), q, words, ["country"])
+        got = several.only_asked(([((i, [], {"agg": "count"}), None) for i, _n in enumerate(names)], several.Plan(list(names), **kw), list(lost)), q, words, ["country"])
         assert len(got[0]) == len(got[1].names)
         return got[1].names, got[2]
     assert kept(["orders", "returns", "shipments"], ["tickets"], ["order", "country"]) == (["orders"], [])

@@ -19,10 +19,10 @@ from typing import Any, Iterable
 from superset import db
 
 from supagent.knowledge.words import norm
-from supagent.light import asking, finder, listed, lookup, pages, resources, stated
+from supagent.light import asking, finder, hosts, listed, lookup, pages, resources, stated
 from supagent.light import window as W
 from supagent.light.entities import PORT
-from supagent.light.reading import HOSTS, Reading, Shared
+from supagent.light.reading import Reading, Shared, said_by
 
 log = logging.getLogger(__name__)
 LEAST = 4.0                                                    # seconds that must be left for one more try
@@ -74,7 +74,7 @@ def _as_held(o: Any, name: str, values: Iterable[str]) -> list[str]:
 
 
 def _typed(a: Any, q: str) -> list[stated.Said]:
-    return [*stated.conditions(q), *a._besides]
+    return [*stated.conditions(q), *a._besides, *a._as_example]
 
 
 def as_typed(a: Any, t: Any, q: str) -> None:
@@ -121,8 +121,46 @@ def _asks_split(q: str, field: str) -> bool:
     return bool(own) and (own[-1] in said or set(own) - _PLAIN <= said or any(stated._same_kind(w, field) for w in re.findall(r"[a-z]+", plain)))
 
 
+def _texts_asked(t: Any, q: str) -> None:
+    """(0.22.0) "Show me the error descriptions of X": a text of the records (ERROR_DESCRIPTION: free, or with too many values for a line each) that the question names whole is shown, record
+    by record, and no other field splits them. The records that have one are counted."""
+    if t.cards or len(t.measures or []) != 1 or t.plan is not None and (t.plan.asks not in ("", "what_exists") or t.plan.other or t.plan.formulas):
+        return
+    ident, by = t.measures[0][0], list(t.measures[0][1] or [])
+    o, _names = _source(ident)
+    if o is None or o.kind != "index":
+        return
+    how = _hows(t)[0]
+    if how.get("agg") != "count" or how.get("show") or how.get("part"):
+        return
+    from supagent.light import kpis
+    from supagent.models import KObject
+
+    said = {finder.stem(w) for w in re.findall(r"[a-z]+", norm(stated.without(q)))}
+    some = []
+    for name, stats in db.session.query(KObject.name, KObject.stats).filter(KObject.source_id == o.source_id, KObject.kind == "field", KObject.parent == o.name, KObject.gone_at.is_(None)):
+        own, st = set(finder.name_tokens(name)), stats or {}
+        if len(own) > 1 and own <= said and "." not in name and (st.get("text") == "free" or int(re.sub(r"\D", "", str(st.get("cardinality") or "")) or 0) > FEW) and own & stated._TEXT:      # pylint: disable=protected-access
+            some.append((name, float(st["filled_pct"]) if isinstance(st.get("filled_pct"), (int, float)) else 100.0))
+    if len(some) != 1 or by and _asks_split(q, by[0]) and not set(finder.name_tokens(by[0])) <= set(finder.name_tokens(some[0][0])):
+        return
+    name, full = some[0]
+    how["show"] = [name]
+    if full < 90 and not any(c[0] == name for c in how["only"]) and not any(kpis.is_state(c) for c in how["only"]):
+        how["only"].append([name, "is", ["set"]])
+    if by:
+        t.measures[0] = (ident, [], how)
+        how["called"] = said_by(name)
+        if t.plan is not None:
+            t.plan.by, t.plan.names = "", [said_by(name)]
+    if t.plan is not None:
+        t.plan.asks = ""
+
+
 def to_show(a: Any, t: Any, q: str) -> None:
     """The fields to show, as this source writes them; the first one that has a few values only gives the lines."""
+    if not a._show:
+        _texts_asked(t, q)
     listing = _LISTING.search(norm(q)) is not None and not (t.plan is not None and t.plan.asks)
     if t.cards or len(t.measures or []) != 1 or not a._show and not listing and not (isinstance(t.measures[0][2], dict) and t.measures[0][2].get("show")):
         return _not_shown(a, t)
@@ -190,9 +228,10 @@ def _empty(readings: list[Reading]) -> bool:
     return bool(readings) and all(r.status == "empty" for r in readings)
 
 
-def _none(readings: list[Reading]) -> bool:
-    """No record at all: 0 is an answer, when what was typed is there."""
-    return bool(readings) and all(r.status == "empty" or r.zero and not any(x.value for x in r.lines) for r in readings)
+def none(readings: list[Reading]) -> bool:
+    """No record at all: 0 is an answer, when what was typed is there. (0.22.0) A split without any part is one too, whose weeks before had none either ("quiet"): "No data" was said of it and
+    nothing else was looked at."""
+    return bool(readings) and all(r.status == "empty" or r.status == "quiet" and not r.lines and not r.blank or r.zero and not any(x.value for x in r.lines) for r in readings)
 
 
 def _time(a: Any) -> bool:
@@ -201,7 +240,7 @@ def _time(a: Any) -> bool:
 
 def again(a: Any, t: Any, readings: list[Reading], q: str) -> tuple[Any, list[Reading]]:
     """(the target, its readings), after one more try when nothing was read."""
-    if t.cards or not t.measures or not _none(readings) or not _time(a):
+    if t.cards or not t.measures or not none(readings) or not _time(a):
         return t, readings
     try:
         kinds = {o.kind for m in t.measures if (o := _source(m[0])[0]) is not None}
@@ -230,24 +269,48 @@ def _says(words: Iterable[str], held: Iterable[str]) -> str:
     return min(fit, key=lambda x: (not x[1] & _IN_USE, len(x[1]), x[0]))[0] if fit else ""
 
 
+def databases_of(some: list[int]) -> list[str]:
+    """The names of the databases that hold these metrics and indices."""
+    from supagent.models import KObject, Source
+
+    return sorted({n for (n,) in db.session.query(Source.database_name).join(KObject, KObject.source_id == Source.id).filter(KObject.id.in_(some or [0]))})
+
+
 def closed_for(a: Any, keys: list[str], words: list[str]) -> str:
     """The CPU of a server is asked, none of this person's sources measures it, and another one does: which database it is, instead of a minute of search and the nearest field with "cpu" in
     its name. "": nobody measures it, or an index of theirs has a field that says how much is used."""
-    from supagent.models import KObject, Source
-
     ix = finder.index()
     others = set(ix.sources) - a.sources()
-    found = resources.find(keys, {}, others) if others else []
+    found = [f for source in sorted(others) for f in resources.find(keys, {}, {source})]      # (0.21.0) (each database that measures it: the first one may not have this server)
     if not found:
         return ""
-    said = {w for k in keys for w in resources.RESOURCES[k].words}
+    said = {w for k in keys for w in resources.RESOURCES[k].words} - resources.THE_SERVERS      # (0.21.0) (a field SERVER says where, not how much)
     for h in ix.search([w for w in words if w in said], ["field", "metric"], a.sources(), 40):
         own = set(finder.name_tokens(h.name))
         if own & said and (own & _IN_USE or own <= said) and not own & _NOT_IN_USE:
             return ""
-    names = sorted({n for (n,) in db.session.query(Source.database_name).join(KObject, KObject.source_id == Source.id).filter(KObject.id.in_([i for i, _k, _w in found]))})
+    names = databases_of([i for i, _k, _w in found])
     r = resources.RESOURCES[found[0][1]]
     return a._say("no_right_for", figure=r.fr if a.french else r.title, what=", ".join(names)) if names else ""
+
+
+def learned_elsewhere(a: Any, words: list[str], what: str) -> str:
+    """(0.21.0) "The queue?", and only a database that this person may not query has a metric or an index with this word in its name: which one it is. "": theirs have it too (a field is
+    enough), or none has."""
+    from supagent.models import Source
+
+    ix = finder.index()
+    others = set(ix.sources) - a.sources()
+
+    def named(w: str, kinds: list[str], sources: set[int]) -> set[int]:
+        return {h.source for h in ix.search([w], kinds, sources, 40) if finder.meaning(w) & set(finder.name_tokens(h.name))}
+
+    if not others or any(named(w, ["metric", "index", "field"], a.sources()) for w in words):
+        return ""
+    found = [named(w, ["metric", "index"], others) for w in words]
+    ids = set.intersection(*found) if found else set()
+    names = sorted(n for (n,) in db.session.query(Source.database_name).filter(Source.id.in_(ids))) if ids else []
+    return a._say("no_right_for", figure=what, what=", ".join(names)) if names and what else ""
 
 
 def _where_it_is(a: Any, t: Any, readings: list[Reading]) -> tuple[Any, list[Reading]]:
@@ -256,17 +319,22 @@ def _where_it_is(a: Any, t: Any, readings: list[Reading]) -> tuple[Any, list[Rea
 
     from supagent.models import KObject
 
-    key = next((k for k in t.where if k.lower() in HOSTS), next(iter(t.where)))
+    key = next((k for k in t.where if hosts.is_server(k)), next(iter(t.where)))
     name = PORT.sub("", str(t.where[key]))
+    its = next((s for r in readings for s in r.servers), "")      # (0.21.0) "are the servers of SHOP up?", read in the Prometheus that has none of them: where one of them is
+    said, name = name, its or name
     found = lookup.find(name, a.username, a.sources(), min(4.0, a.until - time.monotonic() - 1) if a.until else 4.0)
     held = {m for some in found.held.values() for m in some}
     what = ", ".join(dict.fromkeys(str(m[2].get("title") or m[2].get("called") or "") if isinstance(m[2], dict) else "" for m in t.measures)).strip(", ") or t.said
     if not held:
         if found.whole:
-            a._form_first = [*a._form_first, a._say("no_metric_has", name=name)]
+            a._form_first = [*a._form_first, a._say("no_metric_has", name=name if not its else f"{said} ({name})")]
         return t, readings
     label = next((p[2] for p in found.places if p[0] == "label"), key)
     where = {**{k: v for k, v in t.where.items() if k != key}, label: next((p[4] for p in found.places if p[0] == "label"), name)}
+    inside: dict[int, set[str]] = {}
+    for (source, _label), some in found.held.items():
+        inside[source] = inside.get(source, set()) | some
     others: list[tuple] = []
     named = ""
     for ident, by, how in t.measures:
@@ -282,9 +350,10 @@ def _where_it_is(a: Any, t: Any, readings: list[Reading]) -> tuple[Any, list[Rea
         o = db.session.get(KObject, int(ident))
         words = [w for w in finder.name_tokens(o.name if o is not None else "")]
         hits = [h for h in finder.index().search(words, ["metric"], a.sources(), 40) if h.name in held and h.share >= 0.5]
+        hits.sort(key=lambda h: (o is None or h.name != o.name, h.name not in inside.get(h.source, ())))      # (0.21.0) (the same metric first, in the source that has this server)
         others += [(hits[0].ident, list(by or []), how)] if hits else []
     if others and [m[0] for m in others] != [m[0] for m in t.measures]:
-        other = replace(t, measures=others, where=where, plan=None)
+        other = replace(t, measures=others, where=where if not its else t.where, plan=None)
         got = a._read(other)
         if not _empty(got):
             log.info("supagent: light: nothing in the first metric for %s, read in another one", name)
@@ -292,7 +361,8 @@ def _where_it_is(a: Any, t: Any, readings: list[Reading]) -> tuple[Any, list[Rea
             return other, got
     words = {w for m in t.measures if isinstance(m[2], dict) and m[2].get("resource") for w in resources.RESOURCES[m[2]["resource"]].words} or {finder.stem(norm(w)) for w in re.findall(r"\w+", what)}
     some = sorted(held, key=lambda m: (-len(words & set(finder.name_tokens(m))), m))      # (those that speak of it first)
-    a._form_first = [*a._form_first, a._say("held_elsewhere", name=name, n=len(some), what=what, some=", ".join(f"`{m}`" for m in some[:6]))]
+    a._form_first = [*a._form_first, a._say("held_elsewhere", name=name, what=what[:1].lower() + what[1:] if not what[1:2].isupper() else what,
+                                                 some=", ".join(f"`{m}`" for m in some[:6]) + ((f" et {len(some) - 6} autres" if a.french else f" and {len(some) - 6} more") if len(some) > 6 else ""))]
     return t, readings
 
 
@@ -313,7 +383,7 @@ def _what_it_holds(a: Any, t: Any, q: str) -> list[Reading]:
     ident, _by, how = t.measures[0]
     if not isinstance(how, dict):
         return []
-    names = _source(ident)[1]
+    names, first = _source(ident)[1], len(a._form_first)
     for s in [s for s in _typed(a, q) if s.op == "="][:2]:
 
         name = _field(s.name, names)
@@ -345,6 +415,39 @@ def _what_it_holds(a: Any, t: Any, q: str) -> list[Reading]:
             some = ", ".join(f"{x.name} ({x.value:,.0f})" for x in lines) + (a._say("and_more", n=f"{more:,}") if more else "")
             a._form_first = [*a._form_first, a._say("holds", field=name, value=" / ".join(s.values), some=some)]
             break
+    return _not_typed(a, t, q) if len(a._form_first) == first and _time(a) else []
+
+
+def _not_typed(a: Any, t: Any, q: str) -> list[Reading]:
+    """(0.22.0) Nothing has a condition that nobody typed: "errors" was read as STATUS_INFO = KO. What this field holds under the other conditions is looked at: another word for a failure is
+    read in its place; else it is said, and a 0 can be believed; no record at all is said as such."""
+    from supagent.light import kpis
+    from supagent.light.measures import read_named
+
+    ident, _by, how = t.measures[0]
+    typed, plain = {s.name.lower() for s in _typed(a, q)}, set(re.findall(r"[a-z0-9]+", norm(q)))
+    mine = [c for c in how.get("only") or [] if c[1] == "=" and str(c[0]).lower() not in typed and not all(set(re.findall(r"[a-z0-9]+", norm(str(v)))) <= plain for v in c[2])]
+    if not mine or how.get("agg") != "count":
+        return []
+    c = next((x for x in mine if kpis.is_state(x)), mine[0])
+    others = [x for x in how["only"] if x is not c]
+    got = read_named(a.username, [(ident, [c[0]], {"agg": "count", "part": [], "only": others})], Shared(t.window, a.now, where=dict(t.where)), min(10.0, a.until - time.monotonic()) if a.until else 10.0)
+    if not got or any(r.state == "unknown" and r.status != "empty" for r in got):
+        return []                                              # (it could not be read: nothing is said of it)
+    lines = sorted((x for r in got for x in r.lines if x.value), key=lambda x: -(x.value or 0))
+    if not lines and a._alive is not None:
+        return []                                              # (its index has ended: said, with the one that goes on)
+    if not lines:
+        what = " \u00b7 ".join([*(f"{k} = {v}" for k, v in t.where.items()), *(f"{x[0]} {x[1]} {' / '.join(map(str, x[2]))}" for x in others)])
+        a._form_first = [*a._form_first, a._say("no_record", what=f" ({what})" if what else "", field=c[0])]
+        return []
+    failed = [x.name for x in lines if kpis.went_wrong(x.name) == "failed" and x.name not in c[2]] if any(kpis.went_wrong(str(v)) == "failed" for v in c[2]) else []
+    if failed:
+        said, c[2] = f"{c[0]} = {' / '.join(map(str, c[2]))}", failed
+        a._form_first = [*a._form_first, a._say("read_instead", was=said, field=c[0], value=" / ".join(failed))]
+        return a._read(t)
+    more = sum(r.more for r in got) + max(0, len(lines) - 5)
+    a._form_notes = [*a._form_notes, a._say("holds_now", field=c[0], some=", ".join(f"{x.name} ({x.value:,.0f})" for x in lines[:5]) + (a._say("and_more", n=f"{more:,}") if more else ""))]
     return []
 
 

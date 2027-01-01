@@ -20,7 +20,7 @@ def test_a_place_that_only_the_servers_say(data, monkeypatch):  # noqa: F811
 
     ix = finder.index()
     monkeypatch.setitem(ix.values, "amer", [("field", next(iter(ix.values.values()))[0][1], "REGION", "other", "amer")])
-    monkeypatch.setattr(measures, "HOSTS", ("robot",))
+    monkeypatch.setattr("supagent.light.hosts.is_server", lambda name: str(name).lower() == "robot")
     monkeypatch.setattr(measures, "by_the_servers", lambda word, names, names_of, only: [["ROBOT", "=", [v for v in names_of(names[0]) if v != "robot-3"]]] if word == "amer" and names == ["ROBOT"] else None)
     text, _t, a = _ask(monkeypatch, "failed runs in amer yesterday", Talk(form(source="S1", calculate="count", name="failed runs", only=["STATUS=FAILED"])))
     assert "**72**" in text and "amer" in text.split("\n")[0] and "**amer**: the servers with this word in their name." in text and "for all" not in text and "Not limited" not in text, text

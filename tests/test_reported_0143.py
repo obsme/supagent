@@ -68,7 +68,7 @@ def test_a_servers_name_is_never_cut_in_two(light):  # noqa: F811
 def test_a_server_nobody_names_is_said_unknown_without_the_llm(light, monkeypatch):  # noqa: F811
     from supagent.light import agent as A
 
-    monkeypatch.setattr(A, "known_names", lambda: ["abcd3apxyz001", "abcd3apxyz003", "efgh9web01"])
+    monkeypatch.setattr(A, "known_names", lambda *a: ["abcd3apxyz001", "abcd3apxyz003", "efgh9web01"])
     llm = Talk("never asked")
     answer, _t, _a = _ask(monkeypatch, "abcd3apxyz002?", llm)
     assert not llm.asked and "abcd3apxyz002" in answer and "abcd3apxyz001" in answer and "efgh9web01" not in answer and "TEAM PAGES" not in answer
@@ -357,7 +357,7 @@ def test_the_metrics_and_the_indices_say_if_they_hold_a_name(lookup):
     found, conn, sqls = lookup([("label", "instance", ""), ("field", "HOST", "logs-app")], [Series(metric="node_load1", instance="abcd3web002.lan.example:9100"), Series(metric="up", instance="abcd3web002.lan.example:9100")], [("ABCD3WEB002", 1200)])
     assert found.whole and found.where == {"instance": "abcd3web002.lan.example:9100", "host": "ABCD3WEB002"} and found.metrics == ["node_load1", "up"]
     assert "2 metrics (label instance)" in found.said[0] and "1,200 records of logs-app" in found.said[1]
-    assert conn.closed and "abcd3web002" in conn.asked[0] and "'ABCD3WEB002'" in sqls[0]
+    assert conn.closed and "abcd3web002" in conn.asked[0] and "ILIKE 'abcd3web002.%'" in sqls[0]
 
 
 def test_a_source_that_fails_is_never_taken_for_a_no(lookup):

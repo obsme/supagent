@@ -1333,7 +1333,7 @@ class KnowledgeView(BaseView):
         group = func.coalesce(func.nullif(KObject.parent, ""), KObject.name)     # an index, then its fields
         head = case((KObject.kind.in_(("index", "metric", "family")), 0), else_=1)
         rows = q.order_by(group, head, KObject.name).offset(page * size).limit(size).all()
-        return _json({"total": total, "page": page, "size": size, "objects": [_obj_row(o, sources) for o in rows]})
+        return _json({"total": total, "page": page, "size": size, "objects": [_obj_row(o, sources, of) for of in [_indices_of(rows)] for o in rows]})
 
     @expose("/api/objects/<int:oid>", methods=("GET",))
     @has_access_api
@@ -1346,14 +1346,14 @@ class KnowledgeView(BaseView):
         o = db.session.get(KObject, oid)
         if o is None or o.source_id not in sources:
             abort(404)
-        row = _obj_row(o, sources)
+        row = _obj_row(o, sources, _indices_of([o]))
         row.update(stats=o.stats or {}, synonyms=o.synonyms or [], backend_help=o.backend_help,
                    first_seen=o.first_seen, last_seen=o.last_seen, gone_at=o.gone_at)
         kids_kind = {"metric": "label", "index": "field"}.get(o.kind)
         if kids_kind:
             kids = (db.session.query(KObject).filter_by(source_id=o.source_id, kind=kids_kind, parent=o.name)
                     .order_by(KObject.name).limit(500).all())
-            row["children"] = [_obj_row(k, sources) for k in kids]
+            row["children"] = [_obj_row(k, sources, {(o.source_id, o.name): o.stats or {}}) for k in kids]
         if o.kind == "label":
             others = (db.session.query(KObject.parent).filter(KObject.source_id == o.source_id, KObject.kind == "label",
                                                               KObject.name == o.name, KObject.id != o.id,
@@ -1444,15 +1444,28 @@ class KnowledgeView(BaseView):
         return _json({"entries": entries, "docs": docs})
 
 
-def _obj_row(o: Any, sources: dict[int, Any]) -> dict:
+def _indices_of(some: Any) -> dict[tuple[int, str], dict]:
+    """What was learned of the indices of these fields: a field is described with its index (which date is the time of the records)."""
+    from superset import db
+
+    from supagent.models import KObject
+
+    names = {(o.source_id, o.parent) for o in some if o.kind == "field"}
+    return {(s, n): st or {} for s, n, st in db.session.query(KObject.source_id, KObject.name, KObject.stats).filter(
+        KObject.kind == "index", KObject.name.in_({n for _s, n in names}))} if names else {}
+
+
+def _obj_row(o: Any, sources: dict[int, Any], indices: dict[tuple[int, str], dict] | None = None) -> dict:
+    from supagent.knowledge import roles
     from supagent.knowledge.deactivate import DEACTIVATED
 
     st = o.stats or {}
+    its = roles.role(o.name, o.data_type, st, (indices or {}).get((o.source_id, o.parent)), str(o.unit or "")) if o.kind == "field" else None
     src = sources.get(o.source_id)
     return {"id": o.id, "kind": o.kind, "parent": o.parent or None, "name": o.name, "database": src.database_name
             if src else None, "source_id": o.source_id, "data_type": o.data_type, "metric_type": o.metric_type,
             "unit": o.unit, "description": o.description, "description_source": o.description_source,
-            "verified": bool(o.verified), "category": o.category,
+            "verified": bool(o.verified), "category": o.category, "holds": its.text if its is not None else "",
             "gone": o.gone_at is not None and o.gone_at != DEACTIVATED, "deactivated": o.gone_at == DEACTIVATED,
             "series": st.get("series"), "cardinality": st.get("cardinality"), "docs": st.get("docs")}
 

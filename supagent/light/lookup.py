@@ -14,7 +14,7 @@ from dataclasses import dataclass, field
 from superset import db
 
 log = logging.getLogger(__name__)
-LABELS, INDICES, DAYS = 4, 4, 7
+LABELS, INDICES, DAYS = 8, 8, 7
 
 
 @dataclass
@@ -27,20 +27,6 @@ class Found:
     held: dict[tuple[int, str], set[str]] = field(default_factory=dict)      # (source, label) -> the metrics that hold it; an empty set: it was asked, and none does
 
 
-def _ways(name: str) -> tuple[str, str]:
-    """(the name as the metrics may write it, in a pattern; the name alone). "srv-3" is srv-3.example.com too, and "srv-3.example.com" is srv-3 where nobody writes the domain; never
-    srv-3 of another domain."""
-    from supagent.light.entities import DOMAIN, PORT
-
-    name = PORT.sub("", name.strip())
-    m = DOMAIN.match(name.lower())
-    short = name[:len(m.group(1))] if m and re.search(r"\d|-", m.group(1)) else ""
-
-    def quoted(x: str) -> str:
-        return re.escape(x).replace("\\", "\\\\").replace('"', '\\"')
-    return (f"(?i:{quoted(name)}|{quoted(short)})(:[0-9]+)?" if short else f"(?i:{quoted(name)})([.].*)?(:[0-9]+)?"), short
-
-
 def _one_way(written: set[str]) -> str:
     """How the metrics write it. (0.20.1) A server has a port for each of its exporters (srv-3:9100, srv-3:3000): its name without any, else its CPU is asked with the port of another one."""
     from supagent.light.entities import PORT
@@ -49,7 +35,13 @@ def _one_way(written: set[str]) -> str:
 
 
 def _places(sources: set[int]) -> list[tuple[str, int, str, str]]:
-    """Where the servers and the other things with long lists are held: (how, source, name, index), the labels first."""
+    """The places that are asked, the labels first."""
+    every = _all_places(sources)
+    return [p for p in every if p[0] == "label"][:LABELS] + [p for p in every if p[0] == "field"][:INDICES]
+
+
+def _all_places(sources: set[int]) -> list[tuple[str, int, str, str]]:
+    """Where the servers and the other things with long lists are held: (how, source, name, index), the best first."""
     from supagent.light import entities as E
     from supagent.light.evidence import weak
 
@@ -59,14 +51,14 @@ def _places(sources: set[int]) -> list[tuple[str, int, str, str]]:
         for h in k.holders:
             if h.source in sources and (servers or h.cut) and not h.role:
                 out[(h.how, h.source, h.name, h.parent)] = (not servers) + 2 * weak(h)
-    ranked = sorted(out, key=lambda p: (out[p], p[3], p[2]))
-    return [p for p in ranked if p[0] == "label"][:LABELS] + [p for p in ranked if p[0] == "field"][:INDICES]
+    return sorted(out, key=lambda p: (out[p], p[3], p[2]))
 
 
 def _ask(place: tuple[str, int, str, str], name: str, moment: dt.datetime) -> tuple[str, list[str], str]:
     """(the name as written there or "", the metrics that hold it, what is said of it)."""
     from superset.models.core import Database
 
+    from supagent.light import hosts
     from supagent.light.measures import _ident, _text
     from supagent.models import KObject, Source
     from supagent.security import can_use_database
@@ -81,8 +73,7 @@ def _ask(place: tuple[str, int, str, str], name: str, moment: dt.datetime) -> tu
         conn = _promagg_connection(database)
         db.session.commit()
         try:
-            rx, _short = _ways(name)
-            got = [s for s in conn.client.query(f'count by (__name__, {own}) ({{{own}=~"{rx}"}})', conn.zone.utc_ms(moment)) if s.labels.get(own)]
+            got = [s for s in conn.client.query(f"count by (__name__, {own}) ({{{hosts.matcher(own, [name])}}})", conn.zone.utc_ms(moment)) if s.labels.get(own)]
         finally:
             conn.close()
         metrics = sorted({s.labels.get("__name__") or "" for s in got} - {""})
@@ -90,11 +81,10 @@ def _ask(place: tuple[str, int, str, str], name: str, moment: dt.datetime) -> tu
     head = db.session.query(KObject.stats).filter_by(source_id=sid, kind="index", name=parent).first()
     t = ((head[0] if head else None) or {}).get("time_field")
     since = f"{_ident(t)} >= '{moment - dt.timedelta(days=DAYS):%Y-%m-%d %H:%M:%S}' AND " if t else ""
-    written = ", ".join(_text(x) for n in (name, _ways(name)[1]) if n for x in dict.fromkeys((n, n.lower(), n.upper())))
-    _c, rows, _more = _run(database, f"SELECT {_ident(own)}, COUNT(*) AS v FROM {_ident(parent)} WHERE {since}{_ident(own)} IN ({written}) "
-                                     f"GROUP BY {_ident(own)} ORDER BY v DESC", 3, extract=False)
+    held = hosts.condition(_ident(own), [name]) if hosts.is_server(own) else f"{_ident(own)} IN ({', '.join(_text(x) for x in dict.fromkeys((name, name.lower(), name.upper())))})"
+    _c, rows, _more = _run(database, f"SELECT {_ident(own)}, COUNT(*) AS v FROM {_ident(parent)} WHERE {since}{held} GROUP BY {_ident(own)} ORDER BY v DESC", 20, extract=False)
     rows = [(str(a), float(b)) for a, b in rows if a not in (None, "")]
-    return (rows[0][0], [], f"{int(rows[0][1]):,} records of {parent} in {DAYS} days (field {own})") if rows else ("", [], "")
+    return (_one_way({a for a, _n in rows}), [], f"{int(sum(n for _a, n in rows)):,} records of {parent} in {DAYS} days (field {own})") if rows else ("", [], "")
 
 
 _KEPT: dict[tuple[str, str, tuple[int, ...]], tuple[float, Found]] = {}
@@ -161,4 +151,6 @@ def _find(name: str, username: str, sources: set[int], seconds: float) -> Found:
             out.where.setdefault(place[2].lower(), hit[0])
             out.said += [hit[2]] if hit[2] not in out.said else []      # (two databases on the same metrics)
             out.metrics += [m for m in hit[1] if m not in out.metrics]
+    labels = sum(p[0] == "label" for p in places)
+    out.whole = out.whole and (labels < LABELS and len(places) - labels < INDICES or len(places) >= len(_all_places(sources)))      # (0.21.0) (some were not asked: "nothing names it" would be too much to say)
     return out

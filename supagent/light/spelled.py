@@ -100,8 +100,54 @@ def _subject(word: str) -> str | None:
     return next(iter(near)) + "s" * (word[-1] == "s") if len(near) == 1 else None
 
 
+_AND = re.compile(r"(?:,|\b(?:and|or|et|ou))\s+$")
+_BEFORE_A_NAME = re.compile(r"(?:^|\b(?:of|for|on|in|from|is|did|does|versus|vs|app|application|team|desk|pour|de|du|sur|chez|dans|appli|equipe)\s+|\bd['\u2019])$")
+
+
+def _name(low: str, before: str, after: str) -> str | None:
+    """(0.22.0) "Failed jobs of orchd": the application ORCHID. The failures of every application were given, and nothing said that nobody here has this name. Only where a name stands, or beside
+    what the data are about ("orien jobs"), and never a word of the two languages."""
+    from supagent.light import finder
+
+    ix = finder.index()
+    if len(low) < 4 or not ix.things or stem(low) in finder.ASKING | finder.EVERYDAY or low in finder.STOP or low in ENGLISH or low in FRENCH:
+        return None
+    first = not before.strip() and bool({stem(x) for x in re.findall(r"[a-z]{3,}", norm((after.split() or [""])[0]))} & ix.subjects)      # ("orchd jobs")
+    listed = _AND.search(norm(before)) is not None and any(w in some for some in ix.things.values() for w in re.findall(r"[a-z]{3,}", norm(before)))      # ("tulips and orchd")
+    if not (_BEFORE_A_NAME.search(norm(before)) and before.strip() or first or listed):
+        return None
+    found = ix.misspelt(low)
+    return next((p[4] for p in ix.values.get(found, ())), found) if found else None
+
+
 _SHORT = ((re.compile(r"(?<![\w./-])avg\b\.?(?![\w./-]|\s*(?:(?:by|without)\b[^?]*)?\()", re.I), ("average", "moyenne")),
           (re.compile(r"(?<![\w./-])nbr?\b\.?(?:\s+(?:of|de)\b|\s+d['\u2019])?(?=\s*\w)", re.I), ("number of", "nombre de")), (re.compile(r"(?<![\w./-])pct\b", re.I), ("percent", "pourcentage")))
+
+
+_IT_FAILED = re.compile(r"\b(?:(?:tout\s+)?en\s+(?:rouge|carafe|rade)|(?:dans|au)\s+(?:le\s+)?rouge|dans\s+les\s+choux|(?:(?:is|are|was|were)\s+)?(?:all\s+)?in\s+the\s+red|(?:went|gone|goes|is|are|turned)\s+(?:red|kaput|belly[- ]up)|(?:blew|blown)\s+up|borked|conked\s+out)\b", re.I)
+
+
+_WHOSE_USE = re.compile(r"\b(?P<what>[a-z\u00e0-\u00ff]{2,})\s+(?P<used>used|consumed|utilis[e\u00e9]e?s?|consomm[e\u00e9]e?s?)\s+(?P<by>by|par)\s+(?:(?:all\s+)?(?:the|our)|(?:tous\s+|toutes\s+)?(?:les|nos))\s+(?P<noun>[a-z\u00e0-\u00ff]{3,}s)\b", re.I)
+
+
+def _whose(q: str, french: bool) -> str:
+    """(0.22.0) "The memory used by the jobs" is the memory of the jobs, no line for each job: read as a split, it was the memory of the servers. Where a field of the jobs says it (MEMORY_USED_BYTES)."""
+    from supagent.light import finder
+
+    m = _WHOSE_USE.search(q)
+    if m is None or not finder.index().has_field([finder.stem(w) for w in finder.name_tokens(f"{norm(m.group('what'))} used")], finder.stem(norm(m.group("noun")))):
+        return q
+    return f"{q[:m.start('by')]}{'des' if french else 'of the'} {q[m.start('noun'):]}"
+
+
+def in_plain_words(q: str, french: bool) -> str:
+    """(0.22.0) "Orchid en rouge", "orchid is in the red": failed. Not when the data have a colour of this name (the state of a cluster: green, yellow, red)."""
+    from supagent.light import finder
+
+    q = _whose(q, french)
+    if not _IT_FAILED.search(q) or any(w in finder.index().values for w in ("red", "rouge")):
+        return q
+    return _IT_FAILED.sub("en \u00e9chec" if french else "failed", q)
 
 
 def whole(text: str, french: bool = False) -> str:
@@ -118,14 +164,20 @@ def read(question: str) -> tuple[str, dict[str, str]]:
     said: dict[str, str] = {}
     french = say.is_french(question)
     mine, other = (FRENCH, ENGLISH) if french else (ENGLISH, FRENCH)
-    question = whole(question, french)
+    question = whole(in_plain_words(question, french), french)
 
     def one(m: re.Match[str]) -> str:
         typed = m.group(0)
         low = norm(typed)
+        if typed.isupper() and len(low) >= 4 and not question.isupper() and low not in WORDS and not _of_the_data(low) and (name := _name(low, question[:m.start()], question[m.end():])):
+            said[typed] = name                                 # (ORCHD: the application ORCHID)
+            return name
         if len(low) < 4 or typed[1:] != typed[1:].lower() or low in WORDS or low in mine or (m.start() and typed[:1].isupper()) or question[:m.start()].rstrip().endswith("="):
             return typed
         word = meant(low) or _subject(low)
+        if word is None and not _of_the_data(low) and (name := _name(low, question[:m.start()], question[m.end():])):
+            said[typed] = name
+            return name
         if word is None or low in other and sorted(low) != sorted(word) or _of_the_data(low):      # ("heir", in French: two letters of "hier" in the other order)
             return typed
         said[typed] = word

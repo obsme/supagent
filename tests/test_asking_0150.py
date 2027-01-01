@@ -370,7 +370,7 @@ def test_two_with_the_same_figure_are_both_first(ctx):
 
     w = Window(NOW - DAY, NOW, "last 24 hours")
     r = Reading(system="field", board="", board_title="lab", title="documents in runs by CAUSE", lines=[Line("DATA", value=3.0), Line("MEMORY", value=3.0), Line("INFRA", value=2.0)])
-    assert say.asked([r], w, False).startswith("**DATA**, **MEMORY** have the highest value: **3** each.") and "sont en tête pour la valeur: **3** chacun." in say.asked([r], w, True)
+    assert say.asked([r], w, False).startswith("**DATA**, **MEMORY** have the highest value: **3** each.") and "sont en tête (la valeur): **3** chacun." in say.asked([r], w, True)
     r.lines += [Line(f"C{i}", value=3.0) for i in range(3)]
     assert "and 2 more have the highest value" in say.asked([r], w, False)
 

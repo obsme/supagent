@@ -32,7 +32,7 @@ from typing import Any, Callable, Iterable, Iterator
 from superset import db
 
 from supagent.common import let_go
-from supagent.light import setting
+from supagent.light import hosts, setting
 from supagent.light.cards import RANGE, RANGE_S
 from supagent.light.window import Window
 
@@ -91,6 +91,8 @@ class Reading:
     cut: int = 0                       # of them, those not even compared (SERIES)
     lowest: bool = False               # a panel of the lowest ones (the 5 disks with the least room): the smallest first
     until: str = ""                    # its data ends then (before the end of the period)
+    in_all: bool = False                                       # (0.22.0) nobody asked for its lines: their total is said too
+    moved: str = ""                                            # (0.22.0) "from|to": the default period, moved back to the last records of this source
     level: bool = False                # value: an average of a level (a CPU), not a count of the period
     most: str = ""                     # (0.19.0) "max", "min": of a level, its highest or its lowest moment of the period ("above 90% yesterday"), not its average
     compared: bool = False
@@ -102,8 +104,12 @@ class Reading:
     open: bool = False                 # the period holds today, whose day is not over: not compared with whole days
     note: str = ""                     # what the reader of its values must know (a filter it cannot have)
     unheld: list[str] = field(default_factory=list)            # (0.19.0) the names of the question that it cannot be limited to
+    dated: str = ""                    # (0.22.0) the date field that says when, when it is not the plain timestamp: created_on
     undated: bool = False              # (0.19.1) its records have no date (a list of applications): read as they are now, no usual
     in_names: list[str] = field(default_factory=list)          # (0.19.1) those it was limited to by the names of its servers
+    servers: list[str] = field(default_factory=list)
+    limits: list[list[Any]] | None = None                      # (0.21.0) the conditions that were applied to it: [name, "=", values]; None: not known (a panel)
+    on_its: list[tuple[str, int, str]] = field(default_factory=list)      # (0.21.0) those it was limited to by the servers that the map gives them: (SHOP, 14, where this was read)
     seconds: float = 0.0
     partial: bool = False              # cut by the time limit (or a server too busy): shown, never kept for the next question
     every: dict[str, float] = field(default_factory=dict)      # (0.18.0) all the values read, by name: two figures are put side by side with them
@@ -242,6 +248,8 @@ def said_by(name: str, french: bool = False) -> str:
         return "serveur" if french else "server"
     if name in _CALLED:
         return _CALLED[name][int(french)]
+    if name.count(".") and not name.startswith("@"):           # (0.22.0) ORCHID_STEPS_o.load_o.duration_d: "orchid steps load duration"
+        name = re.sub(r"_(?:[a-z]|dt)(?=\.|$)", "", name).replace(".", "_")
     name = _IN_UNIT.sub("", _TYPED.sub("", name))
     return " ".join(name.replace("_", " ").split()).lower() if name.isupper() or "_" in name else name
 
@@ -556,10 +564,26 @@ def _chart_body(slc: Any, ds: Any, w: Window, where: dict[str, str], tc: str | N
     if not q["columns"]:
         q.pop("series_columns")
     cols = {c.column_name.lower(): c.column_name for c in ds.columns or []}
+    own = {c.column_name for c in ds.columns or [] if not getattr(c, "expression", None)}
     for f, v in where.items():
-        if f in cols:
+        if f in cols and cols[f] in own and hosts.is_server(f):      # (0.21.0) srv-3 is srv-3.example.com:9100 in this table
+            said = hosts.condition(_as_column(ds, cols[f]), [v], ilike=_has_ilike(ds))
+            extras = q["extras"] = dict(q.get("extras") or {})
+            extras["where"] = f"({extras['where']}) AND {said}" if extras.get("where") else said
+        elif f in cols:
             q["filters"].append({"col": cols[f], "op": "==", "val": v})
     return body, tc, dims, metrics
+
+
+def _has_ilike(ds: Any) -> bool:
+    return str(getattr(getattr(ds, "database", None), "backend", "") or "") in ("osagg", "promagg", "postgresql", "clickhouse", "clickhousedb", "duckdb", "snowflake", "trino")
+
+
+def _as_column(ds: Any, name: str) -> str:
+    try:
+        return str(ds.database.get_dialect().identifier_preparer.quote_identifier(name))
+    except Exception:  # pylint: disable=broad-except   (a source without a dialect: the standard quotes)
+        return '"' + name.replace('"', '""') + '"'
 
 
 def _rows_and_sql(body: dict[str, Any]) -> tuple[list[dict[str, Any]], str]:
@@ -860,6 +884,7 @@ def _fit(r: Reading, w: Window, last: dt.datetime) -> Window:
     r.until = f"{last:%Y-%m-%d %H:%M}"
     end = last + dt.timedelta(seconds=1)
     if not w.named:
+        r.moved = f"{w.ending(end).start:%d/%m %H:%M}|{end:%d/%m %H:%M}"      # (0.22.0) (always said: 57 minutes are one record more or less than in the period that is written)
         return w.ending(end)
     return Window(w.start, end, w.label, w.named)
 
@@ -1318,8 +1343,8 @@ def read_osd(card: Any, shared: Shared, usual: bool = True) -> Reading:
         else:                                              # an index not learned: the names a field may have
             tries = [([f, f.upper(), f.capitalize()], v) for f, v in shared.where.items()]
         spec = {**spec, "filter": list(spec.get("filter") or []) + [
-            {"multi_match": {"query": v, "type": "phrase", "lenient": True, "fields": [x + end for x in some for end in ("", ".keyword")]}}
-            for some, v in tries]}
+            hosts.query(at, v) if hosts.is_server(some[0]) else {"multi_match": {"query": v, "type": "phrase", "lenient": True, "fields": at}}
+            for some, v in tries for at in [[x + end for x in some for end in ("", ".keyword")]]]}
     database = db.session.get(Database, did)
     conn = _connection(database, extract=False)
     db.session.commit()
@@ -1710,13 +1735,16 @@ def _keep(key: tuple, r: Reading) -> None:
     cache = _shared_cache()
     if cache is not None:
         try:
-            cache.set(_name(key), json.dumps([time.time(), asdict(r)]), timeout=KEEP_SECONDS)
+            cache.set(_name(key), json.dumps([time.time(), asdict(r)], default=dt.datetime.isoformat), timeout=KEEP_SECONDS)
         except Exception as ex:  # pylint: disable=broad-except
             log.info("supagent: a reading was not put in the cache: %s", _short(ex))
 
 
 def from_dict(d: dict[str, Any]) -> Reading:
-    return Reading(**{**d, "lines": [Line(**x) for x in d.get("lines") or []]})
+    """What was kept as JSON. (0.22.0) The period of a panel whose data have a day and no hour holds dates: such a reading was never kept for the other processes."""
+    def period(x: Any) -> Any:
+        return Window(**{**x, **{k: dt.datetime.fromisoformat(x[k]) for k in ("start", "end")}}) if isinstance(x, dict) else x
+    return Reading(**{**d, "lines": [Line(**x) for x in d.get("lines") or []], "whole": period(d.get("whole")), "window": period(d.get("window"))})
 
 
 class _Plain:

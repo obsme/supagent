@@ -24,6 +24,8 @@ class Way:
     each: str = ""                                            # the label of its parts: a server has several disks
     total: bool = False                                       # (0.19.0) a number of things that happened in the period, not a level
     any: bool = False                                         # one of its metrics is enough (each kind of database has its own)
+    title: str = ""                                           # (0.21.0) what it is called when it is not quite the figure of the others: the load over one minute
+    fr: str = ""
 
     @property
     def metrics(self) -> list[str]:
@@ -87,7 +89,8 @@ RESOURCES: dict[str, Resource] = {
         Way("sum$per (rate(container_network_transmit_bytes_total{+}[__STEP__]))", "binBps"))),
     "network": Resource("Network", "Réseau", _stems("network reseau bandwidth traffic trafic"), (), parts=("network in", "network out")),
     "load": Resource("Load (5 minutes)", "Charge (5 minutes)", _stems("load charge"), (
-        Way("avg$per (node_load5{+})", ""), Way("avg$per (system_load5{+})", ""), Way("avg$per (system_load_average_1m{+})", ""))),
+        Way("avg$per (node_load5{+})", ""), Way("avg$per (system_load5{+})", ""), Way("avg$per (system_load_average_1m{+})", "", title="Load (1 minute)", fr="Charge (1 minute)"),
+        Way("avg$per (node_load1{+})", "", title="Load (1 minute)", fr="Charge (1 minute)"), Way("avg$per (node_load15{+})", "", title="Load (15 minutes)", fr="Charge (15 minutes)"))),
     # (0.19.0) what the public exporters give and nobody drew: each one is there when its metrics are
     "cores": Resource("CPU cores", "C\u0153urs de processeur", _stems("core cores coeur coeurs"), (
         Way('count$per (node_cpu_seconds_total{+mode="idle"})', ""), Way('count$per (windows_cpu_time_total{+mode="idle"})', ""), Way("sum$per (machine_cpu_cores{+})", "")), over=("cpu",), along=_stems("number nombre")),
@@ -248,7 +251,7 @@ def about(words: Iterable[str], thing: bool, rest: Iterable[str] = ()) -> tuple[
     rest = set(rest)
     if rest and rest & _subjects() and (got := _asked({*words, *rest}, thing)) is not None:
         return got
-    return _asked({w for w in words if w not in rest}, thing)
+    return _asked({w for w in words if w not in rest}, thing, bool((rest | set(words)) & _SERVERS))
 
 
 @functools.lru_cache(maxsize=1)
@@ -270,22 +273,28 @@ _SERVERS = _stems("server servers serveur serveurs host hosts hote hotes machine
 _ALIVE = _stems("up online alive reachable debout joignable joignables")
 
 
+THE_SERVERS = _SERVERS
+ANSWERS = _ALIVE | _SERVERS                                  # words that ask of a server only whether it answers
+
+
 def of_a_server(words: Iterable[str]) -> bool:
     """"full", "too busy", and no figure is named: the disks and the CPU are meant of a server only."""
     mine = set(words)
     return bool(mine & (_FULL | _BUSY)) and not mine & _SERVERS and not any(r.words & mine for r in RESOURCES.values())
 
 
-def _asked(mine: set[str], thing: bool) -> tuple[list[str], bool] | None:
+def _asked(mine: set[str], thing: bool, servers: bool = False) -> tuple[list[str], bool] | None:
+    """`servers`: the question says "server", whatever it splits by (0.21.0: "are the servers of SHOP up?", "which server is the busiest?"; the busiest queue is another question)."""
+    servers = servers or bool(mine & _SERVERS)
     thing = thing or bool(mine & _SERVERS)                      # ("the load of the servers")
     titled = [k for k, t in _titles() if t <= mine | _AROUND and t & mine - _AROUND and not mine - t - _AROUND]      # (0.19.0) the title of a figure, as an answer writes it
     if len(set(titled)) == 1 and len(mine - _AROUND) > 1:
         return list(RESOURCES[titled[0]].parts or titled[:1]), bool(_FREE & mine)
     got = [k for k, r in RESOURCES.items() if r.words & mine and (not r.needs or r.needs & mine)]
     got = [k for k in got if not any(k in RESOURCES[x].over for x in got)]
-    if not got and mine & _SERVERS and mine & _ALIVE and mine - _SERVERS <= _ALIVE | _AROUND:      # (0.19.1) "are all the servers up?": the same question as "is one down?"
+    if not got and servers and mine & _ALIVE and mine - _SERVERS <= _ALIVE | _AROUND:      # (0.19.1) "are all the servers up?": the same question as "is one down?"
         return ["down"], False
-    if not got and thing and mine & _BUSY and mine <= _AROUND:      # (0.19.1) "is srv-b too busy?", "are the servers overloaded?": their CPU and their memory
+    if not got and thing and (mine & _BUSY or servers and stem("busiest") in mine) and mine <= _AROUND:      # (0.19.1) "is srv-b too busy?", "are the servers overloaded?": their CPU and their memory
         return ["cpu", "memory"], False
     if not got and thing and mine & _FULL and mine <= _AROUND:      # ("is srv-b full?": its disks and its memory)
         return ["disk", "memory"], False
@@ -294,7 +303,7 @@ def _asked(mine: set[str], thing: bool) -> tuple[list[str], bool] | None:
     fit = frozenset(_AROUND).union(*(RESOURCES[k].words | RESOURCES[k].needs | RESOURCES[k].along for k in got)) if got else _AROUND
     if not got or mine - fit or (not thing and set(got) <= _ALONE):
         return None
-    return list(dict.fromkeys(p for k in got[:3] for p in RESOURCES[k].parts or (k,))), bool(_FREE & mine)
+    return list(dict.fromkeys(p for k in got[:6] for p in RESOURCES[k].parts or (k,))), bool(_FREE & mine)
 
 
 def of_named(words: Iterable[str], where: dict[str, str]) -> tuple[list[str], bool]:
@@ -325,20 +334,23 @@ def find(keys: Iterable[str], where: dict[str, str], sources: set[int], first: I
     asked = Asked(where) if where else None
     if asked is not None:
         asked.learn({n for _s, n in ids})
-    turn, have = {s: n for n, s in enumerate(first)}, holding(names, where) if where else {}
-    mine = sorted({s for s, _n in ids}, key=lambda s: (turn.get(s, 99), s))
+    from supagent.light import finder
+
+    turn, have = set(first), holding(names, where) if where else {}
+    turn |= {p[1] for v in where.values() for w in finder.index().writings(v) for p in finder.index().values.get(w, ()) if p[0] == "label"}      # (0.21.0) known to have it, before one that may (its list was cut)
+    mine = sorted({s for s, _n in ids}, key=lambda s: (s not in turn, s))      # (0.21.0) (of two databases that hold it, always the same one)
     out, theirs = [], []
     for k in keys:
         fit = []                                               # (does this source have this server, the source, the way, its main metric)
         for n, way in enumerate(RESOURCES[k].ways):
             for source in mine:
-                if not (any if way.any else all)((source, m) in ids for m in way.metrics):
-                    continue
+                if not (any if way.any else all)((source, m) in ids for m in way.metrics) or way.title and any(not w.title and all((source, m) in ids for m in w.metrics) for w in RESOURCES[k].ways):
+                    continue                                   # (the load over one minute, where the one over five is not measured)
                 main = next(m for m in way.metrics if (source, m) in ids)
                 has = asked.labels.get(main) if asked is not None else None      # (none learned yet: they are read when it is asked)
                 if not has or all(asked.label(has, x)[0] for x in where):
                     fit.append((any(source in have.get(m, ()) for m in way.metrics), source, n, main))
-        best = next((x for x in fit if x[0]), None if held or not fit else fit[0])      # (a Windows server is not in the metrics of the Linux ones, nor in the first Prometheus)
+        best = next((x for x in fit if x[0] and x[1] in turn), None) or next((x for x in fit if x[0]), None) or (None if held or not fit else next((x for x in fit if x[1] in turn), fit[0]))      # (a Windows server is not in the metrics of the Linux ones, nor in the first Prometheus)
         if best is not None:
             ident = ids[(best[1], best[3])]
             out.append((ident, k, best[2]))
@@ -466,6 +478,15 @@ def all_metrics() -> frozenset[str]:
     return frozenset(m for r in RESOURCES.values() for w in r.ways for m in w.metrics)
 
 
+def without_titles(q: str) -> str:
+    """The question without the names of the figures here that have a "by" or a "par" of their own: it splits nothing."""
+    for r in RESOURCES.values():
+        for title in (r.title, r.fr):
+            if re.search(r"\b(?:by|per|par)\b", title, re.I) and title.lower() in q.lower():
+                q = re.sub(re.escape(title), " ", q, flags=re.I)
+    return q
+
+
 def of_metric(name: str) -> Resource | None:
     """The figure that everybody reads from this metric: "Disk usage" for node_filesystem_avail_bytes."""
     return next((r for r in RESOURCES.values() for w in r.ways[:3] if name in w.metrics), None)
@@ -482,7 +503,40 @@ def measure(ident: int, key: str, way: int, by: list[str], free: bool, french: b
     r = RESOURCES[key]
     free = free and bool(r.free[0]) and r.ways[way].unit == "percentunit"
     return ident, by, {"agg": "resource", "resource": key, "way": way, "free": free, "only": [], "part": [], **({"lowest": True} if free or r.lowest else {}), **({"limit": list(r.limit)} if r.limit else {}),
-                       **({"whole": True} if r.whole else {}), "title": (r.free if free else (r.title, r.fr))[int(french)]}
+                       **({"whole": True} if r.whole else {}), "title": (r.free if free else (r.ways[way].title or r.title, r.ways[way].fr or r.fr))[int(french)]}
+
+
+_PATH = re.compile(r"(?<![\w.:/<~-])(/[\w.-]+(?:/[\w.-]+)*)/?(?=$|[\s,;?!)])")
+_ROOT = re.compile(r"\b(?:disks?|disques?|filesystems?|fs|partitions?|mount(?:point)?s?|volumes?|space|espace|root|racine)\s+(/)(?=$|\s*[?!,;)]|\s+(?:on|of|for|in|at|sur|de|du|pour|usage)\b)|^\W*(?:and|et|now|then|puis)\s+(?:(?:on|for|sur|pour)\s+)?(/)(?=$|\s|[?!])", re.I)
+_DRIVE = re.compile(r"(?<![\w/])([A-Za-z]:)(?=$|[\s,;?!)\\])")
+
+
+def path_said(q: str, key: str, way: int) -> list[Any] | None:
+    """(0.21.0) The condition of a disk that is named, "/data", "/" or "D:", on the label that has the disks of this figure."""
+    label = RESOURCES[key].ways[way].each
+    m = (_PATH.search(q) or _ROOT.search(q)) if label in ("mountpoint", "path") else _DRIVE.search(q) if label == "volume" else None
+    return [label, "=", [m.group(m.lastindex).upper() if label == "volume" else m.group(m.lastindex)]] if m is not None else None
+
+
+_ONLY_A_DISK = re.compile(r"^\W*(?:(?:and|et|now|then|puis|also|aussi|what about|how about|on|for|of|sur|pour|de|du|the|le|la)\s+)*@(?:\s+(?:on|of|for|sur|de|pour)\s+(?:(?:the|le)\s+)?(?:(?:server|host|serveur|machine)\s+)?[\w.:*-]+)?"
+                          r"(?:\s+(?:now|right now|today|yesterday|last (?:night|week|month|hour)|this (?:week|month|morning)|maintenant|aujourd.hui|hier|cette semaine|la semaine derni.re))?\s*[?!.]*$", re.I)
+
+
+def and_its_disk(q: str, last: dict[str, Any]) -> str:
+    """"And /data?" after the CPU of srv-3: the disk /data of srv-3, "and disk /data?". "": the figure before is of disks already, or the question has a subject of its own
+    ("failed requests on /api/orders?")."""
+    before = [m[2] for m in last.get("measures") or [] if isinstance(m[2], dict) and m[2].get("resource")]
+    m = _PATH.search(q) or _DRIVE.search(q)
+    if not before or m is None or not _ONLY_A_DISK.match(f"{q[:m.start(1)]}@{q[m.end(1):]}") or any(RESOURCES[h["resource"]].ways[int(h["way"])].each in ("mountpoint", "volume") for h in before):
+        return ""
+    return f"{q[:m.start(1)]}disk {q[m.start(1):]}"
+
+
+def on_the_disk(q: str, how: dict[str, Any]) -> dict[str, Any]:
+    """This figure of a server, of the disk that the question names: "disk / on srv-3", then "and /data?", which takes its place."""
+    if not isinstance(how, dict) or not how.get("resource") or (path := path_said(q, how["resource"], int(how["way"]))) is None:
+        return how
+    return {**how, "only": [*(c for c in how.get("only") or [] if c[0] != path[0]), path]}
 
 
 def written(how: dict[str, Any], conditions: list[str], split: list[str], alone: bool) -> tuple[str, str, list[str]]:

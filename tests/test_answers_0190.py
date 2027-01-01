@@ -495,7 +495,7 @@ def test_the_kinds_of_databases_are_enough_one_by_one(monkeypatch):
 @pytest.mark.parametrize("what, french, lowest, counted, many, said_", [
     ("failed jobs", False, False, True, False, "**A** has the most failed jobs"), ("longest queue", False, False, False, False, "**A** has the longest queue"), ("longest queue", False, False, False, True, "**A** have the longest queue"),
     ("\u00e9checs", True, False, True, False, "**A** a le plus d\u2019\u00e9checs"), ("commandes", True, False, True, False, "**A** a le plus de commandes"), ("exp\u00e9ditions", True, True, True, True, "**A** ont le moins d\u2019exp\u00e9ditions"),
-    ("CPU", True, False, False, False, "**A** est en t\u00eate pour CPU"), ("", False, False, False, False, "**A** has the highest value")])
+    ("CPU", True, False, False, False, "**A** est en t\u00eate (CPU)"), ("", False, False, False, False, "**A** has the highest value")])
 def test_who_comes_first_is_said_as_a_person_says_it(what, french, lowest, counted, many, said_):
     from supagent.light import say
 

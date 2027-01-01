@@ -19,7 +19,8 @@ FRENCH = re.compile(r"[àâçéèêëîïôûùœ]|\b(?:le|la|les|des|du|est|son
                     r"que|qui|quoi|sais|peux|aux|par|pas|ont|entre|montre|donne|moi|etat|bonjour|salut|merci|tableaux?|pourquoi|comment|hier|jour|semaine|cette|ce|aujourd'?hui|"
                     r"y a|il y|des|mes|nos|rapport|fais|envoie|analyser|analysez|"
                     r"ces|cet|leurs?|sans|sauf|seulement|plus|moins|au|en|tous|toute?s?|maintenant|encore|mois|ann[e\u00e9]e|trimestre|jours|semaines|moyen(?:ne)?s?|"
-                    r"depuis|matin|soir|nuit|derni[eè]re?s?|heures?|lundi|mardi|mercredi|jeudi|vendredi|samedi|dimanche|panne|souci|probl[eè]me)\b", re.I)
+                    r"depuis|matin|soir|nuit|derni[eè]re?s?|heures?|lundi|mardi|mercredi|jeudi|vendredi|samedi|dimanche|panne|souci|probl[eè]me|"
+                    r"ouverte?s|ferm[eé]e?s?|[eé]chou[eé]e?s?|termin[eé]e?s?|bloqu[eé]e?s?|r[eé]solue?s?|serveurs?|erreurs?|transferts?|t[aâ]ches?|traitements?|fichiers?|m[eé]moire|disques?|moyenne)\b", re.I)
 ENGLISH = re.compile(r"\b(?:the|is|are|what|which|how|many|much|show|give|me|for|with|and|any|why|when|yesterday|today|last|of|"
                      r"dashboards?|please|does|did|do|was|were|every|send|tell|hi|hello|thanks|"
                      r"by|this|that|these|those|month|year|quarter|days?|than|between|from|only|without|except|average|highest|lowest|most|least|worst|now|still|should|you|who|where|"
@@ -28,6 +29,8 @@ ENGLISH = re.compile(r"\b(?:the|is|are|what|which|how|many|much|show|give|me|for
 TEXTS: dict[str, tuple[str, str]] = {
     "help": ("I read your metrics, your indices and your dashboards, and tell you what is unusual. Ask me for example:",
              "Je lis vos métriques, vos index et vos tableaux de bord, et je dis ce qui est inhabituel. Par exemple :"),
+    "no_up": ("No `up` metric is known for it: this is what is measured there.", "Aucune m\u00e9trique `up` n\u2019est connue pour lui : voici ce qui y est mesur\u00e9."),
+    "of_which": ("**{what}: which figure do you want?** For example:", "**{what} : quel chiffre voulez-vous ?** Par exemple :"),
     "which_figure": ("**\u201c{what}\u201d: of what?** Say the figure and the thing, a few words are enough. For example:", "**\u00ab {what} \u00bb : de quoi ?** Dites le chiffre et la chose, quelques mots suffisent. Par exemple :"),
     "thanks": ("You're welcome.", "Avec plaisir."),
     "boards": ("{n} dashboards you can ask about:", "{n} tableaux de bord que vous pouvez interroger :"),
@@ -41,10 +44,21 @@ TEXTS: dict[str, tuple[str, str]] = {
     "still_nothing": ("This is still about **{what}**, and I found nothing of it here: there is nothing to look at more closely.", "Il s'agit toujours de **{what}**, et je n'en ai rien trouvé ici : il n'y a rien à regarder de plus près."),
     "which_word": ("I do not know **\u201c{what}\u201d** here. What do you mean?", "Je ne connais pas **\u00ab {what} \u00bb** ici. Que voulez-vous dire ?"),
     "in_short": ("**{name}** is the beginning or a part of {n} names here. Which one do you mean?", "**{name}** est le d\u00e9but ou une partie de {n} noms ici. Lequel voulez-vous dire ?"),
+    "as_chart": ("Asked as the chart **{title}** asks: {index}{how}.", "Demand\u00e9 comme le graphique **{title}** : {index}{how}."),
+    "as_chart_by": (", by {by}", ", par {by}"),
+    "closed_index": ("**{name}** is an index of a database that you may not query in Superset.\n\nFor the administrator: give the role of this user the access to it.",
+                     "**{name}** est un index d\u2019une base que vous ne pouvez pas interroger dans Superset.\n\nPour l\u2019administrateur : donnez au r\u00f4le de cet utilisateur l\u2019acc\u00e8s \u00e0 cette base."),
     "no_state": ("**Nothing is \u201c{what}\u201d in {name}**: its {field} says {some}. Which one do you mean?", "**Rien n\u2019est \u00ab {what} \u00bb dans {name}** : son {field} dit {some}. Lequel voulez-vous dire ?"),
+    "which_source": ("**\u201c{what}\u201d** can be {n} things here. Which one do you mean?", "**\u00ab {what} \u00bb** peut \u00eatre {n} choses ici. Laquelle voulez-vous dire ?"),
+    "machines": ("**{name}** is {n} servers here. Which one?", "**{name}** : {n} serveurs portent ce nom ici. Lequel ?"),
     "or_say": ("Or say it in other words. I will remember it.", "Ou dites-le autrement. Je m'en souviendrai."),
     "read_word": ("**\u201c{what}\u201d** was read as **{name}**.", "**\u00ab {what} \u00bb** a \u00e9t\u00e9 lu comme **{name}**."),
     "teach_it": ("If one of your sources holds it, write where on the *Teach* page: it is known from then on.", "Si une de vos sources l'a, écrivez où dans la page *Teach* : ce sera su ensuite."),
+    "no_server_like": ("Nothing that I read has a name written as **`{what}`**. A star stands for anything: `srv-*`.", "Rien de ce que je lis n\u2019a un nom \u00e9crit comme **`{what}`**. Une \u00e9toile remplace n\u2019importe quoi : `srv-*`."),
+    "in_all": (" (**{n}** in all)", " (**{n}** en tout)"),
+    "by_what": ("What should I show by **{by}**?", "Que dois-je montrer par **{by}** ?"),
+    "too_many_like": ("**`{what}`** is {n} names, too many to ask one by one. With a star I ask all of them at once: `{stars}`?", "**`{what}`** correspond \u00e0 {n} noms, trop pour les demander un par un. Avec une \u00e9toile je les demande tous : `{stars}` ?"),
+    "unread_names": ("I cannot read **`{what}`** as names. I read `srv-*`, `srv-0[1-3]`, `srv-(a|b)`, `srv-\\d+` and `srv-1|srv-2`.", "Je ne sais pas lire **`{what}`** comme des noms. Je lis `srv-*`, `srv-0[1-3]`, `srv-(a|b)`, `srv-\\d+` et `srv-1|srv-2`."),
     "no_such": ("**No {kind} is named {name}.** Which one do you mean: {near}?", "**{name} : aucun nom de ce type ({kind}).** Lequel voulez-vous dire : {near} ?"),
     "passing": ("A record keeps the status {what} only for a while: it is not compared with the weeks before, whose records have left it.",
                 "Un enregistrement ne garde le statut {what} qu\u2019un temps : il n\u2019est pas compar\u00e9 aux semaines pr\u00e9c\u00e9dentes, dont les enregistrements l\u2019ont quitt\u00e9."),
@@ -63,17 +77,26 @@ TEXTS: dict[str, tuple[str, str]] = {
                     "choisir une fois dans les réglages de l'agent (Production dashboards)."),
     "some_normal": ("**{lost} figures could not be read**; nothing unusual on the {n} that could", "**{lost} chiffres n'ont pas pu être lus** ; rien d'inhabituel sur les {n} autres"),
     "all_normal": ("**All normal**: {n} figures read, none unusual", "**Tout est normal** : {n} chiffres lus, aucun inhabituel"),
+    "not_compared": ("not compared with the usual: its server was too slow for it", "non compar\u00e9 \u00e0 l\u2019habituel : son serveur \u00e9tait trop lent"),
+    "rest_normal": ("Only this could be read, and nothing in it is unusual", "Seul ceci a pu \u00eatre lu, et rien n\u2019y est inhabituel"),
     "one_normal": ("**Normal**: nothing unusual", "**Normal** : rien d'inhabituel"),
     "uncompared": ("Compared only in part, their history was not read in time: {what}.",
                    "Comparés en partie seulement, leur historique n'a pas été lu à temps : {what}."),
     "so_far": ("**Nothing unusual so far**", "**Rien d'inhabituel pour l'instant**"),
+    "on_its": ("**{who}**: the {n} it ran on in the last 30 days (by {where}), with all that runs on them.", "**{who}** : {n} o\u00f9 il a tourn\u00e9 ces 30 derniers jours (selon {where}), avec tout ce qui y tourne."),
     "in_names": ("**{who}**: the servers with this word in their name.", "**{who}** : les serveurs dont le nom contient ce mot."),
     "no_field": ("**Without {what}**: {name} has no field of this name.", "**Sans {what}** : {name} n\u2019a pas de champ de ce nom."),
     "holds": ("**No record has {field} = {value}** in this period. {field} holds: {some}.", "**Aucun enregistrement n\u2019a {field} = {value}** sur cette p\u00e9riode. {field} contient : {some}."),
+    "goes_on": ("`{name}` has ended. `{other}` has the same name, but for a sign, and goes on: ask it there?", "`{name}` est termin\u00e9. `{other}` porte le m\u00eame nom, \u00e0 un signe pr\u00e8s, et continue : demander l\u00e0 ?"),
+    "holds_now": ("In this period {field} holds: {some}.", "Sur cette p\u00e9riode, {field} contient : {some}."),
+    "no_record": ("**No record at all**{what} in this period, whatever its {field}.", "**Aucun enregistrement**{what} sur cette p\u00e9riode, quel que soit {field}."),
+    "read_instead": ("Nothing has {was}: read with **{field} = {value}**.", "Rien n\u2019a {was} : lu avec **{field} = {value}**."),
     "and_more": (" and {n} more", " et {n} autres"),
-    "held_elsewhere": ("**{name}** is in {n} metrics, and none of them gives {what}: {some}.", "**{name}** est dans {n} m\u00e9triques, et aucune ne donne {what} : {some}."),
+    "held_elsewhere": ("**{name}** has no {what} here. It is only in {some}.", "**{name}** : pas de mesure ici ({what}). Il est seulement dans {some}."),
     "no_right_for": ("**{figure} is measured in {what}, which you may not query** in Superset.\n\nFor the administrator: give the role of this user the access to it (*database access on {what}*).",
                      "**{figure} : mesur\u00e9 dans {what}, que vous ne pouvez pas interroger** dans Superset.\n\nPour l\u2019administrateur : donnez au r\u00f4le de cet utilisateur l\u2019acc\u00e8s \u00e0 cette base (*database access on {what}*)."),
+    "no_right_too": ("**{who}: {figures} are in {what}, which you may not query** in Superset. For the administrator: give the role of this user the access to it (*database access on {what}*).",
+                     "**{who} : {figures} sont dans {what}, que vous ne pouvez pas interroger** dans Superset. Pour l\u2019administrateur : donnez au r\u00f4le de cet utilisateur l\u2019acc\u00e8s \u00e0 cette base (*database access on {what}*)."),
     "read_in": ("{what} read in `{metric}`: none of the exporters I know has **{name}**, and this metric does.", "{what} lu dans `{metric}` : aucun des exporters que je connais n\u2019a **{name}**, et cette m\u00e9trique l\u2019a."),
     "no_metric_has": ("**No metric has {name}** in the last days: its exporter does not send it, or it has another name there.", "**Aucune m\u00e9trique n\u2019a {name}** ces derniers jours : son exporter ne l\u2019envoie pas, ou il y porte un autre nom."),
     "looked_in": ("I looked in: {what}.", "J\u2019ai cherch\u00e9 dans : {what}."),
@@ -118,6 +141,7 @@ TEXTS: dict[str, tuple[str, str]] = {
     "board_offered": ("A dashboard comes near it: one click below.", "Un tableau de bord s\u2019en approche : un clic ci-dessous."),
     "chart_failed": ("**The chart could not be drawn**: the figures are right, and the log of Superset has the reason.", "**Le graphique n\u2019a pas pu \u00eatre trac\u00e9** : les chiffres sont justes, et le journal de Superset dit pourquoi."),
     "no_chart": ("**No chart**: there are not enough values here to draw one.", "**Pas de graphique** : il n\u2019y a pas assez de valeurs ici pour en tracer un."),
+    "moved": (", so what is read is {start} to {end}", ", donc ce qui est lu va du {start} au {end}"),
     "chart_of_what": ("A chart of what? Say the figure, and the period.", "Un graphique de quoi ? Dites le chiffre, et la p\u00e9riode."),
     "chart_example": ("a chart of the CPU of the servers over the last 24 hours", "un graphique du CPU des serveurs sur les derni\u00e8res 24 heures"),
     "board_silent": ("**The LLM did not answer in time**: the metrics and the indices were not asked. Ask again in a moment. What the dashboards show of it:",
@@ -228,7 +252,7 @@ TEXTS: dict[str, tuple[str, str]] = {
     "unread": ("Not read: {what}.", "Non lu : {what}."),
     "usually": ("usually", "d'habitude"), "peak": ("peak", "pic"), "usual_peak": ("usual peak", "pic habituel"), "at": ("on", "le"), "now": ("now", "maintenant"), "end": ("at the end", "à la fin"), "better": ("Better than usual: {what}.", "Mieux que d’habitude : {what}."),
     "average": ("on average", "en moyenne"), "new": ("not there before", "absent auparavant"),
-    "source": ("Source", "Source"), "to": ("to", "au"),
+    "dated by": ("dated by {field}", "dat\u00e9 par {field}"), "source": ("Source", "Source"), "to": ("to", "au"),
     "llm_down": ("*The AI service did not answer ({why}): these are the figures, without its explanation.*",
                  "*Le service d'IA n'a pas répondu ({why}) : voici les chiffres, sans son explication.*"),
     "unsure": ("*Left out of the text: {what}, not found in the values read.*",
@@ -242,9 +266,21 @@ TEXTS: dict[str, tuple[str, str]] = {
 }
 
 
+_A_NAME = re.compile(r"[^\s,;?!()]*(?:[\d_]|\w[.:/]\w)[^\s,;?!()]*|\b[A-Z]+(?:-[A-Z]+)+\b")
+
+
+_ELIDED = re.compile(r"\b([Pp]as|[Pp]lus|[Nn]ombre|[Aa]utant|[Tt]otal|[Mm]oyenne) de (?=[aeiou\u00e9\u00e8\u00ea\u00e2\u00ee\u00f4][a-z\u00e0-\u00ff]{2})")
+
+
+def elided(text: str) -> str:
+    """(0.21.0) "pas d'incidents", never "pas de incidents": the name of a figure comes after a sentence that was written before it."""
+    return _ELIDED.sub(lambda m: f"{m.group(1)} d\u2019", text)
+
+
 def is_french(question: str, before: bool | None = None) -> bool:
-    """The question's language, English when nothing says; a word or a name alone keeps the conversation's."""
-    fr, en = len(FRENCH.findall(question or "")), len(ENGLISH.findall(question or ""))
+    """The question's language, English when nothing says; a word or a name alone keeps the conversation's. (0.21.0) The pieces of a name are no words: srv-par-003 is not "par"."""
+    question = _A_NAME.sub(" ", question or "")
+    fr, en = len(FRENCH.findall(question)), len(ENGLISH.findall(question))
     if fr == en:
         return bool(before)
     return fr > en
@@ -818,6 +854,14 @@ def than_first(answer: str, q: str, french: bool) -> str:
     return text("yes" if yes else "no", french) + " " + answer
 
 
+def not_all_read(answer: str, french: bool) -> str:
+    """(0.22.0) The answer without "Normal": what would say it could not be read. What was read stays, as what it is."""
+    for key in ("one_normal", "all_normal"):
+        said = re.escape(text(key, french, n="@")).replace("@", r"\d+")
+        answer = re.sub(said, lambda _m: text("rest_normal", french), answer, count=1)
+    return answer
+
+
 def no_word(answer: str) -> str:
     """The answer without its first "Yes." or "No.": what was asked was not applied to it, or something near it was read."""
     rest = _YES_NO.sub("", answer)
@@ -885,7 +929,7 @@ def any_there(q: str, readings: list[Reading], measures: list[Any], french: bool
 # who comes first, as a person says it: (a number of things, any other figure), each (one name, several), each (English, French)
 LEADS = {(False, True): (("has the most {what}", "a le plus {de}{what}"), ("have the most {what}", "ont le plus {de}{what}")),
          (True, True): (("has the fewest {what}", "a le moins {de}{what}"), ("have the fewest {what}", "ont le moins {de}{what}")),
-         (False, False): (("has the highest {what}", "est en tête pour {what}"), ("have the highest {what}", "sont en tête pour {what}")),
+         (False, False): (("has the highest {what}", "est en tête ({what})"), ("have the highest {what}", "sont en tête ({what})")),
          (True, False): (("has the lowest {what}", "est le plus bas pour {what}"), ("have the lowest {what}", "sont les plus bas pour {what}"))}
 
 
@@ -940,7 +984,7 @@ def asked(readings: list[Reading], w: Window, french: bool, said: str | None = N
             usual = text("asked_each", french)
         low = r.lowest or limit is not None and str(limit[0])[:1] == "<" and len(lines) > 1 and (first.value or 0.0) <= (lines[-1].value or 0.0)      # (0.19.1) "which desks lost money?": the first of those below 0 is the lowest
         out += [f"{leads(names, r.called, french, low, r.adds and not r.unit, bool(many))}: **{fig(first.value, r.unit, french)}**{usual}." if low or any(x.value for x in lines) else
-                text("asked_zero", french), "", f"{what}, {over(r)}:", ""]
+                text("asked_zero", french), "", f"{what}, {over(r)}{text('in_all', french, n=fig(sum(r.every.values()), r.unit, french)) if r.in_all and r.full and r.every else ''}:", ""]
         marked = any(x.usual is not None and _odd(x) for x in lines[:top or ROWS_SHOWN])
         compared, peaks = any(x.usual is not None for x in lines), r.level and not r.lowest and any(x.peak is not None for x in lines)
         head = [split or text("asked_name", french), text(f"most_{r.most}" if r.most else "average", french) if r.level else r.called.partition(" (")[0] or text("asked_value", french)] + ([text("usually", french)] if compared else []) + (
@@ -965,11 +1009,15 @@ def asked(readings: list[Reading], w: Window, french: bool, said: str | None = N
         more = max(0, len(lines) - (top or ROWS_SHOWN))
         out += [""] + ([text("asked_more", french, n=more) + (" " + text("asked_left", french, n=r.more) if r.more else ""), ""] if more else [])
     known = [r for r in readings if r.state != "unknown"]
-    if any(r.lines for r in known) and not any(x.usual is not None or r.open or r.leaves or r.undated for r in known for x in r.lines):
+    if any(r.lines for r in known) and not any(x.usual is not None or r.open or r.leaves or r.undated or r.partial for r in known for x in r.lines):
         out += [text("asked_alone", french), ""]
     lost = [r for r in readings if r.state == "unknown"]
     if lost:
-        out += [("" if known else text("no_data" if all(r.status == "empty" for r in lost) else "no_values", french) + f", {w.label}.\n\n") + unread(lost, french), ""]
+        if not known and all(r.status == "empty" for r in lost):      # (0.21.0) said once
+            names = list(dict.fromkeys(r.title or "?" for r in lost))
+            out += [f"{text('no_data', french)}, {w.label}{' ' if french else ''}: {first_of(names, 5, french)}." + ended(lost, french), ""]
+        else:
+            out += [("" if known else text("no_values", french) + f", {w.label}.\n\n") + unread(lost, french), ""]
     return "\n".join(out).strip()
 
 
@@ -1001,6 +1049,14 @@ def _limited(r: Reading, lines: list[Line], limit: tuple, french: bool, w: Windo
         k, v = (min if limit[0][0] == "<" else max)(every.items(), key=lambda x: x[1] or 0.0)
         return text("asked_none_over", french, over=said, most=text("the lowest" if limit[0][0] == "<" else "the highest", french), name=k, v=fig(v, r.unit, french), n=len(every)), []
     return text("asked_some_over" + ("_one" if len(some) == 1 else ""), french, n=len(some), of=len(every), over=said, who=some[0].name, v=fig(some[0].value, r.unit, french)), some
+
+
+def who_is_down(readings: list[Reading], measures: list[Any], french: bool) -> str:
+    """(0.21.0) "The CPU, the memory of the servers of SHOP, any down?": the ones that do not answer now, said before the table. "": the question does not ask it, or they all answer."""
+    for r, m in zip(readings, measures):
+        if isinstance(m[2], dict) and m[2].get("resource") == "down" and (now := [x.name for x in r.lines if x.name and x.last == 0]):
+            return text("@down_now" + ("s" if len(now) > 1 else ""), french, who=first_of(now, 5, french), n=len(now), of=max(len(r.every), len(now))) + ".\n\n"
+    return ""
 
 
 def none_of(readings: list[Reading], what: str, when: str, french: bool) -> str:
@@ -1036,6 +1092,8 @@ WHY_FR = [(re.compile(a), b) for a, b in (
     (r"not read in the time given", "pas lu dans le temps imparti"), (r"its server is too busy.*", "son serveur est trop chargé"),
     (r"its server did not answer in time", "son serveur n’a pas répondu à temps"), (r"its server cannot be reached", "son serveur est injoignable"),
     (r"its data (\S+) is not in the database \(any more\)", r"ses données \1 ne sont pas (ou plus) dans la base"), (r"its server refuses the access", "son serveur refuse l’accès"), (r"you may not see this chart", "vous n’avez pas accès à ce graphique"),
+    (r"(\S+) is a text without an exact sub-field \(keyword\): ([\d,]+) records would be read one by one\. Ask a shorter period",
+     r"\1 est un texte sans sous-champ exact (keyword) : \2 enregistrements seraient lus un par un. Demandez une période plus courte"),
     (r"you may not query its database", "vous n’avez pas accès à sa base"), (r"the chart is gone", "le graphique n’existe plus"), (r"its dataset is gone", "son jeu de données n’existe plus"),
     (r"their OpenSearch indices are in no database.*", "leurs index OpenSearch ne sont dans aucune base de Superset à laquelle vous avez accès"))]
 
@@ -1111,6 +1169,7 @@ def sources(readings: list[Reading], w: Window, french: bool) -> str:
         else:
             seen.setdefault(f"{r.board_title}|{r.title}|{r.of}", f"{r.title}{', ' + r.of if r.of else ''}" + (f" ({r.board_title})" if r.board_title else ""))
     late = max((r.until for r in readings if r.until), default="")
+    moved = next((text("moved", french, start=a, end=b) for r in readings if r.until == late and r.moved for a, _s, b in [r.moved.partition("|")]), "") if late else ""
     apart: dict[str, list[str]] = {}
     for r in readings:
         if r.own:
@@ -1120,11 +1179,13 @@ def sources(readings: list[Reading], w: Window, french: bool) -> str:
         if r.days:
             days[r.days] = days.get(r.days, False) or r.open
     whole = "".join(" · " + text("days", french, when=(d.replace(" to ", " au ") if french else d) + (", " + text("days_open", french) if now else "")) for d, now in days.items())
-    shown = list(seen.values())
+    shown, by_date = list(seen.values()), list(dict.fromkeys(r.dated for r in readings if not r.undated))      # (two dates of one index: "opened or closed")
     if no_date := [r for r in readings if r.undated]:
         whole += " \u00b7 " + text("undated_all" if len(no_date) == len(readings) else "undated_some", french, what=first_of([r.title.rpartition(" in ")[2].split(" ")[0] for r in no_date], 3, french))
+    if any(r.partial and r.system in ("field", "metric") for r in readings):
+        whole += " \u00b7 " + text("not_compared", french)
     return (f"{text('source', french)}: " + first_of(shown, 5, french) +
-            ("" if len(no_date) == len(readings) and readings else f" · {period(w, french)}") + (f" · {basis(readings, french)}" if basis(readings, french) else "") + (f" · {'données jusqu’au' if french else 'data until'} {late}" if late else "") + whole +
+            ("" if len(no_date) == len(readings) and readings else f" · {period(w, french)}") + (f", {text('dated by', french, field=(' et ' if french else ' and ').join(by_date))}" if by_date and all(by_date) and (len(by_date) == 1 or len(shown) == 1 and len(by_date) == 2) else "") + (f" · {basis(readings, french)}" if basis(readings, french) else "") + (f" · {'données jusqu’au' if french else 'data until'} {late}{moved}" if late else "") + whole +
             "".join("\n\n" + text("own", french, when=when(own, french), what=first_of(names, 6, french)) for own, names in apart.items()))
 
 

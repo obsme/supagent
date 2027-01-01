@@ -29,7 +29,7 @@ WEEK = 7 * 1440                                              # minutes: a longer
 OLD = 30                                                     # days without a record: the source is not read
 _STATUS = {finder.stem(w) for w in "status state result outcome etat statut resultat severity".split()}
 _CODE = {"code", "status_code", "http_code", "http_status", "response_code", "statuscode"}
-_FAIL = re.compile(r"(?:^|[ _-])(?:fail\w*|fatal|errors?|err|ko|nok|time[ _-]?out|timed[ _-]?out|abort\w*|crash\w*|killed|denied|refused|unhealthy|critical|broken|echec|echoue\w*|erreur|en erreur|plante\w*)(?:$|[ _-])")
+_FAIL = re.compile(r"(?:^|[ _-])(?:fail\w*|fatal|errors?|err|ko|nok|time[ _-]?out|timed[ _-]?out|abort\w*|crash\w*|killed|denied|refused|unhealthy|critical|broken|echecs?|echoue\w*|erreurs?|en erreur|plante\w*)(?:$|[ _-])")
 _LATE = re.compile(r"(?:^|[ _-])(?:late|overdue|delayed|breach\w*|missed|expired|en retard|retard\w*|depasse\w*)(?:$|[ _-])")
 _YES = ("true", "yes", "y", "1", "oui")
 
@@ -263,6 +263,11 @@ def who_of(o: Any) -> str:
 def is_status(name: str) -> bool:
     """A state (STATUS, SEVERITY): "failed orders" names a figure, "the orders of Germany" does not."""
     return bool(_STATUS & set(finder.name_tokens(name)))
+
+
+def says_status(word: str) -> bool:
+    """(0.22.0) A word of a question that means a state, in the plural too: "statuses", "severities"."""
+    return is_status(word) or bool(_STATUS & finder.meaning(finder.stem(norm(word))))
 
 
 def _of_metrics(sources: set[int], ix: Any) -> list[Kpi]:

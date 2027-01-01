@@ -76,6 +76,10 @@ def matches(q, doc):
         return _eq(have, want.get("query", want.get("value")) if isinstance(want, dict) else want)
     if kind == "terms":
         return any(_eq(have, w) for w in want)
+    if kind == "prefix":                                      # (0.21.0) `ILIKE 'srv-3.%'`
+        w = want if isinstance(want, dict) else {"value": want}
+        a, b = str(have), str(w["value"])
+        return a.lower().startswith(b.lower()) if w.get("case_insensitive") else a.startswith(b)
     if kind == "wildcard":
         w = want if isinstance(want, dict) else {"value": want}
         a, b = str(have), str(w.get("value", w.get("wildcard")))

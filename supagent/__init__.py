@@ -25,7 +25,7 @@ import logging
 import os
 from typing import Any, Callable
 
-__version__ = "0.20.1"
+__version__ = "0.22.0"
 
 log = logging.getLogger(__name__)
 HERE = os.path.dirname(os.path.abspath(__file__))

@@ -7,7 +7,7 @@ they are compared. What only the words tell is left to the LLM, which is given t
 from __future__ import annotations
 
 import re
-from typing import Any
+from typing import Any, Iterable
 
 from supagent.knowledge.words import norm, stem
 
@@ -243,6 +243,22 @@ _AND_THIS = re.compile(r"^\W*(?:and|et|what about|how about|and what about|et po
 _IS_IT_WELL = re.compile(r"^\W*(?:(?:and|so|et|ok)\W+)*(?:(?:is|are) (?:it|he|she|they) (?:all )?(?:ok|okay|fine|good|well|right|alright|normal|healthy|stable|working)|(?:est[- ]ce )?qu'?(?:il|elle) va bien|(?:il|elle) va bien|(?:comment )?ca va|c'est ok|tout va bien)\W*$")
 
 
+_OPENS = re.compile(r"^\W*(?:and|et|what about|how about|qu'en est[- ]il|quid|now|maintenant)\b", re.I)
+_A_DAY_LABEL = re.compile(r"[djt](?:[-+]\d{1,3})?", re.I)
+_OF_A_DAY = frozenset("label day business working position date cob etiquette jour ouvre ouvrable open calendar".split())
+
+
+def says_its_field(q: str, words: Iterable[str], where: dict[str, str]) -> bool:
+    """(0.22.0) "What about the business-day label D-1?" names the value D-1 and what it is, no new subject: of the answer before. Seen: every record of D-1, of all the applications, after the errors of one."""
+    from supagent.light import finder
+
+    if not where or not _OPENS.match(q):
+        return False
+    of = {t for k in where for t in finder.name_tokens(k)}
+    of |= {finder.stem(w) for w in _OF_A_DAY} if any(_A_DAY_LABEL.fullmatch(str(v)) for v in where.values()) else set()
+    return all(finder.meaning(w) & of or w in of for w in words)
+
+
 def same_link(q: str, last: dict[str, Any], known: Any) -> str:
     """(0.19.1) "What is SHOP?", "what runs on srv-3?", then "and STOCK?", "and srv-4?": the same question of the other one, and not how it goes."""
     m, before = _AND_THIS.match(q) if last.get("linked") else None, str(last.get("question") or "").split("; ")[-1]
@@ -347,3 +363,77 @@ def for_form(history: list[dict], last: dict[str, Any], source: str) -> str:
         period = (last.get("period") or ["", "", ""])[2]
         out.append(f"the last answer read: {source}" + (f", {how['agg']}" if how.get("agg") else "") + (f", only {', '.join(cond)}" if cond else "") + (f", {period}" if period else ""))
     return "\n".join(out)
+
+
+_FIRST = {"first": 1, "1st": 1, "premier": 1, "premiere": 1, "second": 2, "2nd": 2, "deuxieme": 2, "seconde": 2, "third": 3, "3rd": 3, "troisieme": 3, "fourth": 4, "quatrieme": 4}
+_AROUND = frozenset("the a an one ones le la les l un une celui celle ceux celles de du des of in on at for please svp ok yes oui no non i we mean want it is that this number numero option choice choix je veux dire "
+                    "i'd like and et or ou just only seulement".split())
+
+
+_I_MEAN = re.compile(r"^\W*(?:(?:no|non|nope|sorry|pardon|oops|d[e\u00e9]sol[e\u00e9]e?|well|ah|oh|euh)\b\W+)*(?:(?:i|we)\s+(?:mean|meant|was (?:talking|asking|thinking) (?:about|of)|am (?:talking|asking) about|wanted to say)|"
+                     r"(?:je|on)\s+(?:veux|voulais|voulait|veut)\s+dire|je\s+(?:parle|parlais)\s+(?:de|du|des|d['\u2019])|je\s+pensais\s+(?:a|\u00e0|aux?)|c['\u2019]est[- ][a\u00e0][- ]dire)(?!\w)[\s,:]*", re.I)
+_NOT_THAT = re.compile(r"[\s,;(]+(?:(?:and|et|but|mais)\s+)?(?:not|pas|rather than|instead of|plut[o\u00f4]t que|non pas|au lieu d[eu])\s.*$", re.I)
+_THIS_NOT_THAT = re.compile(r"^\W*(?:the|those|les?|la|ceux|celles)\s[^,;?]{2,60}[,;]\s*(?:not|pas)\s+(?:the|those|les?|la|l['\u2019]|ceux|celles)\b", re.I)
+_SORRY = re.compile(r"^\W*(?:(?:no|non|nope|sorry|pardon|oops|my bad|excuse[- ]?(?:me|moi|z-moi)|d[e\u00e9]sol[e\u00e9]e?)\b\W+)+(?=[^,;?]{2,60}[,;]\s*(?:and |et )?(?:not|pas)\s)", re.I)      # "sorry, the transfers, not the runs"
+_LEADS = re.compile(r"^(?:the|a|an|those|these|les?|la|l['\u2019]|des|du|de la|ceux|celles)\s*(?<![a-z])(?=\w)|^(?:the|an?|those|these|les?|la|des|du|de la|ceux|celles)\s+", re.I)
+_A_QUESTION = re.compile(r"^(?:how|what|which|who|when|where|why|is|are|do|does|did|show|give|list|combien|quel\w*|qui|quand|pourquoi|comment|montre\w*|donne\w*)\b", re.I)
+
+
+def meaning(q: str) -> str:
+    """(0.21.0) "I mean the grid tasks, not the job runs": what is meant, "the grid tasks". "": the person corrects nothing."""
+    if (m := _I_MEAN.match(q or "")) is not None:
+        said = q[m.end():]
+    elif (m := _SORRY.match(q or "")) is not None:
+        said = q[m.end():]
+    elif _THIS_NOT_THAT.match(q or ""):
+        said = q
+    else:
+        return ""
+    cut = _NOT_THAT.search(said)
+    said = said[:cut.start()] if cut is not None and cut.start() > 1 else said
+    return said.strip(" \t\n.!,;:")
+
+
+def corrected(q: str, before: str, french: bool, only_names: Any) -> str:
+    """(0.21.0) The question before, as the person says now that it was meant: "tasks on srv-3?", then "I mean the grid tasks, not the job runs", is "grid tasks on srv-3?". What it is not is no
+    part of what is asked. `only_names(text)`: it holds a name or a date and nothing else, that an ordinary follow-up says too. "": no correction."""
+    said = meaning(q)
+    if not said:
+        return ""
+    if _A_QUESTION.match(said) or not before or only_names(said):
+        return said
+    before = before.split("; ")[-1]
+    bare = _LEADS.sub("", said.rstrip(" ?"), count=1)
+    if len(bare.split()) > 9 or re.search(r"\b(?:it|its|them|their|ones?|that|which|who|qui|que|ceux|celles)\b", bare, re.I):
+        return ""
+    mine = {stem(norm(w)) for w in re.findall(r"[^\W\d_]{3,}", bare)}
+    at = [m for m in re.finditer(r"[^\s,;?!()]+", before) if stem(norm(m.group(0))) in mine]
+    if at and len(at) < len(mine):                            # ("tasks": "compute grid tasks", in its place)
+        while len(at) > 1 and before[at[0].end():at[-1].start()].split() != [m.group(0) for m in at[1:-1]]:
+            at.pop()
+        return f"{before[:at[0].start()]}{bare}{before[at[-1].end():]}"
+    if at:
+        return before
+    end = re.search(r"[\s?!.]*$", before).start()
+    return f"{before[:end]} {'dans' if french else 'in'} {said.rstrip(' ?')}{before[end:]}"
+
+
+def picked(q: str, offered: list[str]) -> str:
+    """(0.21.0) The question among those that were offered that this reply chooses: its number, its place, the question itself, or words that one of them only has ("the paris one", "messages").
+    "": it chooses none."""
+    q = meaning(q) or q                                        # ("I mean the transfers, not the queue")
+    plain = " ".join(re.findall(r"[a-z0-9](?:[a-z0-9._:-]*[a-z0-9])?", norm(q)))
+    whole = [" ".join(re.findall(r"[a-z0-9](?:[a-z0-9._:-]*[a-z0-9])?", norm(x))) for x in offered]
+    if plain in whole:
+        return offered[whole.index(plain)]
+    words = [w for w in plain.split() if w not in _AROUND]
+    if not words or len(words) > 4 or "?" in q.strip()[:-1]:
+        return ""
+    if len(words) == 1:
+        n = int(words[0]) if words[0].isdigit() else len(offered) if words[0] in ("last", "dernier", "derniere") else _FIRST.get(words[0], 0)
+        if n or words[0].isdigit():
+            return offered[n - 1] if 0 < n <= len(offered) else ""
+    own = [{t for w in x.split() for t in [w, *re.split(r"[^a-z0-9]+", w)] if t} for x in whole]
+    common = set.intersection(*own) if own else set()
+    hits = [i for i, has in enumerate(own) if all(w in has for w in words) and any(w not in common for w in words)]
+    return offered[hits[0]] if len(hits) == 1 else ""

@@ -17,6 +17,7 @@ same thing in about 200 tokens."""
 from __future__ import annotations
 
 import datetime as dt
+import functools
 import logging
 import math
 import os
@@ -30,6 +31,7 @@ from typing import Any, Iterable
 import sqlalchemy as sa
 from superset import db
 
+from supagent.knowledge import roles
 from supagent.knowledge.words import norm
 from supagent.light import edits, evidence, setting, sorting
 from supagent.light.indices import known as known_indices
@@ -57,6 +59,7 @@ FAMILIES: tuple[tuple[int, str, tuple[str, ...]], ...] = (
                     "node_name", "servername", "exported_instance")),
 )
 FAMILY = {n: (col, label) for col, label, names in FAMILIES for n in names}
+_SERVER_TAIL = re.compile(r"_(?:host|hostname|server|servername|machine)$")      # (0.21.0) EXEC_HOST, source_server: servers too, whatever is said before
 # what describes a thing and is none: a status, a date, a code, a text, a place in the machine
 PROPERTY = set("""status state severity level mode method code type kind env environment phase result outcome reason message msg
 exception error category subcategory priority classification tier version unit currency direction flag lock le
@@ -164,6 +167,11 @@ class Atlas:
     links: dict[str, list[tuple[dict[str, Any], str, bool]]] = field(default_factory=dict)      # ref -> [(link, the other end, it is said of this one)]
     cut: set[frozenset[str]] = field(default_factory=set)                            # the kinds between which no link is drawn
     titles: dict[tuple[str, str], str] = field(default_factory=dict)                 # (0.16.1) (kind, name) -> as people call it here
+
+    @functools.cached_property
+    def server_names(self) -> frozenset[str]:
+        """(0.21.0) The labels and fields that hold servers here, in small letters: those that a person put there too, whatever their name."""
+        return frozenset(h.name.lower() for k in self.kinds.values() if k.label.split(" (")[0] == "Servers" for h in k.holders if not h.role)
     typed: set[str] = field(default_factory=set)                                     # the names that no source shows: only written by hand
     data: str = ""                                                                   # what the tables were when it was made
     base: Any = None                                                                 # what was read in them: a change by hand reads nothing again
@@ -190,6 +198,23 @@ def plain_name(name: str) -> str:
 
 
 _SHORT: dict[str, str] = {}                                   # srv-1.example.com -> srv-1 (short_names, at each build)
+_FULLS: dict[str, str] = {}                                   # (0.21.0) srv-1 -> srv-1.example.com, the same the other way
+_TWINS: dict[str, set[str]] = {}                              # (0.21.0) app-1 -> {app-1.paris, app-1.london}: several machines with one name
+
+
+def twins() -> dict[str, set[str]]:
+    """The short names that several machines have, each with its domain."""
+    return _TWINS
+
+
+def fulls() -> dict[str, str]:
+    """The servers' names alone -> the one name with a domain that each has here."""
+    return _FULLS
+
+
+def ready_atlas() -> Any:
+    """The map when it is in memory; None: it is not made for this."""
+    return _STATE["atlas"]
 
 
 def bare(value: str) -> str:
@@ -213,10 +238,20 @@ def short_names(names: Iterable[str]) -> dict[str, str]:
     return {next(iter(some)): short for short, some in full.items() if len(some) == 1}
 
 
+def twin_names(names: Iterable[str]) -> dict[str, set[str]]:
+    """The short names that several machines have."""
+    full: dict[str, set[str]] = defaultdict(set)
+    for v in names:
+        m = DOMAIN.match(v)
+        if m and not m.group(1).isdigit():
+            full[m.group(1)].add(v)
+    return {short: some for short, some in full.items() if len(some) > 1}
+
+
 def family_of(name: str) -> tuple[int, str] | None:
     """(its column, its kind) when the name of a label or a field is a known one, singular or plural."""
     p = plain_name(name)
-    return FAMILY.get(p) or (FAMILY.get(p[:-1]) if p.endswith("s") else None)
+    return FAMILY.get(p) or (FAMILY.get(p[:-1]) if p.endswith("s") else None) or (FAMILY["server"] if _SERVER_TAIL.search(p) else None)
 
 
 def asked_for() -> set[str]:
@@ -349,11 +384,14 @@ def _holders() -> tuple[list[Holder], dict[tuple[int, str], dict[str, list[str]]
         if (family_of(h.name) or (0, ""))[1] == "Servers" and any("(" in w for w in h.values.values()):
             some = unwrapped(h.values)
             h.total, h.values = len(some) if not h.cut else max(len(some), h.total - len(h.values) + len(some)), some
-    global _SHORT
-    _SHORT = short_names({v for h in out if (family_of(h.name) or (0, ""))[1] == "Servers" for v in h.values})
+    global _SHORT, _FULLS, _TWINS
+    servers = {v for h in out if (family_of(h.name) or (0, ""))[1] == "Servers" for v in h.values}
+    _SHORT, _TWINS = short_names(servers), twin_names(servers)
+    _FULLS = {short: full for full, short in _SHORT.items()}
     if _SHORT:
         for h in out:
-            h.values = {_SHORT.get(v, v): w for v, w in h.values.items()}
+            whole_, h.values = not h.cut, {_SHORT.get(v, v): w for v, w in h.values.items()}
+            h.total = len(h.values) if whole_ else h.total    # (0.21.0) one server written in four ways is one
     names = {h.name for h in out}
     held: dict[tuple[int, str], dict[str, list[str]]] = {}
     for how in ("field", "label"):
@@ -814,13 +852,13 @@ _NEAR: dict[tuple, tuple[float, list[Near]]] = {}
 _PAIRS: dict[tuple, tuple[float, tuple]] = {}                 # (0.16.0) each reading: a change made by hand asks the sources for nothing
 
 
-def _pair(username: str, via: Via, own: str, other: str, value: str, moment: dt.datetime) -> tuple[list[tuple[str, float]], bool, str, str]:
-    key = (username, via.how, via.source, via.parent, own, other, value, moment)
+def _pair(username: str, via: Via, own: str, other: str, value: str, moment: dt.datetime, spans: tuple[int, ...] = (1, 30)) -> tuple[list[tuple[str, float]], bool, str, str]:
+    key = (username, via.how, via.source, via.parent, own, other, value, moment, *(() if spans == (1, 30) else spans))
     hit = _PAIRS.get(key)
     if hit is None or time.time() - hit[0] >= KEEP_SECONDS:
         if len(_PAIRS) > 2000:
             _PAIRS.clear()
-        hit = _PAIRS[key] = (time.time(), _read_pair(via, own, other, value, moment))
+        hit = _PAIRS[key] = (time.time(), _read_pair(via, own, other, value, moment, *(() if spans == (1, 30) else (spans,))))
     return hit[1]
 
 
@@ -834,14 +872,23 @@ def _written(k: Kind, value: str, via: Via, own: str) -> str | None:
     return None
 
 
-def _read_pair(via: Via, own: str, other: str, value: str, moment: dt.datetime) -> tuple[list[tuple[str, float]], bool, str, str]:
+def _read_pair(via: Via, own: str, other: str, value: str, moment: dt.datetime, spans: tuple[int, ...] = (1, 30)) -> tuple[list[tuple[str, float]], bool, str, str]:
     from superset.models.core import Database
 
-    from supagent.light.measures import _ident, _text
+    from supagent.light import hosts
+    from supagent.light.measures import _condition, _ident, _matcher
     from supagent.models import KObject, Source
     from supagent.security import can_use_database
     from supagent.sources import _promagg_connection, _run
 
+    def once(rows: list[tuple[str, float]]) -> list[tuple[str, float]]:
+        """(0.21.0) A server that is written in several ways is one neighbour."""
+        if not hosts.is_server(other):
+            return rows
+        out: dict[str, tuple[str, float]] = {}
+        for name, n in rows:
+            out[bare(name)] = (out.get(bare(name), (name, 0.0))[0], out.get(bare(name), (name, 0.0))[1] + n)
+        return sorted(out.values(), key=lambda x: (-x[1], x[0]))
     source = db.session.get(Source, via.source)
     database = db.session.get(Database, source.database_id) if source is not None else None
     if database is None or not can_use_database(database):
@@ -850,22 +897,21 @@ def _read_pair(via: Via, own: str, other: str, value: str, moment: dt.datetime) 
         conn = _promagg_connection(database)
         db.session.commit()
         try:
-            v = value.replace("\\", "\\\\").replace('"', '\\"')
-            got = conn.client.query(f'count by ({other}) (last_over_time({via.parent}{{{own}="{v}"}}[1h]))', conn.zone.utc_ms(moment))
+            got = conn.client.query(f"count by ({other}) (last_over_time({via.parent}{{{_matcher(own, '=', [value])}}}[1h]))", conn.zone.utc_ms(moment))
             rows = [(s.labels.get(other) or "", float(s.points[-1][1])) for s in got if s.points and s.labels.get(other)]
         finally:
             conn.close()
-        return sorted(rows, key=lambda x: (-x[1], x[0])), False, "", f"metric {via.parent}"
+        return once(sorted(rows, key=lambda x: (-x[1], x[0]))), False, "", f"metric {via.parent}"
     head = db.session.query(KObject.stats).filter_by(source_id=via.source, kind="index", name=via.parent).first()
     t = ((head[0] if head else None) or {}).get("time_field")
-    for days in (1, 30) if t else (0,):
+    for days in spans if t else (0,):
         cond = f"{_ident(t)} >= '{moment - dt.timedelta(days=days):%Y-%m-%d %H:%M:%S}' AND {_ident(t)} < '{moment:%Y-%m-%d %H:%M:%S}' AND " if days else ""
-        _c, rows, more = _run(database, f"SELECT {_ident(other)}, COUNT(*) AS v FROM {_ident(via.parent)} WHERE {cond}{_ident(own)} = "
-                                        f"{_text(value)} GROUP BY {_ident(other)} ORDER BY v DESC", 1000, extract=False)
+        _c, rows, more = _run(database, f"SELECT {_ident(other)}, COUNT(*) AS v FROM {_ident(via.parent)} WHERE {cond}{_condition(own, '=', [value])} "
+                                        f"GROUP BY {_ident(other)} ORDER BY v DESC", 1000, extract=False)
         rows = [(str(a), float(b)) for a, b in rows if a not in (None, "")]
         if rows:
             break
-    return rows, bool(more), "documents", f"index {via.parent}" + (f", last {'24 hours' if days == 1 else f'{days} days'}" if days else "")
+    return once(rows), bool(more), "documents", f"index {via.parent}" + (f", last {'24 hours' if days == 1 else f'{days} days'}" if days else "")
 
 
 def near(viewer: Viewer, k: Kind, value: str, seconds: float | None = None, asks: bool = True) -> list[Near] | None:
@@ -988,6 +1034,38 @@ def unlisted(viewer: Viewer, key: str = "") -> str:
     some = [f"{k.named.lower()} {len(viewer.values(k)):,} of {viewer.total(k):,}" for k in atlas().kinds.values()
             if viewer.kind(k) and (not key or k.key == key) and viewer.total(k) > 1.05 * max(1, len(viewer.values(k)))]
     return f"Not every name is listed ({', '.join(some)}): the learning reads them." if some else ""
+
+
+def servers_of(value: str, username: str, moment: dt.datetime, most: int = 200) -> tuple[list[str], str]:
+    """(0.21.0) (the servers that this application, this job, this pool ran on in the 30 days before `moment`, where that was read), by the links of the map: how "the cpu of SHOP" is read of
+    metrics that know servers only. Every source of the link is read, up to four: one alone may know a part of them. ([], ""): it is a server, no link is sure enough, or the list is not whole."""
+    viewer, at = Viewer(username), atlas()
+    moment = moment.replace(minute=moment.minute - moment.minute % 5, second=0, microsecond=0)
+    for k in at.of(value):
+        if k.label.split(" (")[0] == "Servers":
+            return [], ""
+        if not viewer.kind(k):
+            continue
+        no = {other for x, other, _f in (at.links.get(f"{k.key}/{bare(value)}") or []) + (at.links.get(k.key) or []) if x.get("hide")}
+        found: dict[str, str] = {}
+        read: list[str] = []
+        for (a, b), tie in at.ties.items():
+            other = at.kinds.get(b if a == k.key else a) if k.key in (a, b) and a != b else None
+            if other is None or other.label.split(" (")[0] != "Servers" or other.key in no or not viewer.kind(other) or tie.proof is None or tie.proof.level == evidence.WEAK:
+                continue
+            for via in [v for v in tie.via if v.source in viewer.sources][:4]:
+                own, its = (via.a, via.b) if a == k.key else (via.b, via.a)
+                if not (written := _written(k, bare(value), via, own)):
+                    continue
+                rows, more, _unit, where = _pair(username, via, own, its, written, moment, (30,))
+                if more:
+                    return [], ""
+                some = {bare(name): name for name, _c in rows if at.gone.get((other.key, bare(name))) is None and f"{other.key}/{bare(name)}" not in no}
+                read += [where.split(",")[0].split(" ", 1)[-1]] if some else []
+                found = {**some, **found}
+        if found:
+            return (sorted(found.values()), ", ".join(dict.fromkeys(read))) if len(found) <= most else ([], "")
+    return [], ""
 
 
 def _by_kind(viewer: Viewer, at: Atlas, n: Near) -> list[tuple[Kind, list[tuple[str, float]]]]:
@@ -1199,8 +1277,19 @@ def _data(viewer: Viewer, at: Atlas, what: str, name: str) -> dict[str, Any] | N
     shown, count = _panel_rows(viewer, ids)
     out = {"ref": f"{what}:{name}", "type": what, "title": name, "kind": what.capitalize(), "about": o.description or o.backend_help or "",
            "unit": o.unit or "", "kinds": kinds, "groups": _by_hand(viewer, at, States(), at.links.get(f"{what}:{name}") or [], name), "near": [] if shown else _near(viewer, what, name), "panels": shown, "panels_total": count, "documents": _documents([name]), "now": [], "state": ""}
+    if what == "index":                                        # (0.22.0) what each field is, from its type and its values: a program that asks knows which one to name
+        some, more = roles.fields_of(o)
+        out.update(holds=[{"name": n, "value": said} for n, said in some], holds_more=more, dated=_dated(o))
     out["text"] = text(out)
     return out
+
+
+def _dated(o: Any) -> str:
+    """How many records this index has, and by which of its dates they are read."""
+    st = o.stats or {}
+    why = {"catalog": "said in the catalog", "dataset": "the time column of its dataset"}.get(str(st.get("time_field_from") or ""), str(st.get("time_field_from") or ""))
+    return ". ".join(x for x in (f"{st['docs']:,} records" if isinstance(st.get("docs"), int) else "",
+                                 f"Dated by {st['time_field']}" + (f" ({why})" if why else "") if st.get("time_field") else "No time field") if x) + "."
 
 
 def _near(viewer: Viewer, what: str, name: str) -> list[dict[str, str]]:
@@ -1450,6 +1539,10 @@ def text(d: dict[str, Any], most: int = 5) -> str:
         first = [i for i in d["items"] if not i.get("doubt")][:12] or d["items"][:12]
         out.append("Values: " + ", ".join(_called_(i) + (" (unusual)" if i["state"] else "") for i in first) +
                    (f" and {d['total'] - 12} more" if d["total"] > 12 else "") + (f"; {d['doubt']} more to confirm" if d.get("doubt") else ""))
+    if d.get("dated"):
+        out.append(d["dated"])
+    if d.get("holds"):
+        out.append("Fields: " + "; ".join(f"{x['name']} = {x['value']}" for x in d["holds"]) + (f"; and {d['holds_more']} others" if d.get("holds_more") else ""))
     if d.get("kinds"):
         out.append("Holds: " + ", ".join(f"{x['label'].lower()} ({x['by']})" for x in d["kinds"][:8]))
     if d.get("data"):

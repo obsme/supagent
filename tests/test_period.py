@@ -32,13 +32,13 @@ def test_an_index_takes_its_datasets_main_time_column(world):
               "SHIPPED_TIME": {"type": "date", "min": "2026-08-27", "max": "2026-09-25"}, "CARRIER": {"type": "keyword"}}
     info = {"time_field": "DELIVERED_TIME", "time_range": ["2026-08-28", "2026-09-24"]}
     prefer_dataset_time(info, fstats, jobs.id, ("shipments",))
-    assert info["time_field"] == "DELIVERED_TIME"                       # no dataset: the rule's choice
-    ds = SqlaTable(table_name="shipments", database_id=jobs.id, main_dttm_col="SHIPPED_TIME")
+    assert info["time_field"] == "SHIPPED_TIME"                         # no dataset: the rule's choice (0.22.0: "delivered" is an end, not when the record happened)
+    ds = SqlaTable(table_name="shipments", database_id=jobs.id, main_dttm_col="DELIVERED_TIME")
     db.session.add(ds)
     db.session.commit()
     try:
         prefer_dataset_time(info, fstats, jobs.id, ("shipments",))
-        assert info == {"time_field": "SHIPPED_TIME", "time_range": ["2026-08-27", "2026-09-25"],
+        assert info == {"time_field": "DELIVERED_TIME", "time_range": ["2026-08-28", "2026-09-24"],
                         "time_field_from": "dataset"}
         from supagent.knowledge.learn_indices import dataset_time_now   # learned before: at once, not at the
         from supagent.knowledge.store import source_for, upsert            # next profile
@@ -46,13 +46,13 @@ def test_an_index_takes_its_datasets_main_time_column(world):
 
         src = source_for(jobs)
         run = db.session.query(Run).first()
-        idx = upsert(run, src, "index", "", "shipments", {"stats": {"time_field": "DELIVERED_TIME",
-                                                                     "time_range": ["2026-08-28", "2026-09-24"]}})
+        idx = upsert(run, src, "index", "", "shipments", {"stats": {"time_field": "SHIPPED_TIME",
+                                                                     "time_range": ["2026-08-27", "2026-09-25"]}})
         made = [idx] + [upsert(run, src, "field", "shipments", n, {"data_type": st["type"], "stats": {
             k: v for k, v in st.items() if k != "type"}}) for n, st in fstats.items()]
         db.session.commit()
         assert dataset_time_now(idx, src, jobs.id, ("shipments",))
-        assert (idx.stats["time_field"], idx.stats["time_range"]) == ("SHIPPED_TIME", ["2026-08-27", "2026-09-25"])
+        assert (idx.stats["time_field"], idx.stats["time_range"]) == ("DELIVERED_TIME", ["2026-08-28", "2026-09-24"])
         assert not dataset_time_now(idx, src, jobs.id, ("shipments",))
         for o in made:
             db.session.delete(o)
@@ -61,7 +61,7 @@ def test_an_index_takes_its_datasets_main_time_column(world):
         db.session.commit()
         other = {"time_field": "DELIVERED_TIME"}
         prefer_dataset_time(other, fstats, jobs.id, ("shipments",))
-        assert other == {"time_field": "DELIVERED_TIME"}
+        assert other == {"time_field": "SHIPPED_TIME", "time_range": ["2026-08-27", "2026-09-25"]}      # (the rule's choice again)
     finally:
         db.session.delete(ds)
         db.session.commit()

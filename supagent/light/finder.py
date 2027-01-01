@@ -65,7 +65,7 @@ def says_a_state(name: str) -> bool:
 
 
 # words that ask, not words that name data (dropped only when others remain)
-ASKING = {stem(w) for w in """whose dont having ayant only just seulement uniquement show give tell see check look want need please status state value values current currently now
+ASKING = {stem(w) for w in """tu vous whose dont having ayant only just seulement uniquement show give tell see check look want need please status state value values current currently now
 today yesterday week month hour day minute last past next average avg mean total sum max min maximum minimum highest lowest
 top most least much many number count trend compare compared usual normal high low any all every production prod
 dashboard dashboards panel panels chart charts graph metric metrics field fields index indices grafana kibana superset
@@ -81,7 +81,7 @@ SYN_FR = {"serveur": ("server", "host", "node", "instance"), "utilisateur": ("us
           "paiement": ("payment",), "base": ("database", "db"), "connexion": ("connection", "session"),
           "attente": ("wait", "pending", "queue"), "lent": ("slow", "duration", "latency"), "lenteur": ("latency", "duration"),
           "latence": ("latency", "duration"), "debit": ("throughput", "rate"), "reponse": ("response",),
-          "disponibilite": ("availability", "up"), "sauvegarde": ("backup",), "traitement": ("batch", "job", "process"),
+          "disponibilite": ("availability", "up"), "sauvegarde": ("backup",), "traitement": ("batch", "job", "process"), "execution": ("run", "job"),
           "espace": ("space", "free", "avail"), "libre": ("free", "avail", "available"), "utilise": ("used", "usage"),
           "utilisation": ("usage", "used", "utilization"), "alerte": ("alert",), "journal": ("log",), "vente": ("sale",),
           "stock": ("stock", "inventory"), "bande": ("network", "bandwidth"), "passante": ("network", "bandwidth"), "chargement": ("load",), "coeur": ("cpu", "core"), "jeton": ("token",), "prix": ("price", "pricing"), "risque": ("risk",), "retard": ("late", "delay", "lag"),
@@ -103,9 +103,12 @@ SYN_FR = {"serveur": ("server", "host", "node", "instance"), "utilisateur": ("us
           # (0.19.1) what is done to an order, a ticket, a job; the everyday words of a team
           "expedition": ("shipment",), "renvoye": ("return", "returned"), "retourne": ("return", "returned"), "resolu": ("resolved",), "livre": ("delivered",), "paye": ("paid",), "bloque": ("blocked",),
           "tourne": ("running",), "tournent": ("running",), "tue": ("killed",), "tuee": ("killed",), "termine": ("finished", "done"), "abandonne": ("abandoned", "cancelled"), "expire": ("expired",), "echoue": ("failed", "fail"), "refuse": ("rejected", "refused"), "suspendu": ("suspended",), "limite": ("limit",),
-          "plafond": ("limit", "cap"), "incident": ("ticket", "incident"), "reclamation": ("complaint", "ticket"), "cout": ("cost",), "depense": ("cost", "spend"), "quantite": ("quantity", "qty"),
-          "argent": ("pnl", "revenue", "amount"), "perdu": ("loss", "pnl"), "perd": ("loss", "pnl"), "gagne": ("profit", "pnl"), "repond": ("response",), "repondu": ("response",), "reponde": ("response",), "utilisateur": ("user",), "personne": ("user",)}
-SYN_EN = {"usage": ("used", "utilization", "busy"), "used": ("usage",), "slow": ("latency", "duration"),
+          "plafond": ("limit", "cap"), "incident": ("ticket", "incident"), "avis": ("notice",), "reclamation": ("complaint", "ticket"), "cout": ("cost",), "depense": ("cost", "spend"), "quantite": ("quantity", "qty"),
+          "argent": ("pnl", "revenue", "amount"), "perdu": ("loss", "pnl"), "perd": ("loss", "pnl"), "gagne": ("profit", "pnl"), "repond": ("response",), "repondu": ("response",), "reponde": ("response",), "utilisateur": ("user",), "personne": ("user",),
+          # (0.21.0) short words of a chat
+          "transfert": ("transfer",), "partenaire": ("partner",), "taille": ("size",), "gravite": ("severity",), "appli": ("application", "app"), "bdd": ("database", "db"), "foire": ("failed", "fail"), "plante": ("failed", "fail", "crash"),
+          "casse": ("failed", "broken"), "kille": ("killed",), "relance": ("retried", "retry"), "essai": ("attempt",), "tentative": ("attempt",), "ouverture": ("opening",), "session": ("session",)}
+SYN_EN = {"xfer": ("transfer",), "msg": ("message",), "svc": ("service",), "req": ("request",), "err": ("error",), "pct": ("percent",), "txn": ("transaction", "trade"), "usage": ("used", "utilization", "busy"), "used": ("usage",), "slow": ("latency", "duration"),
           "latency": ("duration", "seconds"), "traffic": ("request", "bytes", "network"), "down": ("up",),
           "availability": ("up",), "space": ("avail", "free", "size"), "throughput": ("rate", "requests"),
           "successful": ("success",), "successfully": ("success",), "succeeded": ("success",), "succeed": ("success",),
@@ -131,6 +134,10 @@ for _k, _v in list(SYN_FR.items()):
         EXTRA[stem(_w)] |= {stem(x) for x in _v}
 FRENCH = {stem(_w) for _w in SYN_FR} - {"pay", "base", "stock", "file"}      # said by their English words: "factures" is an invoice, no FACTOR (these four are the start of English names too)
 FORM = re.compile(r"\d+|\b[0-9a-f]{8,}\b")
+
+
+_STARS = re.compile(r"(?<![\w*])[\w*][\w.*-]*\*[\w.*-]*(?!\w)|(?<![\w*])\w[\w.-]*\*(?!\w)")      # "srv-lon-*"
+_PORT = re.compile(r":\d{2,5}$")
 
 
 def name_tokens(name: str) -> list[str]:
@@ -251,6 +258,7 @@ _ARRIVED = re.compile(r"\s*\b(?:newly\s+|just\s+)?(?:opened|created|placed|raise
 _ARRIVE = re.compile(r"\s*\b(?:ouvert|cr[e\u00e9]{2}|pass[e\u00e9]|soumis|enregistr[e\u00e9]|[e\u00e9]mis|saisi|d[e\u00e9]pos[e\u00e9])(?:e?s?)\b", re.I)
 
 
+_ONE_OF_TWO = re.compile(r"\b(?:and|or|et|ou)\s+@|@\s+(?:and|or|et|ou)\s+(?!(?:when|how|who|why|what|which|where|quand|comment|qui|pourquoi|the|le|la|les|by|par)\b)\w+(?:ed|e|es|s)\b", re.I)      # (0.22.0) "opened or closed": without the first one, "claims or closed" was asked
 _DATED = {"date", "time", "at", "on", "ts", "timestamp", "day", "heure", "jour"}      # OPENED_DATE says when it came: the same thing
 
 
@@ -264,7 +272,7 @@ def arrived(question: str, dated: bool) -> str:
         return w in ix.values or any(w in (said := re.split(r"[^a-z0-9]+", n.lower())) and not _DATED & set(said) for n in ix.names if w in n.lower())
 
     for rx in (_ARRIVED, *([_ARRIVE] if dated else [])):
-        if (m := rx.search(question)) and not re.search(r"(?:[=:]|\b(?:bien|mal|comment|s.est|c.est|se sont))\s*$", question[:m.start()], re.I) and not held(m.group(0).split()[-1]):
+        if (m := rx.search(question)) and not re.search(r"(?:[=:]|\b(?:bien|mal|comment|s.est|c.est|se sont))\s*$", question[:m.start()], re.I) and not _ONE_OF_TWO.search(question[:m.start()] + " @" + question[m.end():]) and not held(m.group(0).split()[-1]):
             rest = " ".join((question[:m.start()] + " " + question[m.end():]).split())
             question = rest if words_of(rest) else question
     return question
@@ -363,15 +371,20 @@ class Index:
     # (0.19.0) the sources: an index with its fields, a metric (a histogram is one: its _bucket, _sum and _count)
     places_of: list[tuple[int, str, str]] = field(default_factory=list)      # (database, "index" | "metric", name)
     place_at: dict[tuple[int, str, str], int] = field(default_factory=dict)
+    rare: dict[tuple[int, str, str], float] = field(default_factory=dict)      # (0.22.0) (database, index, field) -> the percent of the records that have it, for the fields that most have not
     place: array = field(default_factory=lambda: array("i"))                 # doc -> its source, -1: a dashboard
     own_words: dict[str, set[int]] = field(default_factory=dict)             # a word -> the sources with it as one of their values
     shown_words: dict[str, set[int]] = field(default_factory=dict)           # -> the sources whose panels have it in their title
     place_boost: dict[int, float] = field(default_factory=dict)
     daily: set[int] = field(default_factory=set)              # the metrics of the figures everybody asks: as good as shown on a panel
     ends: Any = None                                         # Counter: the names of metrics without their first word (alike)
+    servers: dict[str, tuple[str, ...]] = field(default_factory=dict)      # (0.21.0) srv-3 -> its writings, (srv-3, srv-3.example.com), in small letters and without the ports
+    twins: dict[str, list[str]] = field(default_factory=dict)      # (0.21.0) app-1 -> [app-1.london, app-1.paris]: several machines with one name
     index_words: set[str] = field(default_factory=set)       # the words of the names of the indices
     late_names: set[str] = field(default_factory=set)        # (0.20.1) the names that light.lookup found, and that were not learned before
     asked: dict[tuple[int, str, str], tuple[float, frozenset[str]]] = field(default_factory=dict)      # (0.20.1) (source, label, name) -> the metrics that hold it, asked of the data themselves
+    phrases: dict[str, str] = field(default_factory=dict)    # (0.22.0) "night batch" -> the value as it is known here (night batch, NIGHT_BATCH): a name of several words
+    things: dict[int, set[str]] = field(default_factory=dict)      # (0.22.0) length -> the names of things in one word (applications, teams, desks): what a misspelt name can be
     late: dict[str, array] = field(default_factory=dict)     # (0.20.0) the words after the first TEXT_WORDS of a text that a person wrote -> docs; until the end of the building
 
     # ---- building
@@ -556,7 +569,8 @@ class Index:
             if worth:
                 some.append((math.log(1.0 + len(self.places_of) / len(worth)), worth))
         for v in things:
-            held = {at for how, source, _n, parent, _v in self.values.get(str(v).lower(), ()) if (at := self.place_at.get((source, "index" if how == "field" else "metric",
+            its = things[v] if isinstance(things, dict) else self.values.get(str(v).lower(), ())      # (0.22.0) (`places`: under every writing of a server, srv-3 and SRV-3.EXAMPLE.COM)
+            held = {at for how, source, _n, parent, _v in its if (at := self.place_at.get((source, "index" if how == "field" else "metric",
                                                                                                           parent if how == "field" else histogram(parent)))) is not None}
             if held:
                 some.append((math.log(1.0 + len(self.places_of) / len(held)) / 2, dict.fromkeys(held, S_FIELD)))
@@ -578,7 +592,7 @@ class Index:
 
         def final(at: int) -> tuple:
             source, kind, name = self.places_of[at]
-            return score[at] * (0.75 + 0.25 * self.place_boost.get(at, DAILY if at in self.daily else 1.0)), kind == "index", name
+            return score[at] * (0.75 + 0.25 * self.place_boost.get(at, DAILY if at in self.daily else 1.0)), kind == "index", name, -source      # (0.21.0) of two databases with the same metric, always the same one: the first that was added
         best = heapq.nlargest(limit * 40, (at for at in score if sources is None or self.places_of[at][0] in sources), key=final)
         out, seen, asked = [], set(), {*words, *(t for v in things for t in name_tokens(str(v)))}
         for at in best:
@@ -620,6 +634,11 @@ class Index:
         field_ = KINDS.index("field")
         return {self.place[d] for d in self.in_name.get(noun, ()) if self.kinds[d] == field_ and [t for t in name_tokens(self.names[d]) if t not in ("name", "id", "label", "nom")] == [noun]}
 
+    def called(self, noun: str, sources: set[int]) -> list[str]:
+        """(0.22.0) The indices whose name says this noun (a stem): osagg-deals for "deal"."""
+        index_ = KINDS.index("index")
+        return list(dict.fromkeys(self.names[d] for d in self.in_name.get(noun, ()) if self.kinds[d] == index_ and self.sources[d] in sources))
+
     def learn(self, name: str, places: Iterable[tuple[str, int, str, str, str]], metrics: dict[tuple[int, str], set[str]] | None = None) -> None:
         """(0.20.1) A name that the data were just asked for (light.lookup): known from now on, like those that were learned. The lists that are learned are cut, and most of the
         servers of a large company are not in them. `metrics`: {(source, label): the metrics that hold it}, which says where its CPU is read."""
@@ -636,13 +655,47 @@ class Index:
         for (source, label), some in (metrics or {}).items():
             self.asked[(source, label.lower(), key)] = (time.monotonic(), frozenset(some))
 
+    def servers_like(self, stars: str, sources: set[int] | None = None) -> list[tuple[str, int, str, str, str]]:
+        """(0.21.0) Where the servers of "srv-lon-*" are written, as `places` says it for one of them; []: there is none."""
+        from supagent.light import hosts
+
+        rx, out = hosts.like(stars), {}
+        for short, ways in self.servers.items():
+            for w in ways if rx.fullmatch(short) or any(rx.fullmatch(x) for x in ways) else ():
+                for p in self.values.get(w, ()):
+                    if hosts.is_server(p[2]) and (sources is None or p[1] in sources):
+                        out.setdefault(p[:4], (*p[:4], stars))
+        return self.strongest(list(out.values()))
+
     def held_by(self, source: int, label: str, names: Iterable[str]) -> frozenset[str] | None:
         """The metrics of this source that hold one of these names in this label, asked of the data less than an hour ago; None: they were not asked."""
-        for name in names:
-            at, some = self.asked.get((source, label.lower(), name)) or (0.0, None)
-            if some is not None and time.monotonic() - at < 3600:
-                return some
-        return None
+        known = [some for name in names for at, some in [self.asked.get((source, label.lower(), name)) or (0.0, None)] if some is not None and time.monotonic() - at < 3600]
+        return frozenset().union(*known) if known else None
+
+    def writings(self, value: str) -> tuple[str, ...]:
+        """(0.21.0) Every way this server is written here, in small letters: srv-3, srv-3.example.com; of all of them for "srv-*". Another name: itself."""
+        from supagent.light import hosts
+
+        low = str(value).strip().lower()
+        if "*" in low:
+            rx = hosts.like(low)
+            return tuple(dict.fromkeys(w for short, ways in self.servers.items() if rx.fullmatch(short) or any(rx.fullmatch(x) for x in ways) for w in (short, *ways)))
+        return tuple(dict.fromkeys((low, *(self.servers.get(hosts.key(low)) or ()))))
+
+    def filled(self, p: tuple[str, int, str, str, str]) -> float:
+        """(0.22.0) The percent of the records of its index that have this field; 100: nearly all of them, or a label of a metric."""
+        return self.rare.get((p[1], p[3], p[2]), 100.0) if p[0] == "field" else 100.0
+
+    def strongest(self, found: list[tuple[str, int, str, str, str]]) -> list[tuple[str, int, str, str, str]]:
+        """(0.22.0) A value that several fields of one index hold is of the field that its records have: seen, an application that was looked for in the category of one step of one job, which
+        one record in a hundred has, beside APPLICATION. The fields that are as good stay (a transfer FROM and TO a region)."""
+        if len(found) < 2 or not self.rare:
+            return found
+        full = self.filled
+        top: dict[tuple[str, int, str], float] = {}
+        for p in found:
+            top[(p[0], p[1], p[3])] = max(top.get((p[0], p[1], p[3]), 0.0), full(p))
+        return [p for p in found if full(p) * RARER >= top[(p[0], p[1], p[3])]]
 
     def fields_of(self, source: int, index: str) -> list[str]:
         """The names of the fields of an index."""
@@ -661,6 +714,43 @@ class Index:
         """The panels that read "metric:x", "index:y" or "field:y/f": one step along the relationships."""
         return [self.hit(d) for d in self.used.get(what.lower(), [])[:limit]]
 
+    def _of_several_words(self, question: str) -> list[tuple[int, int, str]]:
+        """(0.22.0) [(from, to, the value)]: "night batch", "back office" typed as two words. Only one word was ever looked up: the queue was lost, and "batch" was read as something else. Not when
+        a dashboard, an index or a metric has all these words in its name: "the market data feed" is that one."""
+        said, out, i = [(m.start(), m.end(), norm(m.group(0))) for m in re.finditer(r"[^\W_]+", question)], [], 0
+        while i < len(said) - 1:
+            for n in (4, 3, 2):
+                some = said[i:i + n]
+                if len(some) == n and (key := self.phrases.get(" ".join(x[2] for x in some))) and not any(question[a[1]:b[0]].strip() for a, b in zip(some, some[1:])) and not self._is_a_name([x[2] for x in some]):
+                    out.append((some[0][0], some[-1][1], key))
+                    i += n - 1
+                    break
+            i += 1
+        return out
+
+    def _is_a_name(self, words: list[str]) -> bool:
+        held = [set(self.in_name.get(stem(w), ())) for w in words]
+        return any(KINDS[self.kinds[d]] in ("board", "panel", "index", "metric") for d in set.intersection(*held))
+
+    def has_field(self, words: Iterable[str], noun: str) -> bool:
+        """(0.22.0) An index of these things (the jobs) has a field whose name says all these words: MEMORY_USED_BYTES."""
+        held = [set(self.in_name.get(w, ())) for w in words]
+        its, field_ = {self.place[d] for d in self.in_name.get(noun, ()) if KINDS[self.kinds[d]] == "index"}, KINDS.index("field")
+        return bool(held and its) and any(self.kinds[d] == field_ and self.place[d] in its for d in set.intersection(*held))
+
+    def misspelt(self, word: str) -> str | None:
+        """(0.22.0) The one thing known here that is a slip of the fingers away: "orchd" for the application orchid. None: there is none, or there are several.
+        The words of a language are not all known here: most of those that look like a name end in another way ("prise", "pris" and PRISK), so the first and the last letter must be right."""
+        from supagent.light.spelled import slips
+
+        n, near = len(word), []
+        for size in range(max(4, n - 2), n + 3) if n >= 4 else ():
+            for w in self.things.get(size, ()):
+                if (w[0] == word[0] or w[:2] == word[1::-1]) and ((far := slips(word, w)) == 1 and (sorted(w) == sorted(word) or n >= 5 and w[-1] == word[-1]) or far == 2 and min(n, size) >= 8 and w[-1] == word[-1]):
+                    near.append((far, w))
+        near.sort()
+        return near[0][1] if near and (len(near) == 1 or near[1][0] > near[0][0]) else None
+
     def places(self, question: str, sources: set[int] | None = None) -> dict[str, list[tuple[str, int, str, str, str]]]:
         """The values of the data the question names: {"risk": [("field", source, "APPLICATION", "batch-jobs", "RISK")]}."""
         from supagent.light import stated
@@ -670,12 +760,20 @@ class Index:
         out: dict[str, list[tuple[str, int, str, str, str]]] = stated.places(question or "", self, sources)      # (0.20.1) "POSITION_LABEL = D": as it is typed
         typed = {w.lower() for w in out}
         said = re.findall(r"[a-z0-9]+", norm(question or ""))
+        for m in reversed(list(_STARS.finditer(question or "")) if "*" in (question or "") else []):      # (0.21.0) "srv-lon-*": all the servers that are written so
+            if found := self.servers_like(m.group(0), sources):
+                out[m.group(0)] = found
+                question = f"{question[:m.start()]} {question[m.end():]}"
         question = re.sub(r"(?i)\b((?:long|longest|longer|short|shortest|slow|slowest))[- ]running\b", r"\1", question or "")      # (0.19.0) the longest running jobs: no status = RUNNING
+        for a, b, key in self._of_several_words(question):
+            if (w := question[a:b]).lower() not in typed and (found := [p for p in self.values.get(key, ()) if sources is None or p[1] in sources]):
+                out[w] = self.strongest(found)
+                question = f"{question[:a]}{' ' * (b - a)}{question[b:]}"
         for m in re.finditer(r"[\w][\w.:@/-]*[\w]", question or ""):
             w = m.group(0)
             if w.lower() in typed or w in out or len(w) < 2:
                 continue
-            found = [p for p in self.values.get(w.lower(), ()) if sources is None or p[1] in sources]
+            found = [p for p in self.values.get(w.lower()) or self.values.get(_PORT.sub("", w.lower()), ()) if sources is None or p[1] in sources]      # (0.21.0) (srv-3:9100: the server srv-3)
             if found and w.isalpha() and w.islower() and names_a_kind(w):      # (0.20.1) "the cpu of the server srv-3": what srv-3 is, no application = server; "on the app or on the web": a channel
                 found = [] if _beside_a_name(question, m.start(), m.end()) else [p for p in found if family_of(p[2]) is None]
             named = w.isupper() and not question.isupper() and any(p[4] == w for p in found)      # (0.19.0) written as the data write it: WEB, a channel, whatever title has "web"
@@ -695,13 +793,21 @@ class Index:
                 found = [p for p in found if is_thing(p[2]) or about & {stem(x) for x in name_tokens(p[2]) + name_tokens(p[3])}]
             sure = w.isupper() or bool(re.search(r"[\d_.:-]", w)) or stem(norm(w)) not in ASKING
             if found and sure and (norm(w) not in STOP or w.isupper() and not question.isupper()):      # (0.19.0) "FR and DE": Germany, no French "de"; IT, BE, ON too
-                out[w] = found
+                out[w] = self.strongest(found)
         return out
 
 
 # --------------------------------------------------------------------------------------------- #
 # building it from the tables
 # --------------------------------------------------------------------------------------------- #
+SAME_FIELD = 12                                                # (0.22.0) indices of one database that have a field with this name and this value: so many are known, those of the dashboards first. It was one:
+#                                                                "the runs of srv-3" went to another index that has EXEC_HOST too, the only one that was known to hold srv-3
+
+
+def _place(p: tuple[str, int, str, str, str]) -> tuple:
+    return p[:4] if p[0] == "field" else p[:3]                 # (thousands of metrics have the label `instance`: once is enough)
+
+
 def _signature() -> str:
     from supagent.models import BoardCard, KObject
 
@@ -806,43 +912,59 @@ def build(signature: str = "") -> Index:
     return ix
 
 
+RARER = 5                                                      # a field that five times fewer records have is not the one that is meant
+_ADDRESS = re.compile(r"\d{1,3}(?:\.\d{1,3}){3}(?::\d{2,5})?")      # (0.21.0) a server that has no other name
+
+
 def _values(ix: Index, shown: dict[str, int]) -> None:
     """The values the fields and the labels hold (applications, hosts, statuses): value -> where. The fields of the
     indices on the dashboards first; a label of the same name has much the same values in every metric: the label of a
     few metrics is read. VALUES_MAX in all."""
     from supagent.models import KObject
 
-    from supagent.light.entities import DOMAIN, PORT, family_of, is_thing
+    from supagent.light import hosts
+    from supagent.light.entities import PORT, is_thing
 
     n = 0
-    seen: set[tuple[str, int, str, str]] = set()
+    seen: dict[tuple[str, int, str, str], int] = {}
+    at_: set[tuple[str, int, str, str, str]] = set()
     ported: list[tuple[str, tuple[str, int, str, str, str]]] = []
-    domains: dict[str, dict[str, list[tuple[str, int, str, str, str]]]] = {}      # srv-1 -> {srv-1.example.com: its places}
+    machines: dict[str, dict[str, list[tuple[str, int, str, str, str]]]] = {}      # (0.21.0) srv-1 -> {srv-1: its places, srv-1.example.com: its places}, without the ports
     whole: dict[str, bool] = {}                               # the names of things are all kept, the others' first ones
-    servers = family_of("server")
+    server: dict[str, bool] = {}
 
     def keep(kind: str, source: int, name: str, parent: str, stats: Any) -> None:
         nonlocal n
         held = (stats or {}).get("values") or []
+        if kind == "field" and held and isinstance(full := (stats or {}).get("filled_pct"), (int, float)) and full < 100.0 / RARER:
+            ix.rare[(source, parent, name)] = float(full)
         if name not in whole:
             whole[name] = is_thing(name)
         for v in held if whole[name] else held[:VALUES_PER_FIELD]:
             s = str(v).strip().lower()
-            if not 1 < len(s) <= 80 or re.fullmatch(r"[\d.,:+-]+", s):
+            if not 1 < len(s) <= 80 or re.fullmatch(r"[\d.,:+-]+", s) and not (_ADDRESS.fullmatch(s) and hosts.is_server(name)):
                 continue
             key = (s, source, kind, name)
-            if key in seen:
+            times = seen.get(key, 0)
+            if times and (kind != "field" or times >= SAME_FIELD or n >= VALUES_MAX // 2 or (*key, parent) in at_):      # (0.22.0) (the servers of the runs and those of the loads, both in EXEC_HOST)
                 continue
             if n >= VALUES_MAX:
                 ix.values_cut = True
                 return
-            seen.add(key)
-            if kind == "label" and PORT.search(s):
+            seen[key] = times + 1
+            if kind == "field":
+                at_.add((*key, parent))
+            if name not in server:
+                server[name] = hosts.is_server(name)
+            if server[name]:
+                machines.setdefault(hosts.parts(s)[0], {}).setdefault(PORT.sub("", s), []).append((kind, source, name, parent, str(v).strip()))
+            elif kind == "label" and PORT.search(s):
                 ported.append((PORT.sub("", s), (kind, source, name, parent, str(v).strip())))
-            m = DOMAIN.match(PORT.sub("", s)) if "." in s and family_of(name) == servers else None
-            if m:
-                domains.setdefault(m.group(1), {}).setdefault(PORT.sub("", s), []).append((kind, source, name, parent, str(v).strip()))
             ix.values.setdefault(s, []).append((kind, source, name, parent, str(v).strip()))
+            if whole[name] and s.isalpha() and 4 <= len(s) <= 24:
+                ix.things.setdefault(len(s), set()).add(s)
+            elif not server[name] and len(s) <= 40 and not s.isalnum() and re.fullmatch(r"[^\W\d_]{2,}(?:[ _-]+[^\W_]+){1,3}", s):
+                ix.phrases.setdefault(" ".join(re.findall(r"[a-z0-9]+", norm(s))), s)
             if not whole[name] and s.isalpha() and len(s) <= 20:
                 ix.said_values.add(stem(norm(s)))
                 at = ix.place_at.get((source, "index" if kind == "field" else "metric", parent if kind == "field" else histogram(parent)))
@@ -871,7 +993,16 @@ def _values(ix: Index, shown: dict[str, int]) -> None:
 
     for (how, source, name, parent), (held, _total) in names.kept().items():
         keep(how, source, name, parent, {"values": held})
-    ported += [(short, place) for short, full in domains.items() if len(full) == 1 for some in full.values() for place in some]
+    ix.servers = {short: tuple(ways) for short, ways in machines.items()}
+    for short, ways in machines.items():                      # (0.21.0) asked by any of its writings, a server is found wherever it is written in another one
+        full = [w for w in ways if w != short]
+        if len(full) > 1:                                     # (several machines with one name: each has its own places, and the short name says none of them)
+            ix.twins[short] = sorted(full)
+        for some in [[w] for w in full] if len(full) > 1 else [[short, *full]]:
+            mine = list({_place(p): p for w in some for p in reversed(ways.get(w, []))}.values())[::-1]
+            for w in some if mine else ():
+                have = ix.values.setdefault(w, [])
+                have += [p for p in mine if _place(p) not in {_place(h) for h in have}]
     alone = {s for s, _place in ported if s not in ix.values}     # srv-1:9100 and no other label or field with srv-1: asked as srv-1
     for s, place in ported:
         if s in alone:
