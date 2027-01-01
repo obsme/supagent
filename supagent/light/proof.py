@@ -50,8 +50,8 @@ def _said(c: list[Any], text: set[str]) -> bool:
 
 
 def written(v: Any, text: str) -> bool:
-    """This value is a word of the text (norm). (0.19.1) "FR" is not in "from": the orders of France were kept as the orders, for everybody."""
-    return re.search(rf"(?<!\w){re.escape(norm(str(v)))}(?!\w)", text) is not None
+    """This value is a word of the text (norm). (0.19.1) "FR" is not in "from": the orders of France were kept as the orders, for everybody. (0.22.1) Nor is "D" in "D-1"."""
+    return re.search(rf"(?<!\w){re.escape(norm(str(v)))}(?!\w|[+-]\d)", text) is not None
 
 
 def taught(c: list[Any], defined: list[str]) -> bool:
@@ -269,7 +269,7 @@ def names_none_of(name: str, conditions: list[Any], field: str = "") -> bool:
     from supagent.light import kpis
 
     words = set(finder.text_tokens(name))
-    if not words:
+    if not words or any(written(v, norm(name)) for c in conditions for v in c[2]):      # (0.22.1) D-1 has no word of its own: "errors (SLOT_LABEL = D-1)" stayed the title of D-2
         return False
     if any(kpis.is_state(c) for c in conditions):
         return words - _HOW - _RATES <= set(finder.name_tokens(field)) | {finder.stem("records"), finder.stem("enregistrements")}

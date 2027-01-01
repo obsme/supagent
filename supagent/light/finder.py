@@ -738,6 +738,11 @@ class Index:
         its, field_ = {self.place[d] for d in self.in_name.get(noun, ()) if KINDS[self.kinds[d]] == "index"}, KINDS.index("field")
         return bool(held and its) and any(self.kinds[d] == field_ and self.place[d] in its for d in set.intersection(*held))
 
+    def _of_the_series(self, label: str) -> list[tuple[str, int, str, str, str]]:
+        """(0.22.1) D-3, where D-1 and D-2 were learned: the same field holds it. A few values only are learned, and a label that was not one of them was left out without a word."""
+        near = [k for k in (f"{label[0].lower()}{sign}{n}" for sign in "-+" for n in range(1, 10)) if k in self.values]
+        return list(dict.fromkeys((*p[:4], label.upper()) for k in near for p in self.values[k])) if len(near) >= 2 else []
+
     def misspelt(self, word: str) -> str | None:
         """(0.22.0) The one thing known here that is a slip of the fingers away: "orchd" for the application orchid. None: there is none, or there are several.
         The words of a language are not all known here: most of those that look like a name end in another way ("prise", "pris" and PRISK), so the first and the last letter must be right."""
@@ -769,11 +774,13 @@ class Index:
             if (w := question[a:b]).lower() not in typed and (found := [p for p in self.values.get(key, ()) if sources is None or p[1] in sources]):
                 out[w] = self.strongest(found)
                 question = f"{question[:a]}{' ' * (b - a)}{question[b:]}"
-        for m in re.finditer(r"[\w][\w.:@/-]*[\w]", question or ""):
+        for m in re.finditer(r"[\w](?:[\w.:@/-]|\+(?=\d))*[\w]", question or ""):      # (0.22.1) D+1, as D-1
             w = m.group(0)
             if w.lower() in typed or w in out or len(w) < 2:
                 continue
             found = [p for p in self.values.get(w.lower()) or self.values.get(_PORT.sub("", w.lower()), ()) if sources is None or p[1] in sources]      # (0.21.0) (srv-3:9100: the server srv-3)
+            if not found and "+" not in question[max(0, m.start() - 1):m.start()] and re.fullmatch(r"[A-Za-z][+-]\d{1,3}", w):
+                found = [p for p in self._of_the_series(w) if sources is None or p[1] in sources]
             if found and w.isalpha() and w.islower() and names_a_kind(w):      # (0.20.1) "the cpu of the server srv-3": what srv-3 is, no application = server; "on the app or on the web": a channel
                 found = [] if _beside_a_name(question, m.start(), m.end()) else [p for p in found if family_of(p[2]) is None]
             named = w.isupper() and not question.isupper() and any(p[4] == w for p in found)      # (0.19.0) written as the data write it: WEB, a channel, whatever title has "web"

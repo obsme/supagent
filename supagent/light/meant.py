@@ -28,7 +28,8 @@ _NO_THING = set("""date dates dated moment hour heure heures jour jours part par
     partie parties chose choses rien tout tous toute toutes fois quand comment pourquoi combien moment debut fin milieu reste sorte genre souci probleme problemes raison raisons cause causes hausse baisse evolution tendance
     difference ecart total somme nombre moyenne niveau valeur jour jours semaine semaines mois annee heure heures minute minutes nuit matin soir hier demain aujourd elle elles ils eux lui leur nous vous moi toi ceci cela ca
     celui celle ceux celles lequel laquelle lesquels lesquelles autre autres meme memes premier premiere dernier derniere pire mieux bien mal plus moins assez trop peu beaucoup encore deja toujours jamais souvent surtout
-    etre avoir faire fait faites aller peut peux pris prise prises passe vieux vieille grand grande petit petite mise mis monde gens personne ensemble cours train point liste detail resume avis idee aide sienne siennes conversation discussion chat""".split())
+    etre avoir faire fait faites aller peut peux pris prise prises passe vieux vieille grand grande petit petite mise mis monde gens personne ensemble cours train point liste detail resume avis idee aide sienne siennes conversation discussion chat
+    ce cet cette ces quel quelle quels quelles chaque aucun aucune notre votre nos vos leurs mon ton son mes tes ses""".split())
 _VERBAL = re.compile(r"(?:ing|ed|er|est|ly|ez|ait|aient|ment|ee|ees)$")
 _OF_A_THING = {"new", "open", "opened", "late", "old", "big", "small", "long", "short", "slow", "successful", "nouveaux", "nouvelles", "nouveau", "nouvelle", "gros", "grosse", "petits", "longs"}      # (a word more, and it is the thing)
 _ON_ITS_OWN = re.compile(r"\s+(?:one|ones)\b")

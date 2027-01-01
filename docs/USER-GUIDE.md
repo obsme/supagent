@@ -1,6 +1,6 @@
 # supagent user guide
 
-For supagent 0.22.0 on Apache Superset 6.1. The installation is in [START-HERE.md](START-HERE.md) (one page) and `INSTALL.txt`; every setting in [SETTINGS.md](SETTINGS.md).
+For supagent 0.22.1 on Apache Superset 6.1. The installation is in [START-HERE.md](START-HERE.md) (one page) and `INSTALL.txt`; every setting in [SETTINGS.md](SETTINGS.md).
 
 | You are | Read |
 |---|---|
@@ -180,6 +180,7 @@ When nothing can be read, the answer says what was looked at and why. No page of
 | *what values can STATUS_INFO take?*, *what statuses exist?* | The values that were learned |
 | *notices closed this week*, *opened yesterday* | Counted by the date when they were closed, or opened, when the index has it; *Source* says which date was used |
 | *no, only SHOP*, *no, by host* | The figure before, with this change |
+| *errors of today for DAY_LABEL D-1*, *DAY_LABEL value (D-1)*, *the D-1 errors* | The records with this label. D-1, D+1 and D are three labels: the one that you type is the one that is read (0.22.1) |
 
 **When your question can mean several things (0.21.0)**, the chat asks which one you mean, with two to four whole questions. Reply with the number, or with a word of it. It remembers the choice. To decide for everybody, write the word in *Teach*: what is taught there is never asked back.
 

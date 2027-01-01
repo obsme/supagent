@@ -37,12 +37,26 @@ _SIGNS = ({">": "more than", ">=": "at least", "<": "less than", "<=": "at most"
 _SIGN = re.compile(r"([^\s<>=]+)\s*(>=|<=|>|<)\s*(?=\d)")      # "jobs > 10min", "cpu>80%": the name of a field before it is a condition as it is typed (light.stated)
 
 
+_DASH = re.compile(r"(?<=\w)[\u2010-\u2013\u2212](?=\w)")
+_LABEL_APART = re.compile(r"(?<![\w.:/@+-])([A-Za-z]) ?([+\u2010-\u2013\u2212-]) ?(\d{1,3})(?![\w:/%]|\.\d)")
+
+
+def one_dash(q: str) -> str:
+    """(0.22.1) D\u20131 and D\u22121, as a phone or a text processor writes them: D-1. "D - 1" too, when the data have this value."""
+    ix = finder.index()
+
+    def label(m: re.Match[str]) -> str:
+        whole = f"{m.group(1)}{'+' if m.group(2) == '+' else '-'}{m.group(3)}"
+        return whole if " " not in m.group(0) or whole.lower() in ix.values else m.group(0)
+    return _DASH.sub("-", _LABEL_APART.sub(label, q))
+
+
 def typed_in_a_chat(q: str) -> str:
     """(0.21.0) The question without "coucou" and "ca donne quoi", its short words in full ("xfers", "nb de runs", "pct"): nobody has to answer a greeting, and "not answered: coucou" was said. A short
     word that the data have (an index named xfers) stays as it is."""
     from supagent.light.say import is_french
 
-    out = _HELLO.sub("", q or "", count=1)
+    out = _HELLO.sub("", one_dash(q or ""), count=1)
     out = _BYE.sub("", out)
     out = _RIGHT_NOW.sub("maintenant", out)
     ix, french = finder.index(), is_french(q)
@@ -66,16 +80,15 @@ def _countries() -> dict[str, str]:
     return {**{k: v for k, v in out.items() if len(k) > 3}, **_SAID}
 
 
-def _joined(ix: Any) -> dict[str, str]:
-    """{"newyork": the key of its values}: the names of several words, without what is between them."""
+def _joined(ix: Any) -> dict[str, list[str]]:
+    """{"newyork": the keys of its values}: the names of several words, without what is between them."""
     got = getattr(ix, "written_as", None)
     if got is None or got[0] != len(ix.values):
-        some: dict[str, str] = {}
+        some: dict[str, list[str]] = {}
         for k in ix.values:
             if len(k) <= 60 and (re.search(r"[^\W_][\W_]+[^\W_]", k) or re.search(r"[a-z]\d", k)):
                 short = re.sub(r"[\W_]+", "", norm(k))
-                if short not in some or " " in some[short]:    # (one that is a single word is found wherever it is written)
-                    some[short] = k
+                some.setdefault(short, []).append(k)
         ix.written_as = got = (len(ix.values), some)
     return got[1]
 
@@ -293,9 +306,26 @@ def in_short(q: str, sources: set[int] | None = None) -> list[tuple[str, list[st
     return out
 
 
-def _name(ix: Any, joined: dict[str, str], said: str, plain: list[str], sources: set[int] | None) -> str:
-    key = joined.get("".join(plain))
-    if key is None or key == said.lower() or " " in key:
+_SIGNED = re.compile(r"[A-Za-z][+-]\d{1,3}")                    # D-1, T+2: the sign says which day
+
+
+def _form(name: str) -> str:
+    return re.sub(r"[\s_-]+", "-", norm(name))
+
+
+def _one_of(some: list[str], said: str) -> str:
+    """(0.22.1) The name that is meant, of those with the same letters and digits. Only what is between the words may differ: a space, a dash, an underscore. Seen: D-1 was read as D+1, the first
+    of the two that had been learned. Another sign, or two names that are as near: none."""
+    some = [k for k in some if "+" not in k] if "-" in said else some
+    some = [k for k in some if _form(k) == _form(said)] or some
+    some = [k for k in some if " " not in k]                   # (one that is a single word is found wherever it is written)
+    return some[0] if len({_form(k) for k in some}) == 1 else ""
+
+
+def _name(ix: Any, joined: dict[str, list[str]], said: str, plain: list[str], sources: set[int] | None) -> str:
+    if (some := joined.get("".join(plain))) is None or _SIGNED.fullmatch(said) or " " not in said and said.lower() in ix.values:      # (typed as the data write it)
+        return ""
+    if not (key := _one_of(some, said)):
         return ""
     if not any(re.search(r"\d", w) for w in plain) and any(_plain(ix, w) for w in plain) and all(_plain(ix, w) or w in ix.values for w in plain):
         return ""                                              # ("the SHOP reports": the reports of SHOP, not what is called SHOP_REPORT)

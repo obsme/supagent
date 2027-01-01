@@ -77,12 +77,23 @@ def _typed(a: Any, q: str) -> list[stated.Said]:
     return [*stated.conditions(q), *a._besides, *a._as_example]
 
 
+def _renamed(name: str, old: list[Any], new: list[Any], french: bool) -> str:
+    """(0.22.1) The title of a figure whose condition is replaced: "errors (SLOT_LABEL = D-1)", then "and for SLOT_LABEL D-2?", counted D-2 under the title of D-1."""
+    if {str(v).lower() for v in old} == {str(v).lower() for v in new}:
+        return name
+    for said in (" or ".join(map(str, old)), " ou ".join(map(str, old)), *map(str, old)):
+        out = re.sub(rf"(?<![\w+-]){re.escape(said)}(?!\w|[+-]\d)", lambda _m: (" ou " if french else " or ").join(map(str, new)), name, flags=re.I)
+        if out != name:
+            return out
+    return name
+
+
 def as_typed(a: Any, t: Any, q: str) -> None:
     """Each condition that is typed is in each figure."""
     said = _typed(a, q)
     if not said or t.cards or not t.measures:
         return
-    for how, m in zip(_hows(t), list(t.measures)):
+    for n, (how, m) in enumerate(zip(_hows(t), list(t.measures))):
         _o, names = _source(m[0])
         for s in said:
             real, one = _field(s.name, names), s.op == "=" and len(s.values) == 1
@@ -97,6 +108,10 @@ def as_typed(a: Any, t: Any, q: str) -> None:
             elif one and in_where is not None:
                 t.where[in_where] = values[0]
             elif has:
+                if how.get("called"):
+                    how["called"] = _renamed(str(how["called"]), has[0][2], values, a.french)
+                if t.plan is not None and len(t.plan.names) == len(t.measures):
+                    t.plan.names[n] = _renamed(t.plan.names[n], has[0][2], values, a.french)
                 has[0][1:] = [s.op, values]
             elif real is not None:
                 how["only"].append([real, s.op, values])

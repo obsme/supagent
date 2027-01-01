@@ -1,5 +1,18 @@
 # Changes
 
+## 0.22.1 — 2027-01-01
+
+**A label with a sign is what was typed: D-1 was read as D+1.** Same tables (v24), same settings: install the wheel on every host, `superset supagent init` once, restart. From 0.22.0 there is nothing to learn again.
+
+* **D-1 stays D-1.** Where a field holds D+1 and D-1, the step that writes the names of a question as the data write them (*new york*: NEW_YORK) took one for the other, since both are "D1" without their sign. The question was changed before the LLM read it, so the answer was 0, or the figure of another day, with the wrong label in its text. Names are still found whatever stands between their words: a space, a dash, an underscore. Another sign makes another name, and when two names are as near, none is taken.
+* **The label that you type is the one that is asked, whatever the LLM writes**: *DAY_LABEL D-1*, *DAY_LABEL value (D-1)*, *valeur D-1*, and *the D-1 errors*, without the name of the field. When the learning has not seen it yet, it is asked all the same, in the field that holds the others: it was left out without a word, or the LLM was told to take one of the known labels.
+* **Two labels are two**: *DAY_LABEL D-1 or D-2* counted D-1 only, under a title that said both. What follows a comma is taken with it only when it is a label too, or a value of the same field.
+* **The title follows the label**: after an answer on D-1, *and for D-2?* counted D-2 under a title that still said D-1. The same for any condition that the next question replaces.
+* *D–1* with the long dash of a phone or of a text processor, and *D - 1* when the data have this value, are D-1.
+* *Erreurs de cette semaine*: "cette" was read as the name of an index, and the week was lost.
+
+Measured (the lab, 2027-01-01): 5,974 unit tests passed, none failed, 97.0 % of the lines and 92.0 % of the branches, 260 of them new and about these labels; 30 more for the MCP server, 24 in a browser. 260 earlier questions, answered again with the recorded answers of the LLM: 259 the same as 0.22.0, no error; the other one gives the same answer with both versions when it is asked again. With the real LLM, on an index that holds D-1, D-2 and D-3 where D+1 was learned too: the question of the report and its labels one by one, with the counts that OpenSearch gives directly.
+
 ## 0.22.0 — 2027-01-01
 
 **The learning says what each field holds and by which date each index is read; the chat uses it, reads the index that you name, and explains an empty answer.** Same tables (v24), same settings: install the wheel on every host, `superset supagent init` once, restart, then *Learn now* once. 0.21.0 was not published on its own: its changes, below, are in this version.

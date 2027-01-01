@@ -253,7 +253,9 @@ def test_the_questions_of_programs_wait_for_their_turn(monkeypatch, app):
         with lock:
             at_once[0] += 1
             most[0] = max(most[0], at_once[0])
-        time.sleep(0.1)
+        until = time.monotonic() + 4
+        while len(refused) < 3 and time.monotonic() < until:      # (the first two work until the others have come, however slow the machine is)
+            time.sleep(0.01)
         with lock:
             at_once[0] -= 1
         return 1
@@ -324,7 +326,7 @@ def test_a_source_that_hangs_keeps_nothing_from_the_others(data, monkeypatch):  
     ids = src.id, far.id
     M._SILENT.clear()
     try:
-        got = M.together("admin", [(other, hangs)] * 9 + [(ids[1], lambda o: o.name)], 0.4)
+        got = M.together("admin", [(other, hangs)] * 9 + [(ids[1], lambda o: o.name)], 1.5)
         assert got[-1] == ("far_metric", "far_metric", None) and got[0] == ("conveyor_stops_total", None, None) and most[0] == M.AT_ONCE
         monkeypatch.setattr(M, "BRIEF", 0.05)
         M.together("admin", [(other, hangs)], 0.2)

@@ -1026,7 +1026,7 @@ def checked(form: dict[str, Any], some: list[Card], asked: list[str] = (), q: st
         return out
 
     def _some(where: str, given: Any) -> list[list[Any]]:
-        from supagent.light import hosts
+        from supagent.light import hosts, stated
 
         out: list[list[Any]] = []
         if isinstance(given, list) and len(given) > 1 and not any(re.search(r"[=<>]|\bin\b", str(x), re.I) for x in given) and _named(given[0], usable):
@@ -1074,6 +1074,8 @@ def checked(form: dict[str, Any], some: list[Card], asked: list[str] = (), q: st
                     values[i] = low[v.lower()]
                 elif hosts.several(v) and hosts.is_server(name) and any(hosts.like(v).fullmatch(k) for k in low):
                     continue
+                elif v.upper() in stated.labels(q) and any(re.fullmatch(rf"{v[0]}(?:[+-]\d{{1,3}})?", k, re.I) for k in low):
+                    values[i] = v.upper()                      # (0.22.1) D-1 as it is typed: told that it does not exist, the LLM took D
                 elif card.whole.get(name):
                     raise Wrong(f"{name} has no value {v}; it has {', '.join(list(low.values())[:20])}")
             op = "!=" if m.group(2) in ("!=", "<>") else "="

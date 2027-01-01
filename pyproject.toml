@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "supagent"
-version = "0.22.0"
+version = "0.22.1"
 description = "Ask your monitoring inside Apache Superset: a chat that reads OpenSearch indices, Prometheus metrics and dashboards with the user's own permissions, a map of what is watched, daily reports, and the same answers for other programs"
 readme = "README.md"
 requires-python = ">=3.10"

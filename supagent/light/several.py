@@ -1545,6 +1545,7 @@ def _checked(got: dict[str, Any], q: str, some: list[asking.Card], ready: dict[s
     from supagent.light import kpis
     from supagent.light.entities import is_thing
 
+    got = stated.as_typed(got, q)
     measures: list[tuple[tuple, asking.Card | None]] = []
     names, lost, wrong, place = [], [], [], {}
     by, every = str(got.get("by") or "").strip(), stated.of_everything(q)

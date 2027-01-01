@@ -3459,7 +3459,7 @@ class LightAgent:
             out.pop("called", None)                            # (0.18.0) no more the figure the team named ("the test channel is never counted" is no part of the name)
             was = {str(v).lower() for c in gone for v in c[2]}
             left = [w for w in str(how.get("called") or "").partition(" (")[0].split() if w.lower() not in was]
-            besides = [x for some in re.findall(r"\(([^()]*)\)", str(how.get("called") or "")) for x in re.split(r", | and | et ", some) if x.strip() and not any(v in x.lower() for v in was)]      # (0.20.1) "errors (SHOP, D-1)", then STOCK: its title says D-1 still
+            besides = [x for some in re.findall(r"\(([^()]*)\)", str(how.get("called") or "")) for x in re.split(r", | and | et ", some) if x.strip() and not any(proof.written(v, norm(x)) for v in was)]      # (0.20.1) "errors (SHOP, D-1)", then STOCK: its title says D-1 still
             for name in (" ".join(left) + f" ({', '.join(besides)})" if besides else "", " ".join(left)):
                 if left and name and out.get("agg") == "count" and proof.names_none_of(name, gone, o.name if o is not None else ""):
                     out["called"] = name                       # (0.20.0) "failed jobs", of KILLED now: "jobs (KILLED)", not "documents in ... where ..."

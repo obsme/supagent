@@ -1,4 +1,4 @@
-# supagent 0.22.0: install it and use it on your platform
+# supagent 0.22.1: install it and use it on your platform
 
 For Apache Superset 6.1. One page; the details are in `INSTALL.txt` (every option) and `USER-GUIDE.md` (every page).
 
@@ -15,12 +15,12 @@ For Apache Superset 6.1. One page; the details are in `INSTALL.txt` (every optio
 
 ```bash
 PY=$(head -1 "$(command -v superset)" | sed 's/^#!//')
-$PY -m pip install supagent-0.22.0-py3-none-any.whl
+$PY -m pip install supagent-0.22.1-py3-none-any.whl
 superset supagent init          # once, on one host: tables v24 and the permissions
 superset supagent check         # what works, what is missing, what to do
 ```
 
-**An upgrade, from any version**: the same three commands, then restart, then *Settings → Daily learning → Learn now* once: 0.22.0 learns what each field of your indices holds and by which date each index is read. The chat works before it has ended;
+**An upgrade, from any version**: the same three commands, then restart, then *Settings → Daily learning → Learn now* once (not from 0.22.0: there is nothing to learn again): it learns what each field of your indices holds and by which date each index is read. The chat works before it has ended;
 without it, the learning of the night does it, a part of the indices each time, those of your dashboards first.
 
 New installation only: one line in `superset_config.py`, before `init`: `from supagent import init_app as FLASK_APP_MUTATOR`.
@@ -79,4 +79,4 @@ Its old tables stay in the database, unused, until you type `superset supagent o
 
 ## Go back
 
-Install the wheel of the version you had and restart: the tables of 0.22.0 are those of 0.18.0 to 0.21.0. Nothing has to be removed.
+Install the wheel of the version you had and restart: the tables of 0.22.1 are those of 0.18.0 to 0.22.0. Nothing has to be removed.

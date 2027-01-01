@@ -21,7 +21,10 @@ _QUOTED = r"\"[^\"\n]{1,80}\"|'[^'\n]{1,80}'|\u201c[^\u201d\n]{1,80}\u201d"
 _BARE = r"[A-Za-z0-9_][\w.:@/+-]*"
 _WRITTEN = re.compile(rf"(?<![\w.@-])(?P<name>{_NAME})\s*(?P<op>!=|<>|==?)\s*(?P<value>{_QUOTED}|{_BARE})")
 _NEXT = re.compile(rf"\s*(?:\||,|\bor\b|\bou\b)\s*(?P<value>{_QUOTED}|{_BARE})(?!\s*(?:!=|<>|=|<|>))", re.I)
-_AFTER = re.compile(rf"\s+(?:(?:is|of|equals?|est|vaut|:)\s+|:\s*)?(?P<value>{_QUOTED}|{_BARE})")
+_AFTER = re.compile(rf"\s+(?:(?:value|valeur)\s+)?(?:(?:is|of|equals?|est|vaut|:|=)\s+|:\s*)?(?P<value>{_QUOTED}|{_BARE})")      # (0.22.1) "slot_label value D-1"
+# (0.22.1) "for yesterday's slot_label value (D-1)": one label of a day, where something is asked. Anything else in brackets is a remark: "STATUS (OK, FAILED)", "by CAUSE (DESC)"
+_IN_BRACKETS = re.compile(r"\s+(?:(?:value|valeur)\s+)?[(\[]\s*(?P<value>[A-Z](?:[+-]\d{1,3})?)\s*[)\]]")
+_ASKED_FOR = re.compile(r"\b(?:for|with|where|whose|having|pour|avec|dont|o[u\u00f9])\s+(?:(?:the|an?|le|la|les|une?)\s+)?(?:[\w-]+['\u2019]s\s+)?$", re.I)
 _WORDS = re.compile(r"[A-Za-z@_][\w@]*")
 _NONE = {"null", "none", "nil", "empty", "missing", "true", "false"}
 
@@ -92,9 +95,11 @@ def conditions(q: str, ix: Any = None) -> list[Said]:
         return kept[q]
     known, out = fields(ix), []
 
-    def more(end: int, values: list[str]) -> int:
-        while len(values) < 12 and (m := _NEXT.match(q, end)) and _as_data(m.group("value")) and _value(m.group("value")).lower() not in known:
-            values.append(_value(m.group("value")))
+    def more(end: int, values: list[str], of: str = "") -> int:
+        while len(values) < 12 and (m := _NEXT.match(q, end)) and _as_data(m.group("value")) and (v := _value(m.group("value"))).lower() not in known:
+            if of and not any(p[2] == of for p in ix.values.get(v.lower(), ())) and not (_TYPED_DAY.fullmatch(v) and _TYPED_DAY.fullmatch(values[0])):
+                break                                          # (0.22.1) "slot_label D-1 or D-2" are two, "slot_label D-1, SHOP" one: only the first was kept
+            values.append(v)
             end = m.end()
         return end
 
@@ -109,11 +114,12 @@ def conditions(q: str, ix: Any = None) -> list[Said]:
     for name, a, b in _spoken(q, known):
         if any(x <= a < y for x, y in taken):
             continue
-        m = _AFTER.match(q, b)
+        m = _ASKED_FOR.search(q[:a]) and _IN_BRACKETS.match(q, b) or _AFTER.match(q, b)
         if m is None or not _as_data(m.group("value")) or _value(m.group("value")).lower() in known or re.fullmatch(r"[\d.,]+", _value(m.group("value"))):
             continue
         values = [_value(m.group("value"))]
-        out.append(Said(name, "=", tuple(values), (a, more(m.end(), values))))
+        end = more(m.end(), values, name) if m.re is _AFTER else m.end()
+        out.append(Said(name, "=", tuple(values), (a, end)))
     labels = ix.field_names[2] if getattr(ix, "field_names", None) else {}
     out = sorted((Said(s.name, s.op, s.values, s.at, s.name.lower() in labels) for s in out), key=lambda s: s.at)[:MOST]
     if len(kept) > 500:
@@ -138,6 +144,34 @@ def places(q: str, ix: Any, sources: set[int] | None) -> dict[str, list[tuple[st
         if found:
             out[v] = found
     return out
+
+
+_DAY = r"[A-Za-z][+-]\d{1,3}"
+_TYPED_DAY = re.compile(rf"(?<![\w.:/@+-]){_DAY}(?!\w|[+-]\d|[.:/]\w)")
+_ASKED_DAY = re.compile(r"(?<=[=|])\s*[\"']?([A-Za-z](?:[+-]\d{1,3})?)[\"']?\s*(?=$|\|)")
+
+
+def labels(q: str) -> set[str]:
+    """The labels of days that are typed: {"D-1", "W+2"}."""
+    return {m.group(0).upper() for m in _TYPED_DAY.finditer(q)}
+
+
+def as_typed(form: dict[str, Any], q: str) -> dict[str, Any]:
+    """(0.22.1) The form with the label of a day that the question types: D-1 stays D-1 when the LLM writes D+1, or D. Only when there is no doubt: one that is typed is asked nowhere, and one with the
+    same letter is asked that nobody typed."""
+    typed = labels(q)
+    figures = [f for f in form.get("figures") or [] if isinstance(f, dict)] if typed else []
+    texts = [str(x) for f in figures for k in ("only", "part") for x in (f.get(k) if isinstance(f.get(k), list) else [f.get(k) or ""])]
+    asked = {v.upper() for x in texts for v in _ASKED_DAY.findall(x)}
+    alone = {m.group(0).upper() for m in re.finditer(r"(?<![\w+-])[A-Za-z](?![\w+-])", q)}
+    left, other = typed - asked, asked - typed - alone
+    if len(left) != 1 or len(other) != 1 or (mine := next(iter(left)))[0] != (its := next(iter(other)))[0]:
+        return form
+
+    def put(x: Any) -> Any:
+        return _ASKED_DAY.sub(lambda m: mine if m.group(1).upper() == its else m.group(0), x) if isinstance(x, str) else [put(y) for y in x] if isinstance(x, list) else x
+    named = [{**f, **{k: put(f[k]) for k in ("only", "part") if k in f}, "name": re.sub(rf"(?<![\w+-]){re.escape(its)}(?![\w+-])", mine, str(f.get("name") or ""))} for f in figures]
+    return {**form, "figures": named}
 
 
 def without(q: str, ix: Any = None) -> str:
